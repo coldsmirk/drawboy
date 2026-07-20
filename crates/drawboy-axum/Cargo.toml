@@ -1,10 +1,33 @@
 [package]
 name = "drawboy-axum"
-description = "drawboy host kit: storage port traits, the fenced turn lifecycle, and generic axum routers."
+description = "drawboy host kit: storage port traits, the fenced turn lifecycle, and generic axum routers for chat (SSE), sessions, interactions, provider configuration, and memory."
 edition.workspace = true
 version.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# In-memory port implementations (`stores` module): honest single-process stores for demos,
+# tests, and hosts that want no persistence.
+in-memory = []
+
 [dependencies]
+async-trait = { workspace = true }
+axum = { workspace = true }
+chrono = { workspace = true }
+drawboy = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+drawboy = { workspace = true, features = ["mock-provider"] }
+drawboy-axum = { path = ".", features = ["in-memory"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+reqwest = { workspace = true, features = ["stream"] }
+futures = { workspace = true }

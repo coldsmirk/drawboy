@@ -45,6 +45,9 @@ pub struct Lexicon {
     pub error_empty_completion: String,
     /// The summarizer returned an empty memo.
     pub error_empty_summary: String,
+    /// The turn's final commit is failing and has moved to background retries (the host kit
+    /// surfaces this before the terminal frame when the store is down).
+    pub error_commit_pending: String,
 }
 
 impl Default for Lexicon {
@@ -65,6 +68,10 @@ impl Default for Lexicon {
                  model unavailable) — please retry."
                     .to_owned(),
             error_empty_summary: "the compaction summary came back empty.".to_owned(),
+            error_commit_pending:
+                "this turn could not be saved yet (storage unavailable); the server keeps \
+                 retrying in the background."
+                    .to_owned(),
         }
     }
 }
@@ -138,6 +145,7 @@ mod tests {
             &lexicon.error_completion,
             &lexicon.error_empty_completion,
             &lexicon.error_empty_summary,
+            &lexicon.error_commit_pending,
         ] {
             assert!(!field.is_empty());
         }
