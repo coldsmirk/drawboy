@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "examples/minimal-host"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+rust-version = "1.96"
+license = "MIT"
+repository = "https://github.com/coldsmirk/drawboy"
+
+# Centralized dependency versions. Member crates opt in with `{ workspace = true }`, so the
+# whole workspace upgrades in one place and versions never drift between crates.
+[workspace.dependencies]
+# --- internal crates ---
+drawboy = { path = "crates/drawboy" }
+drawboy-axum = { path = "crates/drawboy-axum" }
+drawboy-postgres = { path = "crates/drawboy-postgres" }
+
+# --- the LLM layer: per-provider clients, the agent with its tool loop, streaming, and the
+#     provider-agnostic Message history model. drawboy re-exports the history/content types so
+#     hosts never import rig directly. ---
+rig = { package = "rig-core", version = "0.38" }
+
+# --- runtime / server ---
+axum = "0.8.9"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "sync"] }
+async-trait = "0.1"
+futures = "0.3"
+
+# --- persistence (drawboy-postgres): sqlx keeps the adapter ORM-free — hosts bring their own
+#     data layer; the adapter only needs parameterized SQL and LISTEN/NOTIFY. ---
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "macros"] }
+
+# --- shared plumbing ---
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

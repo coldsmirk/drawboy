@@ -1,0 +1,43 @@
+[package]
+name = "drawboy"
+description = "Embeddable AI-assistant core: rig-based multi-provider agent loop, tool/interaction machinery, history and memory management, and the drawboy wire-protocol frames."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# The scripted OpenAI-compatible mock provider (an in-process axum server): the crate's own e2e
+# harness, and an offline dev provider for example hosts. Off by default — it drags axum into
+# the dependency graph.
+mock-provider = ["dep:axum"]
+
+[dependencies]
+# Host tool implementations stay framework-free behind this crate's async Tool trait;
+# async-trait keeps it object-safe for the ToolSet registry.
+async-trait = { workspace = true }
+# Stream consumption of rig's multi-turn agent output.
+futures = { workspace = true }
+# The LLM layer: per-provider clients (DeepSeek/OpenAI/Anthropic/MiniMax/Z.ai/Ollama), the agent
+# with its tool loop, streaming, and the provider-agnostic Message history model.
+rig = { workspace = true }
+# The Ollama capability probe (/api/tags, /api/show) and the models.dev catalog refresh speak
+# plain HTTP.
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# The agent loop emits its frames over a tokio mpsc sender; a dropped receiver (client gone)
+# is the cancellation signal.
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+axum = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The integration tests host the scripted mock provider and drive the real client + agent loop
+# against it over real HTTP/SSE. The self-dependency turns the mock feature on for them.
+axum = { workspace = true }
+drawboy = { path = ".", features = ["mock-provider"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

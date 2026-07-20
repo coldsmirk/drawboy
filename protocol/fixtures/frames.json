@@ -1,0 +1,163 @@
+[
+  {
+    "message_id": "22222222-2222-2222-2222-222222222222",
+    "session_id": "11111111-1111-1111-1111-111111111111",
+    "type": "turn_start"
+  },
+  {
+    "type": "step_start"
+  },
+  {
+    "type": "step_end"
+  },
+  {
+    "id": "b1",
+    "type": "text_start"
+  },
+  {
+    "delta": "你好",
+    "id": "b1",
+    "type": "text_delta"
+  },
+  {
+    "id": "b1",
+    "type": "text_end"
+  },
+  {
+    "id": "b2",
+    "type": "reasoning_start"
+  },
+  {
+    "delta": "thinking",
+    "id": "b2",
+    "type": "reasoning_delta"
+  },
+  {
+    "id": "b2",
+    "type": "reasoning_end"
+  },
+  {
+    "id": "call_1",
+    "input": {
+      "id": 7
+    },
+    "name": "get_note",
+    "type": "tool_input_available"
+  },
+  {
+    "id": "call_1",
+    "name": "get_note",
+    "summary": "{\"id\":7}",
+    "type": "tool_output_available"
+  },
+  {
+    "id": "call_1",
+    "name": "get_note",
+    "summary": "{\"error\":\"no such note\"}",
+    "type": "tool_output_error"
+  },
+  {
+    "id": "call_2",
+    "name": "save_note",
+    "summary": "{\"error\":\"The user declined this operation.\",\"denied\":true}",
+    "type": "tool_output_denied"
+  },
+  {
+    "id": "33333333-3333-3333-3333-333333333333",
+    "kind": "approval",
+    "name": "save_note",
+    "payload": {
+      "id": 7,
+      "title": "Hello"
+    },
+    "tool_call_id": "call_2",
+    "type": "interaction_request"
+  },
+  {
+    "id": "33333333-3333-3333-3333-333333333333",
+    "kind": "question",
+    "name": "ask_question",
+    "payload": {
+      "questions": [
+        {
+          "multi_select": false,
+          "options": [
+            {
+              "label": "覆盖"
+            },
+            {
+              "description": "保留原件",
+              "label": "新建"
+            }
+          ],
+          "question": "覆盖还是新建？"
+        }
+      ]
+    },
+    "tool_call_id": "call_3",
+    "type": "interaction_request"
+  },
+  {
+    "id": "33333333-3333-3333-3333-333333333333",
+    "tool_call_id": "call_2",
+    "type": "interaction_resolved"
+  },
+  {
+    "max": 131072,
+    "source": "reported",
+    "type": "usage",
+    "used": 2400
+  },
+  {
+    "max": 131072,
+    "source": "estimated",
+    "type": "usage",
+    "used": 900
+  },
+  {
+    "type": "compaction_start"
+  },
+  {
+    "failed": false,
+    "mode": "summary",
+    "type": "compaction_end"
+  },
+  {
+    "failed": true,
+    "mode": "truncate",
+    "type": "compaction_end"
+  },
+  {
+    "data_type": "sources",
+    "payload": [
+      {
+        "title": "drawboy",
+        "url": "https://example.com"
+      }
+    ],
+    "type": "data"
+  },
+  {
+    "message": "the model call failed: 401 unauthorized",
+    "type": "error"
+  },
+  {
+    "reason": "superseded",
+    "type": "abort"
+  },
+  {
+    "reason": "stalled",
+    "type": "abort"
+  },
+  {
+    "reason": "tool_timeout",
+    "type": "abort"
+  },
+  {
+    "reason": "audit_unavailable",
+    "type": "abort"
+  },
+  {
+    "type": "finish"
+  }
+]

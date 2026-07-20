@@ -1,0 +1,10 @@
+[package]
+name = "drawboy-postgres"
+description = "sqlx Postgres adapters for the drawboy-axum storage ports, plus the NOTIFY interaction relay."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
