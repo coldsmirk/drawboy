@@ -63,7 +63,7 @@ for (const providerId of PROVIDERS) {
       // ascending); the crate derives each model's highest level from it.
       reasoning_options: (model.reasoning_options ?? [])
         .filter(option => option.type === "effort")
-        .map(option => ({ type: "effort", values: option.values ?? [] })),
+        .map(option => { return { type: "effort", values: option.values ?? [] }; }),
       limit: {
         context: model.limit?.context ?? null,
         output: model.limit?.output ?? null

@@ -1,0 +1,55 @@
+{
+  "name": "@coldsmirk/drawboy-core",
+  "version": "0.1.0",
+  "description": "Framework-free client core for the drawboy assistant protocol: frame types, SSE parsing, the UiMessage reducer, and a subscription-based assistant client with send-outcome reconciliation.",
+  "keywords": [
+    "drawboy",
+    "assistant",
+    "ai",
+    "sse",
+    "chat"
+  ],
+  "homepage": "https://github.com/coldsmirk/drawboy/tree/main/packages/core#readme",
+  "bugs": "https://github.com/coldsmirk/drawboy/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/coldsmirk/drawboy.git",
+    "directory": "packages/core"
+  },
+  "license": "MIT",
+  "author": {
+    "name": "Venus"
+  },
+  "sideEffects": false,
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "clean": "rimraf dist",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./package.json": "./package.json"
+    }
+  }
+}
