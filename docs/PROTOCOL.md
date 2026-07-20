@@ -83,8 +83,8 @@ A pre-send fold (`compaction_start` / `compaction_end` / `usage`) may appear imm
 | `step_start` | — | One provider round begins (a request to the model). |
 | `step_end` | — | The round settled (its tool calls resolved, or the model finished). |
 | `finish` | — | Terminal. Always the last frame; exactly one per stream. |
-| `error` | `message: string` | The turn failed; `message` is display-ready (provider failures, audit-store outage). Followed by `finish`. |
-| `abort` | `reason: "superseded" \| "stalled" \| "tool_timeout"` | The turn was terminated by the runtime, not by a provider failure: another turn claimed the session, the provider stream stalled past its deadline, or a tool overran its runtime budget. Machine-readable — the client localizes. Followed by `finish`. |
+| `error` | `message: string` | The turn failed; `message` is display-ready (provider failures, commit-retry notices). Followed by `finish`. |
+| `abort` | `reason: "superseded" \| "stalled" \| "tool_timeout" \| "audit_unavailable"` | The turn was terminated by the runtime, not by a provider failure: another turn claimed the session, the provider stream stalled past its deadline, a tool overran its runtime budget, or the audit store could not record a checkpoint (the turn stops before its next side effect). Machine-readable — the client localizes. Followed by `finish`. |
 
 ### 3.2 Block-scoped content
 
@@ -237,6 +237,12 @@ type ToolState =
 - Every assistant round begins with a `step_start` part (renderers typically skip the first).
 - Messages carry no ids: the transcript is append-only, so positional identity is stable; tool
   parts carry `tool_call_id` where per-part identity matters.
+- The **client reducer** additionally appends three ephemeral part shapes the server never
+  derives: `{type:"data", data_type, payload}` (host extension frames), `{type:"error",
+  message}` (turn failures), and `{type:"notice", code}` (abort reasons and send-reconciliation
+  verdicts, localized by the UI). They exist only in live views — data frames and turn-level
+  errors are deliberately not persisted (the transcript's interruption markers and tool records
+  carry the durable truth).
 
 ## 7. REST surface
 

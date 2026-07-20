@@ -1,0 +1,33 @@
+{
+  "name": "drawboy-minimal-host-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The minimal-host demo UI: the drawboy panel mounted over the offline example server.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "clean": "rimraf dist",
+    "dev": "vite",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@coldsmirk/drawboy-core": "workspace:^",
+    "@coldsmirk/drawboy-react": "workspace:^",
+    "@mantine/core": "^9.4.1",
+    "@mantine/hooks": "^9.4.1",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "6.0.2",
+    "rimraf": "^6.1.3",
+    "typescript": "^6.0.3",
+    "vite": "8.0.16"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

@@ -22,24 +22,30 @@ export function SessionMenu() {
       .catch(() => setSessions([]));
   }
 
+  function toggle() {
+    setOpened(open => {
+      const next = !open;
+
+      if (next) {
+        setSessions(null);
+        refresh();
+      }
+
+      return next;
+    });
+  }
+
   return (
     <Popover
       opened={opened}
       position="bottom-end"
       shadow="md"
       width={280}
-      onChange={next => {
-        setOpened(next);
-
-        if (next) {
-          setSessions(null);
-          refresh();
-        }
-      }}
+      onChange={setOpened}
     >
       <Popover.Target>
         <Tooltip label={locale.sessions}>
-          <ActionIcon aria-label={locale.sessions} variant="subtle" onClick={() => setOpened(open => !open)}>
+          <ActionIcon aria-label={locale.sessions} variant="subtle" onClick={toggle}>
             <IconHistory size={18} />
           </ActionIcon>
         </Tooltip>
