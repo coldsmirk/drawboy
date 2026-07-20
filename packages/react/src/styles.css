@@ -1,0 +1,472 @@
+/*
+ * The stylesheet for @coldsmirk/drawboy-react. Plain CSS over `--drawboy-*` custom properties —
+ * no Tailwind requirement on hosts. Every property has a Mantine-token fallback, so the panel
+ * looks native inside any Mantine theme out of the box; hosts retheme by setting the
+ * `--drawboy-*` variables on a container, never by fighting selectors.
+ */
+
+.drawboy-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--drawboy-surface, var(--mantine-color-body));
+}
+
+.drawboy-panel-header {
+  padding: var(--drawboy-pad, 12px) var(--drawboy-pad, 12px) 8px;
+  border-bottom: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+.drawboy-panel-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.drawboy-brand {
+  color: var(--drawboy-accent, var(--mantine-primary-color-filled));
+}
+
+.drawboy-empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 24px;
+  text-align: center;
+}
+
+.drawboy-conversation {
+  flex: 1;
+  min-height: 0;
+}
+
+.drawboy-conversation-body {
+  padding: var(--drawboy-pad, 12px) var(--drawboy-pad, 16px);
+}
+
+.drawboy-message-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--drawboy-message-gap, 16px);
+}
+
+.drawboy-panel-foot {
+  padding: var(--drawboy-pad, 12px);
+  border-top: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+/* ---- messages ---------------------------------------------------------------------------- */
+
+.drawboy-user-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.drawboy-user-bubble {
+  max-width: 85%;
+  padding: 8px 12px;
+  background: var(--drawboy-user-bubble, var(--mantine-primary-color-light));
+  border-radius: var(--drawboy-radius, 8px);
+  border-end-end-radius: 2px;
+}
+
+.drawboy-user-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.drawboy-assistant {
+  min-width: 0;
+}
+
+.drawboy-markdown[data-live="true"] > :last-child::after {
+  display: inline-block;
+  width: 0.55em;
+  height: 1em;
+  margin-inline-start: 2px;
+  vertical-align: text-bottom;
+  content: "";
+  background: var(--drawboy-accent, var(--mantine-primary-color-filled));
+  animation: drawboy-caret 1s steps(2) infinite;
+}
+
+@keyframes drawboy-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.drawboy-reasoning-body {
+  padding-inline-start: 8px;
+  white-space: pre-wrap;
+  border-inline-start: 2px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+.drawboy-waiting-icon {
+  color: var(--drawboy-accent, var(--mantine-primary-color-filled));
+  animation: drawboy-breathe 1.6s ease-in-out infinite;
+}
+
+.drawboy-waiting-label {
+  color: var(--mantine-color-dimmed);
+  background:
+    linear-gradient(
+      90deg,
+      var(--mantine-color-dimmed) 40%,
+      var(--drawboy-accent, var(--mantine-primary-color-filled)) 50%,
+      var(--mantine-color-dimmed) 60%
+    );
+  background-clip: text;
+  background-size: 200% 100%;
+  animation: drawboy-sweep 1.8s linear infinite;
+  -webkit-text-fill-color: transparent;
+}
+
+@keyframes drawboy-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes drawboy-sweep {
+  from {
+    background-position: 180% 0;
+  }
+
+  to {
+    background-position: -20% 0;
+  }
+}
+
+/* ---- tool cards -------------------------------------------------------------------------- */
+
+.drawboy-tool-card {
+  overflow: hidden;
+  background: var(--drawboy-surface, var(--mantine-color-body));
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: var(--drawboy-radius, 8px);
+}
+
+.drawboy-tool-header {
+  width: 100%;
+  padding: 8px 12px;
+}
+
+.drawboy-tool-header:hover {
+  background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
+}
+
+.drawboy-tool-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.drawboy-tool-body {
+  border-top: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+.drawboy-tone-ok {
+  color: var(--drawboy-ok, var(--mantine-color-green-7));
+}
+
+.drawboy-tone-failed {
+  color: var(--drawboy-failed, var(--mantine-color-red-7));
+}
+
+.drawboy-tone-denied {
+  color: var(--drawboy-denied, var(--mantine-color-orange-7));
+}
+
+.drawboy-tone-waiting {
+  color: var(--drawboy-waiting, var(--mantine-color-yellow-8));
+}
+
+.drawboy-tone-running {
+  color: var(--drawboy-accent, var(--mantine-primary-color-filled));
+}
+
+.drawboy-tone-muted {
+  color: var(--mantine-color-dimmed);
+}
+
+/* ---- interaction cards ------------------------------------------------------------------- */
+
+.drawboy-card {
+  padding: 12px;
+  background: var(--drawboy-surface, var(--mantine-color-body));
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: var(--drawboy-radius, 8px);
+}
+
+.drawboy-card-approval {
+  border-color: var(--drawboy-waiting, var(--mantine-color-yellow-8));
+}
+
+.drawboy-card-question {
+  border-color: var(--drawboy-accent, var(--mantine-primary-color-filled));
+}
+
+/* ---- compaction seam / sources / actions -------------------------------------------------- */
+
+.drawboy-compaction {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  padding-block: 4px;
+}
+
+.drawboy-compaction-rule {
+  width: 100%;
+}
+
+.drawboy-hairline {
+  flex: 1;
+  height: 1px;
+  background: var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+.drawboy-compaction-summary {
+  padding: 12px;
+  white-space: pre-wrap;
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: var(--drawboy-radius, 8px);
+}
+
+.drawboy-sources {
+  padding: 6px 10px;
+  border-inline-start: 2px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+.drawboy-actions {
+  margin-top: -4px;
+}
+
+/* ---- composer ----------------------------------------------------------------------------- */
+
+.drawboy-composer-zone {
+  position: relative;
+}
+
+.drawboy-drop-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: var(--drawboy-drop-veil, var(--mantine-primary-color-light));
+  border: 2px dashed var(--drawboy-accent, var(--mantine-primary-color-filled));
+  border-radius: var(--drawboy-radius, 8px);
+  opacity: 0.92;
+}
+
+.drawboy-composer-frame {
+  background: var(--drawboy-surface, var(--mantine-color-body));
+  border: 1px solid var(--drawboy-line-input, var(--mantine-color-default-border));
+  border-radius: var(--drawboy-radius, 8px);
+  transition: border-color 120ms ease;
+}
+
+.drawboy-composer-frame:focus-within {
+  border-color: var(--drawboy-accent, var(--mantine-primary-color-filled));
+}
+
+.drawboy-composer-chips {
+  padding: 10px 10px 0;
+}
+
+.drawboy-chip {
+  position: relative;
+}
+
+.drawboy-chip-image {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: 6px;
+}
+
+.drawboy-chip-remove {
+  position: absolute;
+  inset-block-start: -6px;
+  inset-inline-end: -6px;
+  background: var(--drawboy-surface, var(--mantine-color-body));
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: 999px;
+}
+
+.drawboy-composer-input {
+  padding: 10px 12px 4px;
+  font-size: var(--mantine-font-size-sm);
+  background: transparent;
+  border: 0;
+}
+
+.drawboy-composer-toolbar {
+  padding: 6px 8px;
+}
+
+.drawboy-composer-tools {
+  min-width: 0;
+}
+
+/* ---- gauge / model chip / sessions --------------------------------------------------------- */
+
+.drawboy-gauge[aria-disabled="true"] {
+  cursor: default;
+}
+
+.drawboy-gauge-track {
+  stroke: var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+.drawboy-gauge-calm {
+  stroke: var(--drawboy-accent, var(--mantine-primary-color-filled));
+}
+
+.drawboy-gauge-warm {
+  stroke: var(--drawboy-waiting, var(--mantine-color-yellow-8));
+}
+
+.drawboy-gauge-alarm {
+  stroke: var(--drawboy-failed, var(--mantine-color-red-7));
+}
+
+.drawboy-model-chip {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  padding: 2px 4px;
+  color: var(--mantine-color-dimmed);
+  border-radius: 4px;
+  transition: background-color 120ms ease;
+}
+
+.drawboy-model-chip:hover {
+  background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
+}
+
+.drawboy-provider-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: var(--drawboy-radius, 8px);
+  transition: background-color 120ms ease;
+}
+
+.drawboy-provider-row:hover {
+  background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
+}
+
+.drawboy-provider-row[aria-current="true"] {
+  background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
+}
+
+.drawboy-provider-row:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.drawboy-provider-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.drawboy-session-row {
+  width: 100%;
+}
+
+.drawboy-session-open {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+
+.drawboy-session-open:hover,
+.drawboy-session-open[aria-current="true"] {
+  background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
+}
+
+/* ---- suggestions / code / misc ------------------------------------------------------------- */
+
+.drawboy-suggestion {
+  width: 100%;
+  padding: 8px 12px;
+  text-align: start;
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: var(--drawboy-radius, 8px);
+}
+
+.drawboy-suggestion:hover {
+  background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
+}
+
+.drawboy-code-plain {
+  padding: 10px 12px;
+  margin: 0;
+  overflow-x: auto;
+  font-size: var(--mantine-font-size-xs);
+  background: var(--drawboy-code-bg, var(--mantine-color-default-hover));
+  border-radius: var(--drawboy-radius, 8px);
+}
+
+.drawboy-thumb {
+  display: block;
+}
+
+.drawboy-thumb-image {
+  max-width: 100%;
+  max-height: 160px;
+  object-fit: contain;
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: 6px;
+}
+
+.drawboy-thumb-full {
+  max-width: min(80vw, 1200px);
+  max-height: 80vh;
+  object-fit: contain;
+}
+
+.drawboy-mono {
+  font-family: var(--mantine-font-family-monospace);
+}
+
+.drawboy-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawboy-nowrap {
+  white-space: nowrap;
+}
+
+.drawboy-shrink0 {
+  flex-shrink: 0;
+}
+
+/* ---- drawer ------------------------------------------------------------------------------- */
+
+.drawboy-drawer-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+}
+
+.drawboy-drawer-content {
+  display: flex;
+  flex-direction: column;
+}

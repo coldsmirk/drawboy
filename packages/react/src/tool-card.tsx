@@ -1,0 +1,202 @@
+// One tool invocation as a compact, expandable card: a status icon, the (host-labelled) action
+// name, the most salient argument, and the six-state badge — with input and output behind the
+// disclosure. Compound anatomy: <ToolCard> is composed from Header/Input/Output, each exported
+// for hosts building their own tool faces.
+
+import type { ToolState } from "@coldsmirk/drawboy-core";
+import type { ReactNode } from "react";
+
+import { Collapse, Group, Loader, Stack, Text, UnstyledButton } from "@mantine/core";
+import { useDisclosure } from "@mantine/hooks";
+import clsx from "clsx";
+
+import { JsonBlock, SummaryBlock } from "./code-block";
+import { useAssistantLocale, useAssistantUi } from "./context";
+import { IconAlert, IconChevronDown, IconChevronRight, IconCircleCheck, IconCircleMinus, IconShield, IconX } from "./icons";
+
+export interface ToolPartView {
+  tool_call_id: string;
+  name: string;
+  input: unknown;
+  state: ToolState;
+  summary?: string;
+}
+
+const STATE_TONE: Record<ToolState, string> = {
+  input_available: "running",
+  approval_requested: "waiting",
+  approval_responded: "running",
+  output_available: "ok",
+  output_error: "failed",
+  output_denied: "denied",
+  interrupted: "muted"
+};
+
+function StateIcon({ state }: { state: ToolState }) {
+  switch (state) {
+    case "input_available": {
+      return <Loader size={14} />;
+    }
+
+    case "approval_responded": {
+      return <Loader size={14} />;
+    }
+
+    case "approval_requested": {
+      return <IconShield className="drawboy-tone-waiting" size={15} />;
+    }
+
+    case "output_available": {
+      return <IconCircleCheck className="drawboy-tone-ok" size={15} />;
+    }
+
+    case "output_error": {
+      return <IconAlert className="drawboy-tone-failed" size={15} />;
+    }
+
+    case "output_denied": {
+      return <IconX className="drawboy-tone-denied" size={15} />;
+    }
+
+    default: {
+      return <IconCircleMinus className="drawboy-tone-muted" size={15} />;
+    }
+  }
+}
+
+/**
+ * The most salient argument, surfaced onto the card header so a transcript scans without
+ * expanding: an id-ish or name-ish string field.
+ */
+function headlineArg(input: unknown): string | null {
+  if (typeof input !== "object" || input === null) {
+    return null;
+  }
+
+  const record = input as Record<string, unknown>;
+
+  for (const field of ["key", "id", "name", "title", "path", "url"]) {
+    const value = record[field];
+
+    if (typeof value === "string" && value !== "") {
+      return value;
+    }
+
+    if (typeof value === "number") {
+      return String(value);
+    }
+  }
+
+  return null;
+}
+
+export interface ToolCardHeaderProps {
+  part: ToolPartView;
+  expanded: boolean;
+  onToggle: () => void;
+}
+
+export function ToolCardHeader({
+  part,
+  expanded,
+  onToggle
+}: ToolCardHeaderProps) {
+  const locale = useAssistantLocale();
+  const { toolLabels } = useAssistantUi();
+  const headline = headlineArg(part.input);
+  const tone = STATE_TONE[part.state];
+
+  return (
+    <UnstyledButton className="drawboy-tool-header" onClick={onToggle}>
+      <Group gap="xs" wrap="nowrap">
+        {expanded
+          ? <IconChevronDown className="drawboy-tone-muted drawboy-shrink0" size={14} />
+          : <IconChevronRight className="drawboy-tone-muted drawboy-shrink0" size={14} />}
+
+        <Group className="drawboy-tool-title" gap={6} wrap="nowrap">
+          <Text className="drawboy-shrink0" size="sm">
+            {toolLabels[part.name] ?? part.name}
+          </Text>
+
+          {headline
+            ? (
+                <Text c="dimmed" className="drawboy-mono drawboy-truncate" size="xs">
+                  {headline}
+                </Text>
+              )
+            : null}
+        </Group>
+
+        <Group className="drawboy-shrink0" gap={6} wrap="nowrap">
+          <StateIcon state={part.state} />
+
+          <Text className={clsx("drawboy-nowrap", `drawboy-tone-${tone}`)} size="xs">
+            {locale.toolStates[part.state]}
+          </Text>
+        </Group>
+      </Group>
+    </UnstyledButton>
+  );
+}
+
+export function ToolCardInput({ part }: { part: ToolPartView }) {
+  const locale = useAssistantLocale();
+
+  return (
+    <Stack gap={4}>
+      <Group gap={6}>
+        <Text c="dimmed" size="xs">
+          {locale.toolInput}
+        </Text>
+
+        <Text c="dimmed" className="drawboy-mono" size="xs">
+          {part.name}
+        </Text>
+      </Group>
+
+      <JsonBlock maxHeight={160} value={part.input} />
+    </Stack>
+  );
+}
+
+export function ToolCardOutput({ part }: { part: ToolPartView }) {
+  const locale = useAssistantLocale();
+
+  if (part.summary === undefined) {
+    return null;
+  }
+
+  return (
+    <Stack gap={4}>
+      <Text c="dimmed" size="xs">
+        {locale.toolOutput}
+      </Text>
+
+      <SummaryBlock summary={part.summary} />
+    </Stack>
+  );
+}
+
+/**
+ * The formed card. Hosts overriding one tool's face register a `toolRenderers` entry instead.
+ */
+export function ToolCard({ part, children }: { part: ToolPartView; children?: ReactNode }) {
+  const [expanded, controls] = useDisclosure(false);
+
+  return (
+    <div className="drawboy-tool-card" data-state={part.state}>
+      <ToolCardHeader expanded={expanded} part={part} onToggle={controls.toggle} />
+
+      <Collapse expanded={expanded}>
+        <Stack className="drawboy-tool-body" gap="xs" p="xs">
+          {children ?? (
+            <>
+              <ToolCardInput part={part} />
+              <ToolCardOutput part={part} />
+            </>
+          )}
+        </Stack>
+      </Collapse>
+    </div>
+  );
+}

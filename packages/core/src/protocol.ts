@@ -173,6 +173,41 @@ export interface AssistantStatus {
 }
 
 /**
+ * One provider this build speaks (the server catalog — PROTOCOL.md §7.4).
+ */
+export interface ProviderDescriptor {
+  id: string;
+  label: string;
+  default_model: string;
+  requires_api_key: boolean;
+  default_context_window: number;
+  probes_local_instance: boolean;
+}
+
+/**
+ * One stored provider's redacted view (the key never leaves the server).
+ */
+export interface ProviderConfigView {
+  provider: string;
+  model: string;
+  base_url: string;
+  context_window: number | null;
+  vision: boolean;
+  has_api_key: boolean;
+}
+
+/**
+ * `GET /config` — the whole provider-configuration read.
+ */
+export interface ConfigResponse {
+  providers: ProviderDescriptor[];
+  source: "database" | "environment" | null;
+  enabled: boolean;
+  active: string | null;
+  configs: Record<string, ProviderConfigView>;
+}
+
+/**
  * Parse one SSE data payload into a {@link Frame}, or null for unparseable/foreign payloads
  * (skipped — forward compatibility; unknown frame TYPES are kept and ignored downstream,
  * unknown SHAPES are dropped here).

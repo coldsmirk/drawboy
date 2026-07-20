@@ -1,0 +1,124 @@
+// The context gauge: an SVG ring showing window occupancy, opening a compact-confirm popover.
+// Quiet under 60%, warm between 60–85%, alarmed above. The ring must stay a gauge even when
+// compaction is unavailable (mid-turn): `disabled` would repaint it as a gray box, so the
+// button merely goes inert instead.
+
+import { ActionIcon, Button, Group, Loader, Popover, Stack, Text, Tooltip } from "@mantine/core";
+import { useState } from "react";
+
+import { useAssistant, useAssistantLocale, useAssistantState } from "./context";
+import { IconCompress } from "./icons";
+
+function formatTokens(count: number): string {
+  if (count >= 1_000_000) {
+    return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+
+  if (count >= 1000) {
+    return `${Math.round(count / 1000)}k`;
+  }
+
+  return String(count);
+}
+
+export function ContextGauge() {
+  const client = useAssistant();
+  const locale = useAssistantLocale();
+  const {
+    usage,
+    compacting,
+    compactingSession,
+    status,
+    sessionId
+  } = useAssistantState();
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  // The spinner covers both compaction shapes: the streaming turn's auto-fold (view state) and
+  // this session's manual request (session-keyed gate).
+  if (compacting || (compactingSession !== null && compactingSession === sessionId)) {
+    return (
+      <Tooltip label={locale.compacting}>
+        <Loader size={16} />
+      </Tooltip>
+    );
+  }
+
+  if (!usage) {
+    return null;
+  }
+
+  const interactive = sessionId !== null && status !== "streaming";
+  const percent = Math.min(100, Math.round((usage.used / Math.max(1, usage.max)) * 100));
+  const tone = percent >= 85 ? "alarm" : percent >= 60 ? "warm" : "calm";
+  const radius = 6.5;
+  const circumference = 2 * Math.PI * radius;
+  const label = locale.contextGauge(
+    formatTokens(usage.used),
+    formatTokens(usage.max),
+    percent,
+    usage.source === "estimated"
+  ) + (interactive ? locale.contextGaugeCompactHint : "");
+
+  return (
+    <Popover opened={confirmOpen} position="top" shadow="md" width={240} onChange={setConfirmOpen}>
+      <Popover.Target>
+        <Tooltip label={label}>
+          <ActionIcon
+            aria-disabled={interactive ? undefined : true}
+            aria-label={label}
+            className="drawboy-gauge"
+            size="sm"
+            variant={interactive ? "subtle" : "transparent"}
+            onClick={() => {
+              if (interactive) {
+                setConfirmOpen(open => !open);
+              }
+            }}
+          >
+            <svg aria-hidden height={18} viewBox="0 0 18 18" width={18}>
+              <circle
+                className="drawboy-gauge-track"
+                cx={9}
+                cy={9}
+                fill="none"
+                r={radius}
+                strokeWidth={2.5}
+              />
+
+              <circle
+                className={`drawboy-gauge-arc drawboy-gauge-${tone}`}
+                cx={9}
+                cy={9}
+                fill="none"
+                r={radius}
+                strokeDasharray={`${(percent / 100) * circumference} ${circumference}`}
+                strokeLinecap="round"
+                strokeWidth={2.5}
+                transform="rotate(-90 9 9)"
+              />
+            </svg>
+          </ActionIcon>
+        </Tooltip>
+      </Popover.Target>
+
+      <Popover.Dropdown>
+        <Stack gap="xs">
+          <Text size="sm">{locale.compactExplanation}</Text>
+
+          <Group justify="flex-end">
+            <Button
+              leftSection={<IconCompress size={14} />}
+              size="xs"
+              onClick={() => {
+                setConfirmOpen(false);
+                void client.compactSession();
+              }}
+            >
+              {locale.compactNow}
+            </Button>
+          </Group>
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  );
+}

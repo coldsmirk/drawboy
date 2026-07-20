@@ -7,6 +7,7 @@ import type {
   AssistantStatus,
   ChatAttachment,
   CompactResponse,
+  ConfigResponse,
   ContextUsage,
   Frame,
   PendingInteraction,
@@ -271,6 +272,14 @@ export interface AssistantClient {
    * `DELETE /sessions/{id}`; resets the view when it was the open session.
    */
   deleteSession: (id: string) => Promise<void>;
+  /**
+   * `GET /config` — the provider-configuration read (the model switcher's data).
+   */
+  fetchConfig: () => Promise<ConfigResponse>;
+  /**
+   * `PUT /config/state` with `{active}` — the one-click provider switch.
+   */
+  setActiveProvider: (provider: string) => Promise<ConfigResponse>;
 }
 
 /**
@@ -777,6 +786,13 @@ export function createAssistantClient(
 
       return body.sessions;
     },
+
+    fetchConfig: () => requestJson<ConfigResponse>(adapters, "/config", { method: "GET" }),
+
+    setActiveProvider: provider => requestJson<ConfigResponse>(adapters, "/config/state", {
+      method: "PUT",
+      body: { active: provider }
+    }),
 
     deleteSession: async id => {
       await requestJson<void>(adapters, `/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });

@@ -1,0 +1,190 @@
+// The chat-side model switcher: a modal listing every configured provider so the user can flip
+// which one answers without leaving the conversation. Selecting is a one-click switch of the
+// active pointer; configuration (adding a provider, editing keys) is the host's settings
+// surface — only providers that already hold a config appear here.
+
+import type { ConfigResponse } from "@coldsmirk/drawboy-core";
+import type { ReactNode } from "react";
+
+import { Badge, Group, Loader, Modal, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
+import { useEffect, useState } from "react";
+
+import { useAssistant, useAssistantLocale } from "./context";
+import { IconCpu } from "./icons";
+
+export interface ModelSwitcherProps {
+  opened: boolean;
+  onClose: () => void;
+  /**
+   * Called after a successful switch (hosts refresh their status probe here).
+   */
+  onSwitched?: () => void;
+  /**
+   * A slot linking to the host's settings surface (drawboy ships no admin panels).
+   */
+  settingsLink?: ReactNode;
+}
+
+export function ModelSwitcher({
+  opened,
+  onClose,
+  onSwitched,
+  settingsLink
+}: ModelSwitcherProps) {
+  const client = useAssistant();
+  const locale = useAssistantLocale();
+  const [config, setConfig] = useState<ConfigResponse | null>(null);
+  const [switching, setSwitching] = useState(false);
+
+  useEffect(() => {
+    if (!opened) {
+      return;
+    }
+
+    let cancelled = false;
+
+    client
+      .fetchConfig()
+      .then(response => {
+        if (!cancelled) {
+          setConfig(response);
+        }
+      })
+      .catch(() => {
+        // The modal shows its empty state; the host's transport already surfaced the failure.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [client, opened]);
+
+  const providers = config?.providers ?? [];
+  const configs = config?.configs ?? {};
+  const active = config?.active ?? null;
+  // Only providers with a stored config are switchable here. Keep the catalog order so the
+  // list is stable across switches.
+  const entries = providers.flatMap(provider => {
+    const stored = configs[provider.id];
+
+    return stored === undefined ? [] : [{ provider, stored }];
+  });
+
+  function pick(id: string) {
+    if (id === active) {
+      onClose();
+
+      return;
+    }
+
+    setSwitching(true);
+    client
+      .setActiveProvider(id)
+      .then(response => {
+        setConfig(response);
+        onSwitched?.();
+        onClose();
+      })
+      .catch(() => {
+        // Refused switches (missing key) keep the modal open for another pick.
+      })
+      .finally(() => {
+        setSwitching(false);
+      });
+  }
+
+  return (
+    <Modal centered opened={opened} size="md" title={locale.modelSwitcherTitle} onClose={onClose}>
+      <Stack gap="sm">
+        {entries.length === 0
+          ? (
+              <Text c="dimmed" size="sm">
+                {locale.modelSwitcherEmpty}
+              </Text>
+            )
+          : (
+              <ScrollArea.Autosize mah={360}>
+                <Stack gap={6}>
+                  {entries.map(({ provider, stored }) => {
+                    const isActive = provider.id === active;
+                    const model = stored.model === "" ? provider.default_model : stored.model;
+                    // A key-requiring provider with no stored key can't be activated (the
+                    // server rejects it) — mark it instead of offering a failing switch.
+                    const needsKey = provider.requires_api_key && !stored.has_api_key;
+
+                    return (
+                      <UnstyledButton
+                        key={provider.id}
+                        aria-current={isActive}
+                        className="drawboy-provider-row"
+                        disabled={switching || needsKey}
+                        onClick={() => pick(provider.id)}
+                      >
+                        <IconCpu className="drawboy-shrink0 drawboy-tone-muted" size={16} />
+
+                        <div className="drawboy-provider-name">
+                          <Text fw={500} size="sm">
+                            {provider.label}
+                          </Text>
+
+                          <Text c="dimmed" className="drawboy-mono drawboy-truncate" size="xs">
+                            {model}
+                          </Text>
+                        </div>
+
+                        {needsKey
+                          ? (
+                              <Badge color="yellow" size="sm" variant="light">
+                                {locale.modelSwitcherNeedsKey}
+                              </Badge>
+                            )
+                          : null}
+
+                        {isActive
+                          ? (
+                              <Text className="drawboy-shrink0" fw={500} size="xs">
+                                {locale.modelSwitcherActive}
+                              </Text>
+                            )
+                          : null}
+                      </UnstyledButton>
+                    );
+                  })}
+                </Stack>
+              </ScrollArea.Autosize>
+            )}
+
+        {settingsLink}
+
+        {switching
+          ? (
+              <Group gap="xs" justify="center">
+                <Loader size="xs" />
+              </Group>
+            )
+          : null}
+      </Stack>
+    </Modal>
+  );
+}
+
+/**
+ * The composer-side chip opening the switcher: the model answering this conversation.
+ */
+export function ModelChip({ model, onClick }: { model: string; onClick: () => void }) {
+  const locale = useAssistantLocale();
+
+  return (
+    <UnstyledButton
+      aria-label={locale.modelSwitcherTitle}
+      className="drawboy-model-chip"
+      onClick={onClick}
+    >
+      <IconCpu className="drawboy-shrink0" size={13} />
+
+      <Text c="dimmed" className="drawboy-mono drawboy-truncate" size="xs">
+        {model}
+      </Text>
+    </UnstyledButton>
+  );
+}
