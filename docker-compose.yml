@@ -1,0 +1,18 @@
+# Local Postgres for the drawboy-postgres adapter tests and the example host's durable mode.
+# The init script creates the dedicated `drawboy_test` database the gated test suite requires
+# (it refuses to run against anything not `_test`-suffixed).
+services:
+  postgres:
+    image: postgres:18
+    ports:
+      - "55435:5432"
+    environment:
+      POSTGRES_USER: drawboy
+      POSTGRES_PASSWORD: drawboy
+      POSTGRES_DB: drawboy
+    volumes:
+      - drawboy-postgres:/var/lib/postgresql
+      - ./scripts/create-test-db.sql:/docker-entrypoint-initdb.d/create-test-db.sql:ro
+
+volumes:
+  drawboy-postgres:
