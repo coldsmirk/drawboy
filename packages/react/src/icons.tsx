@@ -38,6 +38,8 @@ export const IconSparkles = createIcon("sparkles", ["M16 18a2 2 0 0 1 2 2a2 2 0 
 
 export const IconArrowUp = createIcon("arrow-up", ["M12 5l0 14", "M18 11l-6 -6", "M6 11l6 -6"]);
 
+export const IconArrowDown = createIcon("arrow-down", ["M12 5l0 14", "M18 13l-6 6", "M6 13l6 6"]);
+
 export const IconStop = createIcon("stop", ["M5 5m0 2a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2z"]);
 
 export const IconPlus = createIcon("plus", ["M12 5l0 14", "M5 12l14 0"]);

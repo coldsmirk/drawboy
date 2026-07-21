@@ -108,11 +108,11 @@ export function AssistantPanel({
           supportsVision={status?.vision ?? false}
           toolbar={(
             <>
-              <ContextGauge />
-
               {status?.model
                 ? <ModelChip model={status.model} onClick={() => setSwitcherOpen(true)} />
                 : null}
+
+              <ContextGauge />
             </>
           )}
         />

@@ -60,6 +60,7 @@ export interface AssistantLocale {
   copyMessage: string;
   copiedMessage: string;
   retryTurn: string;
+  jumpToLatest: string;
   sourcesLabel: string;
   notices: Record<NoticeCode, string>;
   abortReasons: Record<AbortReason, string>;
@@ -121,6 +122,7 @@ export const en: AssistantLocale = {
   copyMessage: "Copy",
   copiedMessage: "Copied",
   retryTurn: "Retry",
+  jumpToLatest: "Jump to latest",
   sourcesLabel: "Sources",
   notices: {
     delivered_interrupted:
@@ -197,6 +199,7 @@ export const zhCN: AssistantLocale = {
   copyMessage: "复制",
   copiedMessage: "已复制",
   retryTurn: "重试",
+  jumpToLatest: "回到最新",
   sourcesLabel: "来源",
   notices: {
     delivered_interrupted: "连接中断：消息已送达服务端，本回合已按中断保存；重新打开会话可查看记录。",
