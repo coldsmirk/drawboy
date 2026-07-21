@@ -38,7 +38,7 @@ use rig::agent::{Agent, FinalResponse, MultiTurnStreamItem};
 use rig::client::CompletionClient;
 use rig::completion::CompletionModel;
 use rig::message::{
-    AssistantContent, Message, ToolCall, ToolResult, ToolResultContent, UserContent,
+    AssistantContent, Message, Reasoning, ToolCall, ToolResult, ToolResultContent, UserContent,
 };
 use rig::streaming::{StreamedAssistantContent, StreamedUserContent, StreamingChat};
 use tokio::sync::mpsc;
@@ -218,10 +218,11 @@ pub async fn run_turn(
         let client = match client_builder.build() {
             Ok(client) => client,
             // Even the earliest failure commits the user message (nothing has streamed yet, so
-            // the partial text is empty) — every exit of a turn goes through the same commit
-            // point, and a fresh session's first message survives a misconfigured client.
+            // the partial reasoning and text are empty) — every exit of a turn goes through the
+            // same commit point, and a fresh session's first message survives a misconfigured
+            // client.
             Err(error) => {
-                commit_partial_turn(history, user_message, "", Vec::new(), lexicon);
+                commit_partial_turn(history, user_message, "", "", Vec::new(), lexicon);
                 return Err(AssistantError::Provider(Lexicon::fill(
                     &lexicon.error_client_init,
                     &[("provider", config.kind.label()), ("error", &error.to_string())],
@@ -485,6 +486,10 @@ where
     let mut completed_rounds: Vec<(ToolCall, ToolResult)> = Vec::new();
     // Assistant body text already streamed (reasoning excluded) — the partial-commit content.
     let mut partial_text = String::new();
+    // Reasoning already streamed — committed alongside the text on an abort, so an interrupted
+    // think survives restore exactly like an interrupted reply (PROTOCOL.md §6's one-shape
+    // promise) and the model sees an interruption, not a question it never answered.
+    let mut partial_reasoning = String::new();
     // Inline `<think>` splitter (MiniMax and many Ollama templates mix reasoning into the body).
     let mut think = ThinkStream::default();
     // The block/step envelope around raw deltas.
@@ -560,8 +565,14 @@ where
             Ok(MultiTurnStreamItem::StreamAssistantItem(content)) => match content {
                 StreamedAssistantContent::Text(text) => {
                     for chunk in think.push(&text.text) {
-                        if let Err(error) =
-                            emit_chunk(events, &mut shaper, &mut partial_text, chunk).await
+                        if let Err(error) = emit_chunk(
+                            events,
+                            &mut shaper,
+                            &mut partial_reasoning,
+                            &mut partial_text,
+                            chunk,
+                        )
+                        .await
                         {
                             failure = Some(error);
                             break 'outer;
@@ -607,6 +618,7 @@ where
                             &user_message,
                             &completed_rounds,
                             &pending_calls,
+                            &partial_reasoning,
                             &partial_text,
                             lexicon,
                         ))
@@ -626,16 +638,23 @@ where
                 }
                 StreamedAssistantContent::Reasoning(reasoning) => {
                     let text = reasoning_text(&reasoning);
-                    if !text.is_empty()
-                        && let Err(error) = shaper.delta(events, BlockKind::Reasoning, text).await
-                    {
-                        failure = Some(error);
-                        break;
+                    if !text.is_empty() {
+                        // A discrete reasoning item is its own block; keep blocks apart in the
+                        // committed form the way `reasoning_text` separates inner items.
+                        if !partial_reasoning.is_empty() {
+                            partial_reasoning.push('\n');
+                        }
+                        partial_reasoning.push_str(&text);
+                        if let Err(error) = shaper.delta(events, BlockKind::Reasoning, text).await {
+                            failure = Some(error);
+                            break;
+                        }
                     }
                 }
                 StreamedAssistantContent::ReasoningDelta { reasoning, .. }
                     if !reasoning.is_empty() =>
                 {
+                    partial_reasoning.push_str(&reasoning);
                     if let Err(error) = shaper.delta(events, BlockKind::Reasoning, reasoning).await
                     {
                         failure = Some(error);
@@ -668,6 +687,7 @@ where
                         &user_message,
                         &completed_rounds,
                         &pending_calls,
+                        &partial_reasoning,
                         &partial_text,
                         lexicon,
                     ))
@@ -739,7 +759,14 @@ where
     // when a tag was left unclosed) so partial_text is complete on the abort path. A send
     // failure here is ignored — the commit below matters more than one last delta.
     if let Some(chunk) = think.finish() {
-        let _ = emit_chunk(events, &mut shaper, &mut partial_text, chunk).await;
+        let _ = emit_chunk(
+            events,
+            &mut shaper,
+            &mut partial_reasoning,
+            &mut partial_text,
+            chunk,
+        )
+        .await;
     }
     // Close the block/step envelope on every exit; best-effort for the same reason.
     let _ = shaper.end_step(events).await;
@@ -765,6 +792,7 @@ where
                 &user_message,
                 &completed_rounds,
                 &pending_calls,
+                &partial_reasoning,
                 &partial_text,
                 lexicon,
             ));
@@ -772,6 +800,7 @@ where
             commit_partial_turn(
                 history,
                 user_message,
+                &partial_reasoning,
                 &partial_text,
                 completed_rounds,
                 lexicon,
@@ -782,13 +811,16 @@ where
 
     // Normal completion: rig hands back this turn's NEW messages — the prompt plus the tool-loop
     // rounds, never the prior chat history (`FinalResponse::history()` is `new_messages`; rig's
-    // own docs say to extend). Append them; replacing here would silently discard every earlier
-    // turn. A missing history (defensive) falls back to the same partial commit.
+    // own docs say to extend). Append them normalized (reasoning before the text it produced —
+    // chat APIs return the two as sibling fields, so rig's content order is not stream order);
+    // replacing here would silently discard every earlier turn. A missing history (defensive)
+    // falls back to the same partial commit.
     match final_response.as_ref().and_then(FinalResponse::history) {
-        Some(new_messages) => history.extend_from_slice(new_messages),
+        Some(new_messages) => history.extend(new_messages.iter().map(reasoning_first)),
         None => commit_partial_turn(
             history,
             user_message,
+            &partial_reasoning,
             &partial_text,
             completed_rounds,
             lexicon,
@@ -818,11 +850,12 @@ async fn send(events: &mpsc::Sender<Frame>, frame: Frame) -> Result<(), Assistan
         .map_err(|_| AssistantError::ClientGone)
 }
 
-/// Emit one think-split chunk: reasoning into a reasoning block, body into a text block (and
-/// into `partial_text`, the abort-commit content).
+/// Emit one think-split chunk: reasoning into a reasoning block (and into `partial_reasoning`),
+/// body into a text block (and into `partial_text`) — both abort-commit content.
 async fn emit_chunk(
     events: &mpsc::Sender<Frame>,
     shaper: &mut FrameShaper,
+    partial_reasoning: &mut String,
     partial_text: &mut String,
     chunk: ThinkChunk,
 ) -> Result<(), AssistantError> {
@@ -830,6 +863,7 @@ async fn emit_chunk(
         return Ok(());
     }
     if chunk.reasoning {
+        partial_reasoning.push_str(&chunk.text);
         shaper.delta(events, BlockKind::Reasoning, chunk.text).await
     } else {
         partial_text.push_str(&chunk.text);
@@ -840,16 +874,17 @@ async fn emit_chunk(
 /// The abort-commit for exits where no pending call may have begun executing: persist the user
 /// message, every tool round that completed (call + result, in order — an executed side effect
 /// must stay in the transcript as its audit record and as the model's memory of having done
-/// it), then whatever reply text already streamed (marked with the lexicon's interruption
-/// marker). A call whose result never arrived is dropped here because its execution provably
-/// never started (rig runs a call only inside a later stream poll) — an orphan tool_use would
-/// be rejected by providers, and there is no side effect to record. An abort that cancelled a
-/// possibly-executing poll goes through [`rendered_turn_with_pending`] instead. Text
-/// interleaving across rounds is not reconstructed — the rounds carry the actions, the trailing
-/// text carries the words.
+/// it), then whatever streamed — reasoning and reply text alike, the text marked with the
+/// lexicon's interruption marker. A call whose result never arrived is dropped here because its
+/// execution provably never started (rig runs a call only inside a later stream poll) — an
+/// orphan tool_use would be rejected by providers, and there is no side effect to record. An
+/// abort that cancelled a possibly-executing poll goes through [`rendered_turn_with_pending`]
+/// instead. Text interleaving across rounds is not reconstructed — the rounds carry the
+/// actions, the trailing message carries the think and the words.
 fn commit_partial_turn(
     history: &mut Vec<Message>,
     user_message: Message,
+    partial_reasoning: &str,
     partial_text: &str,
     completed_rounds: Vec<(ToolCall, ToolResult)>,
     lexicon: &Lexicon,
@@ -857,6 +892,7 @@ fn commit_partial_turn(
     history.extend(rendered_turn(
         &user_message,
         &completed_rounds,
+        partial_reasoning,
         partial_text,
         lexicon,
     ));
@@ -870,11 +906,18 @@ fn rendered_turn_with_pending(
     user_message: &Message,
     completed_rounds: &[(ToolCall, ToolResult)],
     pending_calls: &[(String, ToolCall)],
+    partial_reasoning: &str,
     partial_text: &str,
     lexicon: &Lexicon,
 ) -> Vec<Message> {
     if pending_calls.is_empty() {
-        return rendered_turn(user_message, completed_rounds, partial_text, lexicon);
+        return rendered_turn(
+            user_message,
+            completed_rounds,
+            partial_reasoning,
+            partial_text,
+            lexicon,
+        );
     }
     let mut rounds = completed_rounds.to_vec();
     rounds.extend(pending_calls.iter().map(|(_, call)| {
@@ -885,7 +928,13 @@ fn rendered_turn_with_pending(
         };
         (call.clone(), placeholder)
     }));
-    rendered_turn(user_message, &rounds, partial_text, lexicon)
+    rendered_turn(
+        user_message,
+        &rounds,
+        partial_reasoning,
+        partial_text,
+        lexicon,
+    )
 }
 
 /// The turn-so-far in the abort-commit's shape — shared by [`commit_partial_turn`] and the
@@ -895,6 +944,7 @@ fn rendered_turn_with_pending(
 fn rendered_turn(
     user_message: &Message,
     completed_rounds: &[(ToolCall, ToolResult)],
+    partial_reasoning: &str,
     partial_text: &str,
     lexicon: &Lexicon,
 ) -> Vec<Message> {
@@ -909,13 +959,50 @@ fn rendered_turn(
             content: OneOrMany::one(UserContent::ToolResult(result.clone())),
         });
     }
-    if !partial_text.is_empty() {
-        messages.push(Message::assistant(format!(
-            "{partial_text}\n{}",
-            lexicon.interruption_marker
-        )));
+    // A think interrupted before any reply text still commits — with the marker standing alone
+    // as the text — so the restored view shows what the user watched stream, and the model sees
+    // an interrupted reply, not an unanswered question to answer all over again.
+    let trailing_text = if partial_text.is_empty() {
+        (!partial_reasoning.is_empty()).then(|| lexicon.interruption_marker.clone())
+    } else {
+        Some(format!("{partial_text}\n{}", lexicon.interruption_marker))
+    };
+    if let Some(text) = trailing_text {
+        let mut content = Vec::with_capacity(2);
+        if !partial_reasoning.is_empty() {
+            content.push(AssistantContent::Reasoning(Reasoning::new(
+                partial_reasoning,
+            )));
+        }
+        content.push(AssistantContent::text(text));
+        messages.push(Message::Assistant {
+            id: None,
+            content: OneOrMany::many(content).expect("trailing content is non-empty"),
+        });
     }
     messages
+}
+
+/// rig's final history carries each assistant message's content in provider-response order —
+/// reply text first, reasoning after (chat APIs return the two as sibling fields, so arrival
+/// order is lost). The stream showed the think before the words it produced; store it that way
+/// too, so a restored session derives in the live order (PROTOCOL.md §6's one-shape promise).
+fn reasoning_first(message: &Message) -> Message {
+    let Message::Assistant { id, content } = message else {
+        return message.clone();
+    };
+    let (reasoning, rest): (Vec<_>, Vec<_>) = content
+        .clone()
+        .into_iter()
+        .partition(|item| matches!(item, AssistantContent::Reasoning(_)));
+    if reasoning.is_empty() {
+        return message.clone();
+    }
+    let ordered: Vec<AssistantContent> = reasoning.into_iter().chain(rest).collect();
+    Message::Assistant {
+        id: id.clone(),
+        content: OneOrMany::many(ordered).expect("reordering preserves non-empty content"),
+    }
 }
 
 #[cfg(test)]
@@ -949,6 +1036,7 @@ mod tests {
         commit_partial_turn(
             &mut history,
             Message::user("do the thing"),
+            "",
             "partly said",
             vec![(call("c1", "save_note"), result("c1", "{\"ok\":true}"))],
             &lexicon,
@@ -981,10 +1069,70 @@ mod tests {
             &mut history,
             Message::user("hello"),
             "",
+            "",
             Vec::new(),
             &Lexicon::default(),
         );
         assert_eq!(history.len(), 1, "no empty assistant message is appended");
+    }
+
+    #[test]
+    fn abort_commit_keeps_streamed_reasoning() {
+        let lexicon = Lexicon::default();
+        let mut history = Vec::new();
+        commit_partial_turn(
+            &mut history,
+            Message::user("think about it"),
+            "half a thought",
+            "",
+            Vec::new(),
+            &lexicon,
+        );
+
+        // user, assistant(reasoning + the marker standing alone as the text): the interrupted
+        // think survives restore and the model sees an interruption, not an open question.
+        assert_eq!(history.len(), 2);
+        let Some(Message::Assistant { content, .. }) = history.last() else {
+            panic!("expected a trailing assistant message");
+        };
+        let items: Vec<AssistantContent> = content.clone().into_iter().collect();
+        assert_eq!(items.len(), 2);
+        assert!(matches!(
+            &items[0],
+            AssistantContent::Reasoning(reasoning)
+                if reasoning_text(reasoning).contains("half a thought")
+        ));
+        assert!(matches!(
+            &items[1],
+            AssistantContent::Text(t) if t.text == lexicon.interruption_marker
+        ));
+    }
+
+    #[test]
+    fn final_history_normalization_puts_reasoning_before_text() {
+        let message = Message::Assistant {
+            id: None,
+            content: OneOrMany::many(vec![
+                AssistantContent::text("回答"),
+                AssistantContent::Reasoning(Reasoning::new("思考")),
+                AssistantContent::ToolCall(call("c9", "list_notes")),
+            ])
+            .expect("content"),
+        };
+
+        let Message::Assistant { content, .. } = reasoning_first(&message) else {
+            panic!("an assistant message stays assistant");
+        };
+        let kinds: Vec<&'static str> = content
+            .into_iter()
+            .map(|item| match item {
+                AssistantContent::Reasoning(_) => "reasoning",
+                AssistantContent::Text(_) => "text",
+                AssistantContent::ToolCall(_) => "tool",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["reasoning", "text", "tool"]);
     }
 
     #[tokio::test]

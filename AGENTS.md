@@ -45,8 +45,9 @@ concept is unchanged.
 
 - **Record-before-execute**: a mutating tool's pending call is durably checkpointed before it
   runs; an unpersistable checkpoint aborts the turn before the side effect.
-- **Abort-commit**: every turn exit appends the user message + completed rounds + streamed text
-  (interruption-marked); executed side effects never vanish from the transcript.
+- **Abort-commit**: every turn exit appends the user message + completed rounds + streamed
+  reasoning and text (interruption-marked); executed side effects never vanish from the
+  transcript.
 - **Fenced leases**: one turn per session across replicas — stable owner token, heartbeat at
   lease/3 under `AbortOnDrop`, claim-is-read, single-exit atomic complete before the terminal
   frame, background commit replay to the lease horizon.

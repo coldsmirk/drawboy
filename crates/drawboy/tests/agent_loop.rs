@@ -557,6 +557,83 @@ async fn dropped_receiver_cancels_with_a_coherent_partial_commit() {
 }
 
 #[tokio::test]
+async fn a_cancel_mid_reasoning_commits_the_streamed_think() {
+    // Reasoning streamed before the client went away must survive the abort-commit: the
+    // restored session shows the interrupted think (interruption marker attached), and the
+    // model's next turn sees a cut-off reply — not an unanswered question it should answer all
+    // over again.
+    let (_, config) = start_mock(vec![sse(&[
+        reasoning_chunk("内部思路"),
+        text_chunk("部分回复"),
+        text_chunk("其余内容"),
+        finish_chunk("stop"),
+    ])])
+    .await;
+    let mut history: Vec<Message> = Vec::new();
+    // Capacity 1 keeps the loop in lockstep with the reader, so the drop below lands while the
+    // reply is still streaming.
+    let (sender, mut receiver) = mpsc::channel(1);
+
+    let reader = tokio::spawn(async move {
+        while let Some(frame) = receiver.recv().await {
+            if kind_of(&frame) == "text_delta" {
+                // The client goes away right after the first reply token.
+                break;
+            }
+        }
+    });
+
+    let error = run_turn(
+        &config,
+        SYSTEM,
+        None,
+        test_tools(),
+        &mut history,
+        Message::user("想一想"),
+        &sender,
+        no_checkpoint(),
+        &lexicon(),
+    )
+    .await
+    .expect_err("turn should be cancelled");
+    assert!(matches!(error, AssistantError::ClientGone), "got {error:?}");
+    reader.await.expect("reader finishes");
+
+    let Some(rig::message::Message::Assistant { content, .. }) = history.last() else {
+        panic!("the interrupted turn must commit a trailing assistant message");
+    };
+    let items: Vec<rig::message::AssistantContent> = content.clone().into_iter().collect();
+    let reasoning = items.iter().find_map(|item| match item {
+        rig::message::AssistantContent::Reasoning(reasoning) => Some(
+            reasoning
+                .content
+                .iter()
+                .filter_map(|piece| match piece {
+                    rig::message::ReasoningContent::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<String>(),
+        ),
+        _ => None,
+    });
+    assert_eq!(
+        reasoning.as_deref(),
+        Some("内部思路"),
+        "the streamed think must be committed"
+    );
+    let text = items.iter().find_map(|item| match item {
+        rig::message::AssistantContent::Text(text) => Some(text.text.clone()),
+        _ => None,
+    });
+    let text = text.expect("the marked partial reply must be committed");
+    assert!(text.contains("部分回复"), "got {text:?}");
+    assert!(
+        text.contains(&lexicon().interruption_marker),
+        "the text must carry the interruption marker, got {text:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_disconnect_aborts_promptly_even_during_the_first_token_wait() {
     // The provider never answers — the worst-case first-token wait. A dropped receiver must
     // abort the turn eagerly (the closed-channel signal), not only when a send eventually
