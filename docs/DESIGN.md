@@ -376,3 +376,9 @@ stays stateless and a real provider treats it as inert data.
 - **Devtools**: a frame-log inspector panel (the fixtures give it a replay format for free).
 - **Postgres relay listener backoff tests** run only under `DRAWBOY_TEST_DATABASE_URL`; a
   containerized CI lane would exercise them by default.
+- **rig's in-stream invalid-tool-call retry ghosts the live view**: when the model streams a
+  tool call rig cannot resolve, rig silently injects corrective feedback and re-completes
+  within the same round — the aborted attempt's text stays painted in the live transcript,
+  while the committed history keeps only the corrected attempt (reopening the session heals
+  the view). A block-revoke frame awaits rig exposing the retry boundary to its stream
+  consumer.
