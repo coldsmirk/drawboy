@@ -1,6 +1,7 @@
 packages:
   - packages/*
   - examples/minimal-host/app
+  - playground/app
 
 # This repo consumes the @coldsmirk shared configs the day they ship (same-owner canon repo), so
 # pnpm's minimum-release-age supply-chain gate would fail CI on every toolchain release. Same

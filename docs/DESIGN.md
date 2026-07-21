@@ -343,6 +343,18 @@ from heddle verbatim (the owner's only Rust precedent). rig `0.38` from crates.i
 **License MIT** (brief-mandated for the open-source extraction; siblings vary — nodeloom
 Apache-2.0, inkstone UNLICENSED — so there is no single sibling convention to inherit).
 
+**`playground/` is a new convention, not inherited.** No sibling repo has one (their workspaces
+stop at `packages/*`), so this establishes the pattern for the portfolio: a third top-level area
+beside `crates/` and `examples/` holding the development harness (`playground/host` +
+`playground/app`, both unpublished). The split with `examples/minimal-host` is deliberate — the
+example is documentation (the README's embedding story, kept minimal), while the playground is
+the verification bench: a host-served scenario library over the mock director that exercises
+every protocol state (reasoning interleave, multi-step tools, approve/deny/fail, abort,
+`ask_question` variants, `data` frames, compaction, usage), plus env-selected real-provider and
+Postgres modes. Kept out of `examples/` so the example never grows harness features; scenario
+selection rides `context.scenario` → a marker line in the context document, so the director
+stays stateless and a real provider treats it as inert data.
+
 ## 10. Non-goals
 
 - No provider adapter layer (rig IS that layer); no browser-direct provider calls.

@@ -3,7 +3,8 @@
   "references": [
     { "path": "./packages/core" },
     { "path": "./packages/react" },
-    { "path": "./examples/minimal-host/app" }
+    { "path": "./examples/minimal-host/app" },
+    { "path": "./playground/app" }
   ],
   "include": []
 }

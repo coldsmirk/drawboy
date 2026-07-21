@@ -1,0 +1,33 @@
+body {
+  margin: 0;
+}
+
+.playground-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+.playground-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 16px 8px;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.playground-main {
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  min-height: 0;
+}
+
+.playground-panel {
+  width: min(760px, 100%);
+  border-inline: 1px solid var(--mantine-color-default-border);
+}
+
+.playground-note-stats {
+  padding: 2px 0;
+}

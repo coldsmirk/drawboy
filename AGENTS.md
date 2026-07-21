@@ -35,6 +35,11 @@ concept is unchanged.
 - Example host: `cargo run -p drawboy-minimal-host` (127.0.0.1:8930) +
   `pnpm --filter drawboy-minimal-host-app dev` (localhost:5330; Vite binds IPv6 — use
   `localhost`, not `127.0.0.1`). Fully offline: the model is a rule-driven mock.
+- Playground (the dev verification bench — see DESIGN.md §9): `cargo run -p
+  drawboy-playground-host` (127.0.0.1:8940) + `pnpm --filter drawboy-playground-app dev`
+  (localhost:5340). Offline by default (mock-director scenario library covering every protocol
+  state); `DRAWBOY_*` env switches to a real provider, `DRAWBOY_PLAYGROUND_DATABASE_URL` (name
+  must end `_test`) switches to the Postgres stores + NOTIFY relay.
 
 ## Invariants (do not weaken — see DESIGN.md §6)
 

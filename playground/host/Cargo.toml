@@ -1,0 +1,21 @@
+[package]
+name = "drawboy-playground-host"
+description = "drawboy development harness: a scenario library over the mock director that exercises the whole protocol surface, with optional real-provider and Postgres modes."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+async-trait = { workspace = true }
+axum = { workspace = true }
+drawboy = { workspace = true, features = ["mock-provider"] }
+drawboy-axum = { workspace = true, features = ["in-memory"] }
+drawboy-postgres = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
