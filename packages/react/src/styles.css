@@ -109,7 +109,8 @@
   animation: drawboy-breathe 1.6s ease-in-out infinite;
 }
 
-.drawboy-waiting-label {
+.drawboy-waiting-label,
+.drawboy-reasoning-live-label {
   color: var(--mantine-color-dimmed);
   background:
     linear-gradient(

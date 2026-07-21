@@ -266,8 +266,17 @@ fn plain() -> Vec<Value> {
 
 fn reasoning() -> Vec<Value> {
     vec![
+        // A long opening think, streamed line by line: enough text to overflow the live
+        // reasoning window so its height cap and tail-follow are visible in the UI.
         reasoning_chunk("先分析问题的约束条件，"),
-        reasoning_chunk("再确认没有更简单的做法。"),
+        reasoning_chunk("再确认没有更简单的做法。\n"),
+        reasoning_chunk("逐条核对：\n"),
+        reasoning_chunk("1. 输入的来源与格式是否已经固定；\n"),
+        reasoning_chunk("2. 失败路径有没有被吞掉，错误要能显式暴露；\n"),
+        reasoning_chunk("3. 边界情况——空列表、超长标题、重复项——分别落在哪个分支；\n"),
+        reasoning_chunk("4. 现有工具是否已覆盖，避免重复造轮子；\n"),
+        reasoning_chunk("5. 改动面最小的方案是什么，能不能一步到位。\n"),
+        reasoning_chunk("结论倾向：按最小改动执行，其余记为后续项。"),
         text_chunk("先给结论：可以这样做。"),
         reasoning_chunk("补充一个边界情况的考量。"),
         text_chunk("具体步骤见下方说明。"),
