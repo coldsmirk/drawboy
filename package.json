@@ -18,7 +18,7 @@
     "prepare": "husky",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit -p tsconfig.json && pnpm -r run typecheck",
+    "typecheck": "pnpm -r run typecheck",
     "version:major": "jiti scripts/version.ts major",
     "version:minor": "jiti scripts/version.ts minor",
     "version:patch": "jiti scripts/version.ts patch"
