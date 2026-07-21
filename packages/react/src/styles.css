@@ -97,6 +97,28 @@
   min-width: 0;
 }
 
+/* GFM tables in model prose: hug the content instead of stretching across the column (Mantine
+   Typography's width: 100% leaves a two-column table reading as two disconnected lists), and
+   carry a light full grid so rows and columns both hold together. */
+.drawboy-markdown table {
+  width: auto;
+  max-width: 100%;
+}
+
+.drawboy-markdown th,
+.drawboy-markdown td {
+  padding: 6px 12px;
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+.drawboy-markdown td {
+  font-size: var(--mantine-font-size-sm);
+}
+
+.drawboy-markdown thead th {
+  background: var(--drawboy-table-header, light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6)));
+}
+
 .drawboy-markdown[data-live="true"] > :last-child::after {
   display: inline-block;
   width: 0.55em;
