@@ -97,22 +97,92 @@
   min-width: 0;
 }
 
+/* Chat prose speaks the panel's size (heddle's console treatment): sm body on a relaxed line,
+   compact heading steps, tight vertical rhythm — Typography's document-page defaults are too
+   large and too airy for a 720px transcript column. */
+.drawboy-markdown {
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.drawboy-markdown > :first-child {
+  margin-top: 0;
+}
+
+.drawboy-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.drawboy-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.1em 0 0.4em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.drawboy-markdown h1 {
+  font-size: 1.125rem;
+}
+
+.drawboy-markdown h2 {
+  font-size: 1.0625rem;
+}
+
+.drawboy-markdown h3 {
+  font-size: 1rem;
+}
+
+.drawboy-markdown :is(h4, h5, h6) {
+  font-size: 0.875rem;
+}
+
+.drawboy-markdown p {
+  margin: 0.45em 0;
+}
+
+.drawboy-markdown ul,
+.drawboy-markdown ol {
+  padding-inline-start: 1.5em;
+  margin: 0.45em 0;
+}
+
+.drawboy-markdown li {
+  margin: 0.25em 0;
+}
+
+.drawboy-markdown li::marker {
+  color: var(--mantine-color-dimmed);
+}
+
+.drawboy-markdown blockquote {
+  padding: 0.1em 0.9em;
+  margin: 0.6em 0;
+  font-size: inherit;
+  color: var(--mantine-color-dimmed);
+  background: none;
+  border-inline-start: 2px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+.drawboy-markdown hr {
+  margin: 0.9em 0;
+  border: 0;
+  border-top: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
 /* GFM tables in model prose: hug the content instead of stretching across the column (Mantine
    Typography's width: 100% leaves a two-column table reading as two disconnected lists), and
    carry a light full grid so rows and columns both hold together. */
 .drawboy-markdown table {
   width: auto;
   max-width: 100%;
+  margin: 0.45em 0;
+  font-size: 0.8125rem;
 }
 
 .drawboy-markdown th,
 .drawboy-markdown td {
   padding: 6px 12px;
   border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
-}
-
-.drawboy-markdown td {
-  font-size: var(--mantine-font-size-sm);
 }
 
 .drawboy-markdown thead th {
