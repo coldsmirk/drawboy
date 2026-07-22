@@ -21,7 +21,7 @@ describe("ToolCard", () => {
         }}
       />,
       client,
-      { toolLabels: { save_note: "保存笔记" } }
+      { tools: { save_note: { label: "保存笔记" } } }
     );
 
     expect(screen.getByText("保存笔记")).toBeInTheDocument();
@@ -29,6 +29,40 @@ describe("ToolCard", () => {
     expect(container.querySelector("[data-state=\"approval_requested\"]")).not.toBeNull();
     // The headline argument surfaces onto the header.
     expect(screen.getByText("hi")).toBeInTheDocument();
+    // No registered icon: the generic tool glyph leads the header.
+    expect(container.querySelector(":scope .drawboy-tool-icon [data-icon=\"tool\"]")).not.toBeNull();
+  });
+
+  it("prefers the registered icon and falls back to built-in icons by name", () => {
+    const client = fakeClient();
+    const { container } = renderWithAssistant(
+      <>
+        <ToolCard
+          part={{
+            tool_call_id: "c1",
+            name: "save_note",
+            input: {},
+            state: "output_available"
+          }}
+        />
+
+        <ToolCard
+          part={{
+            tool_call_id: "c2",
+            name: "remember",
+            input: {},
+            state: "output_available"
+          }}
+        />
+      </>,
+      client,
+      { tools: { save_note: { icon: <svg data-testid="host-icon" /> } } }
+    );
+
+    expect(screen.getByTestId("host-icon")).toBeInTheDocument();
+    // The built-in memory tool carries its own default icon, and its locale label.
+    expect(container.querySelector("[data-icon=\"bookmark\"]")).not.toBeNull();
+    expect(screen.getByText("Remember")).toBeInTheDocument();
   });
 
   it("renders denied and interrupted states distinctly", () => {
@@ -64,7 +98,7 @@ describe("ToolCard", () => {
 });
 
 describe("Message part routing", () => {
-  it("routes tool parts through host toolRenderers when registered", () => {
+  it("routes tool parts through a registered render when present", () => {
     const client = fakeClient();
 
     renderWithAssistant(
@@ -84,9 +118,9 @@ describe("Message part routing", () => {
       />,
       client,
       {
-        toolRenderers: {
-          // eslint-disable-next-line @typescript-eslint/naming-convention -- tool wire names are snake_case by protocol
-          special_tool: part => <div data-testid="custom-tool">{part.name}</div>
+        tools: {
+
+          special_tool: { render: part => <div data-testid="custom-tool">{part.name}</div> }
         }
       }
     );

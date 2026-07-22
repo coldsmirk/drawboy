@@ -309,6 +309,20 @@
   min-width: 0;
 }
 
+.drawboy-tool-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  color: var(--mantine-color-dimmed);
+}
+
+/* Normalize whatever icon the host registered — any icon set, any authored size. */
+.drawboy-tool-icon svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
 .drawboy-tool-body {
   border-top: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
 }

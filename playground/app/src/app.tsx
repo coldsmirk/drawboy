@@ -2,6 +2,8 @@
 // assistant locale + color-scheme switches, custom-renderer registration, and the formed panel
 // — the whole protocol surface behind one dropdown.
 
+import type { ToolFace } from "@coldsmirk/drawboy-react";
+
 import { createAssistantClient } from "@coldsmirk/drawboy-core";
 import { AssistantPanel, AssistantProvider, locales } from "@coldsmirk/drawboy-react";
 import {
@@ -42,29 +44,47 @@ interface Scenario {
 
 type LocaleId = "en" | "zhCN";
 
-const TOOL_RENDERERS = { note_stats: noteStatsRenderer };
 const DATA_RENDERERS = { metrics: metricsRenderer };
 
-// Host-style display names for the demo tools, per assistant locale (the en pack proves wire
-// names can be relabelled too, not only translated).
-const TOOL_LABELS: Record<LocaleId, Record<string, string>> = {
+// A host-authored icon (tabler device-floppy) proving any icon set plugs in — the panel
+// normalizes size and color, so authored dimensions do not matter.
+const SAVE_ICON = (
+  <svg
+    fill="none"
+    stroke="currentColor"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    strokeWidth={2}
+    viewBox="0 0 24 24"
+  >
+    <path d="M6 4h10l4 4v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2" />
+    <path d="M10 14a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" />
+    <path d="M14 4l0 4l-6 0l0 -4" />
+  </svg>
+);
+
+// The host's tool registry, per assistant locale: display names (the en pack proves wire names
+// can be relabelled too, not only translated), one custom icon (save_note; the rest fall back
+// to the generic glyph or the built-ins' own), and one replaced card face (note_stats). The
+// memory tools carry no entry at all — their labels and icons are the kit's locale defaults.
+const TOOLS: Record<LocaleId, Record<string, ToolFace>> = {
   en: {
-    list_notes: "List notes",
-    note_stats: "Note stats",
-    save_note: "Save note",
-    sync_remote: "Sync to remote",
-    web_search: "Web search",
-    stall: "Stall (demo)",
-    ask_question: "Ask you"
+    list_notes: { label: "List notes" },
+    note_stats: { label: "Note stats", render: noteStatsRenderer },
+    save_note: { label: "Save note", icon: SAVE_ICON },
+    sync_remote: { label: "Sync to remote" },
+    web_search: { label: "Web search" },
+    stall: { label: "Stall (demo)" },
+    ask_question: { label: "Ask you" }
   },
   zhCN: {
-    list_notes: "查询笔记",
-    note_stats: "笔记统计",
-    save_note: "保存笔记",
-    sync_remote: "远端同步",
-    web_search: "网页搜索",
-    stall: "挂起演示",
-    ask_question: "向你提问"
+    list_notes: { label: "查询笔记" },
+    note_stats: { label: "笔记统计", render: noteStatsRenderer },
+    save_note: { label: "保存笔记", icon: SAVE_ICON },
+    sync_remote: { label: "远端同步" },
+    web_search: { label: "网页搜索" },
+    stall: { label: "挂起演示" },
+    ask_question: { label: "向你提问" }
   }
 };
 
@@ -107,8 +127,7 @@ export function App() {
       client={client}
       dataRenderers={DATA_RENDERERS}
       locale={locales[localeId]}
-      toolLabels={TOOL_LABELS[localeId]}
-      toolRenderers={TOOL_RENDERERS}
+      tools={TOOLS[localeId]}
     >
       <div className="playground-shell">
         <header className="playground-bar">

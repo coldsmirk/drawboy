@@ -235,7 +235,7 @@ export function QuestionCard({ pending }: { pending: PendingInteraction }) {
 export function ApprovalCard({ pending }: { pending: PendingInteraction }) {
   const client = useAssistant();
   const locale = useAssistantLocale();
-  const { toolLabels } = useAssistantUi();
+  const { tools } = useAssistantUi();
 
   return (
     <Stack className="drawboy-card drawboy-card-approval" gap="sm">
@@ -253,7 +253,7 @@ export function ApprovalCard({ pending }: { pending: PendingInteraction }) {
 
       <Text size="sm">
         <Text component="span" fw={600}>
-          {toolLabels[pending.name] ?? pending.name}
+          {tools[pending.name]?.label ?? locale.builtinToolLabels[pending.name] ?? pending.name}
         </Text>
 
         {" — "}

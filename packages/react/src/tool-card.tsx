@@ -12,7 +12,19 @@ import clsx from "clsx";
 
 import { JsonBlock, SummaryBlock } from "./code-block";
 import { useAssistantLocale, useAssistantUi } from "./context";
-import { IconAlert, IconChevronDown, IconChevronRight, IconCircleCheck, IconCircleMinus, IconShield, IconX } from "./icons";
+import {
+  IconAlert,
+  IconBookmark,
+  IconBookmarkOff,
+  IconChevronDown,
+  IconCircleCheck,
+  IconCircleMinus,
+  IconPackage,
+  IconQuestion,
+  IconShield,
+  IconTool,
+  IconX
+} from "./icons";
 
 export interface ToolPartView {
   tool_call_id: string;
@@ -21,6 +33,17 @@ export interface ToolPartView {
   state: ToolState;
   summary?: string;
 }
+
+/**
+ * Identity icons for the kit's built-in tools — the fallback when the host's registry has no
+ * `icon` for the name; anything else falls back to the generic tool glyph.
+ */
+const BUILTIN_TOOL_ICONS: Record<string, ReactNode> = {
+  ask_question: <IconQuestion />,
+  load_tool_group: <IconPackage />,
+  remember: <IconBookmark />,
+  forget_memory: <IconBookmarkOff />
+};
 
 const STATE_TONE: Record<ToolState, string> = {
   input_available: "running",
@@ -102,20 +125,21 @@ export function ToolCardHeader({
   onToggle
 }: ToolCardHeaderProps) {
   const locale = useAssistantLocale();
-  const { toolLabels } = useAssistantUi();
+  const { tools } = useAssistantUi();
+  const face = tools[part.name];
   const headline = headlineArg(part.input);
   const tone = STATE_TONE[part.state];
 
   return (
     <UnstyledButton className="drawboy-tool-header" onClick={onToggle}>
       <Group gap="xs" wrap="nowrap">
-        {expanded
-          ? <IconChevronDown className="drawboy-tone-muted drawboy-shrink0" size={14} />
-          : <IconChevronRight className="drawboy-tone-muted drawboy-shrink0" size={14} />}
+        <span className="drawboy-tool-icon">
+          {face?.icon ?? BUILTIN_TOOL_ICONS[part.name] ?? <IconTool />}
+        </span>
 
         <Group className="drawboy-tool-title" gap={6} wrap="nowrap">
           <Text className="drawboy-shrink0" size="sm">
-            {toolLabels[part.name] ?? part.name}
+            {face?.label ?? locale.builtinToolLabels[part.name] ?? part.name}
           </Text>
 
           {headline
@@ -133,6 +157,14 @@ export function ToolCardHeader({
           <Text className={clsx("drawboy-nowrap", `drawboy-tone-${tone}`)} size="xs">
             {locale.toolStates[part.state]}
           </Text>
+
+          <IconChevronDown
+            size={14}
+            className={clsx(
+              "drawboy-chevron drawboy-tone-muted",
+              expanded && "drawboy-chevron-flip"
+            )}
+          />
         </Group>
       </Group>
     </UnstyledButton>
@@ -178,7 +210,8 @@ export function ToolCardOutput({ part }: { part: ToolPartView }) {
 }
 
 /**
- * The formed card. Hosts overriding one tool's face register a `toolRenderers` entry instead.
+ * The formed card. Hosts replacing one tool's face wholesale register a `render` in their
+ * `tools` entry instead.
  */
 export function ToolCard({ part, children }: { part: ToolPartView; children?: ReactNode }) {
   const [expanded, controls] = useDisclosure(false);

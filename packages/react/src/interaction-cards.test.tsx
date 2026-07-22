@@ -19,7 +19,7 @@ describe("ApprovalCard", () => {
       }
     });
 
-    renderWithAssistant(<InteractionCard />, client, { toolLabels: { save_note: "保存笔记" } });
+    renderWithAssistant(<InteractionCard />, client, { tools: { save_note: { label: "保存笔记" } } });
     expect(screen.getByText(/保存笔记/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Approve/ }));

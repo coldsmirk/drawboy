@@ -26,10 +26,10 @@ export function App() {
     <AssistantProvider
       client={client}
       locale={locales.zhCN}
-      toolLabels={{
-        list_notes: "查询笔记",
-        save_note: "保存笔记",
-        ask_question: "向你提问"
+      tools={{
+        list_notes: { label: "查询笔记" },
+        save_note: { label: "保存笔记" },
+        ask_question: { label: "向你提问" }
       }}
     >
       <div className="demo-shell">

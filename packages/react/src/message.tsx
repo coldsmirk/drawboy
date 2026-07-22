@@ -18,7 +18,7 @@ import { ToolCard } from "./tool-card";
 
 function Part({ part, live }: { part: AssistantPart; live: boolean }) {
   const locale = useAssistantLocale();
-  const { toolRenderers, dataRenderers } = useAssistantUi();
+  const { tools, dataRenderers } = useAssistantUi();
 
   switch (part.type) {
     case "step_start": {
@@ -35,7 +35,7 @@ function Part({ part, live }: { part: AssistantPart; live: boolean }) {
     }
 
     case "tool": {
-      const custom = toolRenderers[part.name];
+      const custom = tools[part.name]?.render;
 
       return custom ? <>{custom(part)}</> : <ToolCard part={part} />;
     }

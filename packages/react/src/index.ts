@@ -11,9 +11,9 @@ export { Composer } from "./composer";
 export type {
   AssistantProviderProps,
   AssistantUiConfig,
-  CodeHighlighter,
   DataRenderer,
   InteractionRenderer,
+  ToolFace,
   ToolRenderer
 } from "./context";
 export {

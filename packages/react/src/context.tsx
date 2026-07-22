@@ -24,6 +24,29 @@ export type ToolRenderer = (part: {
 }) => ReactNode;
 
 /**
+ * Everything the UI knows about one tool, keyed by its wire name in
+ * [`AssistantProviderProps.tools`]. Every field is optional and layered over the kit's
+ * defaults: a missing `label` falls back to the locale's built-in tool names, then the wire
+ * name; a missing `icon` to the built-in tools' icons, then the generic tool glyph; a missing
+ * `render` to the default `ToolCard`.
+ */
+export interface ToolFace {
+  /**
+   * The display name shown on the tool card header and the approval card.
+   */
+  label?: string;
+  /**
+   * The identity icon leading the tool card header. Any icon set works — the card normalizes
+   * the rendered SVG's size and color.
+   */
+  icon?: ReactNode;
+  /**
+   * Replaces the default ToolCard for this tool wholesale.
+   */
+  render?: ToolRenderer;
+}
+
+/**
  * A per-kind custom interaction card (keyed `question` / `approval`, or a tool name).
  */
 export type InteractionRenderer = (card: {
@@ -39,24 +62,16 @@ export type InteractionRenderer = (card: {
  */
 export type DataRenderer = (payload: unknown) => ReactNode;
 
-/**
- * The pluggable code highlighter: return highlighted markup for a fence, or null to fall back
- * to the plain default. Hosts inject shiki/prism/whatever here — the package hard-depends on
- * none of them.
- */
-export type CodeHighlighter = (code: string, language: string | undefined) => ReactNode;
-
 export interface AssistantUiConfig {
   client: AssistantClient;
   locale: AssistantLocale;
   /**
-   * zh-CN style display names for tool wire names; unknown names render verbatim.
+   * The host's tool registry: one [`ToolFace`] per wire name. Unregistered tools fall back to
+   * the kit's defaults per field.
    */
-  toolLabels: Record<string, string>;
-  toolRenderers: Record<string, ToolRenderer>;
+  tools: Record<string, ToolFace>;
   interactionRenderers: Record<string, InteractionRenderer>;
   dataRenderers: Record<string, DataRenderer>;
-  highlightCode?: CodeHighlighter;
 }
 
 const AssistantContext = createContext<AssistantUiConfig | null>(null);
@@ -65,27 +80,22 @@ AssistantContext.displayName = "AssistantContext";
 export interface AssistantProviderProps {
   client: AssistantClient;
   locale?: AssistantLocale;
-  toolLabels?: Record<string, string>;
-  toolRenderers?: Record<string, ToolRenderer>;
+  tools?: Record<string, ToolFace>;
   interactionRenderers?: Record<string, InteractionRenderer>;
   dataRenderers?: Record<string, DataRenderer>;
-  highlightCode?: CodeHighlighter;
   children: ReactNode;
 }
 
-const NO_LABELS: Record<string, string> = {};
-const NO_TOOL_RENDERERS: Record<string, ToolRenderer> = {};
+const NO_TOOLS: Record<string, ToolFace> = {};
 const NO_INTERACTION_RENDERERS: Record<string, InteractionRenderer> = {};
 const NO_DATA_RENDERERS: Record<string, DataRenderer> = {};
 
 export function AssistantProvider({
   client,
   locale = en,
-  toolLabels = NO_LABELS,
-  toolRenderers = NO_TOOL_RENDERERS,
+  tools = NO_TOOLS,
   interactionRenderers = NO_INTERACTION_RENDERERS,
   dataRenderers = NO_DATA_RENDERERS,
-  highlightCode,
   children
 }: AssistantProviderProps) {
   const value = useMemo(
@@ -93,14 +103,12 @@ export function AssistantProvider({
       return {
         client,
         locale,
-        toolLabels,
-        toolRenderers,
+        tools,
         interactionRenderers,
-        dataRenderers,
-        highlightCode
+        dataRenderers
       };
     },
-    [client, locale, toolLabels, toolRenderers, interactionRenderers, dataRenderers, highlightCode]
+    [client, locale, tools, interactionRenderers, dataRenderers]
   );
 
   return <AssistantContext value={value}>{children}</AssistantContext>;
