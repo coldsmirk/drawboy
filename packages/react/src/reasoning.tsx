@@ -5,10 +5,11 @@
 // — the effect only acts on `live` transitions, so it never fights a click.
 
 import { Collapse, Group, ScrollArea, Text, UnstyledButton } from "@mantine/core";
+import clsx from "clsx";
 import { useEffect, useRef, useState } from "react";
 
 import { useAssistantLocale } from "./context";
-import { IconChevronDown, IconChevronRight } from "./icons";
+import { IconBrain, IconChevronRight } from "./icons";
 
 /**
  * The live window's height cap (px): a paragraph of thinking, small enough to keep the
@@ -36,7 +37,12 @@ export function Reasoning({ text, live }: { text: string; live: boolean }) {
     <div className="drawboy-reasoning">
       <UnstyledButton onClick={() => setExpanded(current => !current)}>
         <Group c="dimmed" gap={4} wrap="nowrap">
-          {expanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+          <IconChevronRight
+            className={clsx("drawboy-chevron", expanded && "drawboy-chevron-open")}
+            size={12}
+          />
+
+          <IconBrain className="drawboy-shrink0" size={13} />
 
           {live
             ? (

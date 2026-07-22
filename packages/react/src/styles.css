@@ -787,6 +787,22 @@
   flex-shrink: 0;
 }
 
+/* The disclosure chevrons, rotated open so the turn animates with the Collapse instead of
+   hard-swapping icons. Two anatomies, two idioms: the reasoning row's inline disclosure leads
+   with a right-pointing glyph turning down (-open), the tool card's trailing accordion chevron
+   points down and flips up (-flip). */
+.drawboy-chevron {
+  transition: transform 150ms ease;
+}
+
+.drawboy-chevron-open {
+  transform: rotate(90deg);
+}
+
+.drawboy-chevron-flip {
+  transform: rotate(180deg);
+}
+
 /* ---- drawer ------------------------------------------------------------------------------- */
 
 .drawboy-drawer-body {
