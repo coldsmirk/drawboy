@@ -1,6 +1,10 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    // The vendored tmLanguage grammar is typed at the boundary (tmlanguage.d.ts) as what shiki
+    // consumes; letting TS infer the raw JSON literal instead would fight the grammar
+    // interface's structural quirks and force casts at every use site.
+    "resolveJsonModule": false,
     "types": ["vite/client"]
   },
   "include": ["src", "vite.config.ts"]
