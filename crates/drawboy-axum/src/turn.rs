@@ -28,6 +28,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::config::{effective_config, store_error_response};
+use crate::memory_tools::MemoryToolWiring;
 use crate::ports::{CompletedTurn, StoreError};
 use crate::sessions::{fold_context, memory_entries};
 use crate::{Assistant, AssistantInner, PROTOCOL_HEADER, PROTOCOL_VERSION, TurnHandle};
@@ -459,6 +460,14 @@ pub(crate) async fn chat(
         },
         lease: lease_probe,
         activated_groups: activated_groups.clone(),
+        // The same policy snapshot and scope key the injection above used — the built-in memory
+        // tools must enforce exactly what this turn's <operator_memory> block reflected.
+        memory: MemoryToolWiring {
+            assistant: assistant.clone(),
+            settings: memory,
+            scope_key: scope_key.clone(),
+            session_id: session_id.clone(),
+        },
     };
     // The kit re-attaches the turn's interaction context so the pause clock and executing-call
     // cursor are always the turn's own, whatever the host's toolset builder did.

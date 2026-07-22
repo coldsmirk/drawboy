@@ -198,7 +198,11 @@ pub trait Host: Send + Sync + 'static {
 ```
 
 `TurnHandle` carries what per-turn tool construction needs: the session id, the frame sender,
-the `InteractionContext` (broker + pauses + executing-call cursor), and the fenced `LeaseProbe`.
+the `InteractionContext` (broker + pauses + executing-call cursor), the fenced `LeaseProbe`, and
+the turn's memory wiring behind `turn.remember_tool()` / `turn.forget_memory_tool()` — the
+built-in durable-memory tools the host grants explicitly (never auto-registered: whether the
+model may write memory is a host product decision, and gating them behind
+`turn.require_approval(...)` stays composable per tool).
 Assembly: `Assistant::builder(host).sessions(…).providers(…).memories(…).relay(…).limits(…)
 .env_bootstrap(…).build()` → `assistant.router()` (a plain `axum::Router`) — auth stays host
 middleware.

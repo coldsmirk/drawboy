@@ -98,6 +98,12 @@ const CATALOG: &[ScenarioMeta] = &[
         hint: "Send anything; watch for the sources list and the custom metrics card.",
     },
     ScenarioMeta {
+        id: "memory",
+        label: "Durable memory (remember / forget)",
+        description: "The built-in memory tools: one send stores a preference, the next retires it by the injected id.",
+        hint: "Send twice; the second turn reads the entry id from the injected <operator_memory> block.",
+    },
+    ScenarioMeta {
         id: "compaction",
         label: "Compaction",
         description: "Reports high usage; the post-turn fold compacts and inserts a seam.",
@@ -249,6 +255,7 @@ fn respond(scenario: &str, phase: usize, messages: &[Value], call_id: &str) -> V
         "abort" => abort(call_id),
         "ask" => ask(phase, call_id),
         "data" => data(phase, call_id),
+        "memory" => memory(phase, messages, call_id),
         "compaction" => compaction(),
         "usage" => usage(messages),
         // "plain" and anything unknown.
@@ -406,6 +413,80 @@ fn data(phase: usize, call_id: &str) -> Vec<Value> {
     let mut chunks =
         streamed_text("检索完成：来源列表用内置 sources 渲染器，指标卡片用自定义 metrics 渲染器。");
     chunks.push(finish_chunk_with_usage("stop", 4_000, 75));
+    chunks
+}
+
+/// Every memory-tool outcome the conversation has seen: saved ids in order, forgotten ids as a
+/// set — the stateless way to know whether an entry is still pending retirement.
+fn memory_ids(messages: &[Value]) -> (Vec<String>, std::collections::HashSet<String>) {
+    let mut saved = Vec::new();
+    let mut forgotten = std::collections::HashSet::new();
+    for message in messages {
+        if message.get("role").and_then(Value::as_str) != Some("tool") {
+            continue;
+        }
+        let Some(content) = message.get("content").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(content) else {
+            continue;
+        };
+        if let Some(id) = value
+            .pointer("/saved/id")
+            .and_then(Value::as_str)
+        {
+            saved.push(id.to_owned());
+        }
+        if let Some(id) = value
+            .pointer("/forgotten/id")
+            .and_then(Value::as_str)
+        {
+            forgotten.insert(id.to_owned());
+        }
+    }
+    (saved, forgotten)
+}
+
+fn memory(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
+    let (saved, forgotten) = memory_ids(messages);
+    let pending = saved.iter().rev().find(|id| !forgotten.contains(*id));
+    if phase == 0 {
+        return match pending {
+            // An entry from an earlier send is still live: retire it by the id the injected
+            // <operator_memory> block carries (which is where a real model would read it).
+            Some(id) => vec![
+                reasoning_chunk("上一条记忆还在，这次演示 forget_memory。"),
+                tool_call_chunk("forget_memory", call_id, &json!({ "id": id }).to_string()),
+                finish_chunk("tool_calls"),
+            ],
+            None => vec![
+                reasoning_chunk("把这条偏好写入持久记忆。"),
+                tool_call_chunk(
+                    "remember",
+                    call_id,
+                    &json!({
+                        "content": "用户偏好：回复保持简洁，先给结论再给理由。",
+                        "kind": "preference",
+                        "scope": "platform",
+                    })
+                    .to_string(),
+                ),
+                finish_chunk("tool_calls"),
+            ],
+        };
+    }
+    let result = last_tool_result(messages);
+    let reply = match result {
+        Some(value) if value.get("saved").is_some() => {
+            "已写入一条持久记忆（id 见上方工具卡片）。从下一轮起它会作为 <operator_memory> 注入；再发送一次将演示 forget_memory。"
+        }
+        Some(value) if value.get("forgotten").is_some() => {
+            "已遗忘该条目——软禁用而非删除，操作员可通过管理 API 恢复或清除。再发送一次会重新记住它。"
+        }
+        _ => "记忆操作返回了错误，详情见上方工具卡片。",
+    };
+    let mut chunks = streamed_text(reply);
+    chunks.push(finish_chunk_with_usage("stop", 4_100, 85));
     chunks
 }
 

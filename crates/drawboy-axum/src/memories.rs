@@ -1,5 +1,5 @@
 //! Memory policy + entry management (PROTOCOL.md §7.5), sharing one validation/cap core with
-//! host-built `remember` tools.
+//! the built-in `remember` tool (`memory_tools`).
 
 use axum::Json;
 use axum::extract::{Path, Query, State};

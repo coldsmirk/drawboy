@@ -55,7 +55,8 @@ impl Host for PlaygroundHost {
     fn system_prompt(&self) -> &str {
         "You are the drawboy playground assistant. Tools: list_notes / note_stats (read), \
          save_note / sync_remote (approval-gated writes), web_search (emits data frames), \
-         stall (demo), and ask_question. Answer in the user's language."
+         stall (demo), ask_question, and remember / forget_memory (durable cross-session \
+         memory). Answer in the user's language."
     }
 
     fn toolset(&self, turn: &TurnHandle) -> ToolSet {
@@ -77,6 +78,10 @@ impl Host for PlaygroundHost {
                 frames: turn.frames.clone(),
             }),
             turn.ask_question_tool(),
+            // The built-in memory tools, granted explicitly (writes ungated here — the
+            // approve/deny scenarios already demo gating).
+            turn.remember_tool(),
+            turn.forget_memory_tool(),
         ])
         .with_max_tool_runtime(TOOL_BUDGET)
     }

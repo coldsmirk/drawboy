@@ -65,11 +65,17 @@ impl Host for TestHost {
             Box::new(ListNotes),
             turn.require_approval(Box::new(SaveNote)),
             turn.ask_question_tool(),
+            turn.remember_tool(),
+            turn.forget_memory_tool(),
         ])
     }
 
     fn context_document(&self, context: Option<&Value>) -> Option<String> {
         context.map(|value| format!("<environment_context>{value}</environment_context>"))
+    }
+
+    fn memory_scope_key(&self, context: Option<&Value>) -> Option<String> {
+        context?.get("workspace")?.as_str().map(str::to_owned)
     }
 }
 
@@ -306,6 +312,132 @@ async fn an_approved_mutation_executes_and_a_denied_one_does_not() {
         .map(|part| part["state"].as_str().unwrap())
         .collect();
     assert_eq!(states, vec!["output_available", "output_denied"]);
+}
+
+#[tokio::test]
+async fn the_built_in_memory_tools_write_inject_and_retire_across_sessions() {
+    let (provider, base) = start_server(vec![
+        sse(&[
+            tool_call_chunk(
+                "remember",
+                "call_1",
+                r#"{"content":"用户偏好中文回复。","kind":"preference","scope":"platform"}"#,
+            ),
+            finish_chunk("tool_calls"),
+        ]),
+        sse(&[text_chunk("已记住。"), finish_chunk("stop")]),
+    ])
+    .await;
+
+    let (frames, _) = stream_chat(&base, json!({ "message": "记住：我偏好中文回复" }), None).await;
+    assert!(kinds(&frames).contains(&"tool_output_available"), "{frames:?}");
+    let session_id = frames[0]["session_id"].as_str().unwrap().to_owned();
+
+    // The entry landed through the same core as POST /memories, with this session as provenance.
+    let list: Value = reqwest::get(format!("{base}/memories"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let entry = &list["memories"][0];
+    assert_eq!(entry["scope"], json!("platform"));
+    assert_eq!(entry["kind"], json!("preference"));
+    assert_eq!(entry["content"], json!("用户偏好中文回复。"));
+    assert_eq!(entry["disabled"], json!(false));
+    assert_eq!(entry["source_session"], json!(session_id));
+    let id = entry["id"].as_str().unwrap().to_owned();
+
+    // A NEW session forgets it by the id its injected <operator_memory> block shows. The script
+    // is pushed now because the id only exists since the insert above.
+    provider
+        .push(sse(&[
+            tool_call_chunk("forget_memory", "call_2", &json!({ "id": id }).to_string()),
+            finish_chunk("tool_calls"),
+        ]))
+        .await;
+    provider
+        .push(sse(&[text_chunk("已忘记。"), finish_chunk("stop")]))
+        .await;
+    let (frames, _) = stream_chat(&base, json!({ "message": "忘掉那条偏好" }), None).await;
+    assert!(kinds(&frames).contains(&"tool_output_available"), "{frames:?}");
+
+    // The forget turn's provider request really carried the injected block with the entry's id —
+    // the model learns forgettable ids from exactly there.
+    let requests = provider.requests().await;
+    let forget_request = requests[requests.len() - 2].to_string();
+    assert!(forget_request.contains("<operator_memory>"), "{forget_request}");
+    assert!(forget_request.contains(&id), "{forget_request}");
+
+    // Soft-disable, not deletion: the entry survives for the operator, disabled.
+    let list: Value = reqwest::get(format!("{base}/memories"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["memories"][0]["id"], json!(id));
+    assert_eq!(list["memories"][0]["disabled"], json!(true));
+}
+
+#[tokio::test]
+async fn scoped_memory_binds_to_the_turns_resolved_scope_never_the_models() {
+    let (provider, base) = start_server(vec![
+        sse(&[
+            tool_call_chunk(
+                "remember",
+                "call_1",
+                r#"{"content":"alpha 空间用 pnpm。","kind":"fact","scope":"scoped"}"#,
+            ),
+            finish_chunk("tool_calls"),
+        ]),
+        sse(&[text_chunk("已记住。"), finish_chunk("stop")]),
+    ])
+    .await;
+
+    // The model only says scope:"scoped"; the key comes from the host's context resolution.
+    let (frames, _) = stream_chat(
+        &base,
+        json!({ "message": "记一下", "context": {"workspace": "alpha"} }),
+        None,
+    )
+    .await;
+    assert!(kinds(&frames).contains(&"tool_output_available"), "{frames:?}");
+    let list: Value = reqwest::get(format!("{base}/memories"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["memories"][0]["scope"], json!("scoped"));
+    assert_eq!(list["memories"][0]["scope_key"], json!("alpha"));
+    let id = list["memories"][0]["id"].as_str().unwrap().to_owned();
+
+    // A turn resolved to another scope cannot retire alpha's entry — the id answers like a
+    // missing one (tool_output_error), and the entry stays enabled.
+    provider
+        .push(sse(&[
+            tool_call_chunk("forget_memory", "call_2", &json!({ "id": id }).to_string()),
+            finish_chunk("tool_calls"),
+        ]))
+        .await;
+    provider
+        .push(sse(&[text_chunk("没找到。"), finish_chunk("stop")]))
+        .await;
+    let (frames, _) = stream_chat(
+        &base,
+        json!({ "message": "忘掉它", "context": {"workspace": "beta"} }),
+        None,
+    )
+    .await;
+    assert!(kinds(&frames).contains(&"tool_output_error"), "{frames:?}");
+    let list: Value = reqwest::get(format!("{base}/memories"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["memories"][0]["disabled"], json!(false));
 }
 
 #[tokio::test]

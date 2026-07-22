@@ -15,6 +15,7 @@
 mod config;
 mod interactions;
 mod memories;
+mod memory_tools;
 mod ports;
 mod providers;
 mod sessions;
@@ -66,8 +67,9 @@ pub trait Host: Send + Sync + 'static {
 
     /// Assemble this turn's toolset. The host decides approval gating by wrapping mutating
     /// tools via [`TurnHandle::require_approval`]; [`TurnHandle::ask_question_tool`] adds
-    /// elicitation. The kit re-attaches the turn's interaction context afterwards, so the pause
-    /// clock and executing-call cursor are always the turn's own.
+    /// elicitation, [`TurnHandle::remember_tool`] / [`TurnHandle::forget_memory_tool`] add
+    /// durable memory writes. The kit re-attaches the turn's interaction context afterwards, so
+    /// the pause clock and executing-call cursor are always the turn's own.
     fn toolset(&self, turn: &TurnHandle) -> ToolSet;
 
     /// Render the per-turn context document from the chat request's opaque `context` value
@@ -114,6 +116,9 @@ pub struct TurnHandle {
     /// The session's activated deferred tool groups: seed for `ToolSet::with_deferred_groups`,
     /// persisted by the commit.
     pub activated_groups: ActivatedGroups,
+    /// The turn's memory wiring — the policy snapshot and host-resolved scope key the built-in
+    /// memory tools bind to (see [`Self::remember_tool`]).
+    pub(crate) memory: memory_tools::MemoryToolWiring,
 }
 
 impl TurnHandle {
@@ -129,6 +134,21 @@ impl TurnHandle {
     /// The `ask_question` elicitation tool, wired to this turn.
     pub fn ask_question_tool(&self) -> Box<dyn Tool> {
         Box::new(AskQuestion::new(self.interactions.clone()))
+    }
+
+    /// The built-in `remember` tool: durable memory writes through the same validation/cap core
+    /// as `POST /memories`, bound to this turn's scope and policy snapshot. Granting it is the
+    /// host's explicit choice — add it to the toolset (wrapped in [`Self::require_approval`] if
+    /// writes should ask first), and teach it in the system prompt.
+    pub fn remember_tool(&self) -> Box<dyn Tool> {
+        Box::new(memory_tools::Remember::new(self.memory.clone()))
+    }
+
+    /// The built-in `forget_memory` tool: soft-disables one entry by the id the injected
+    /// `<operator_memory>` block shows (never a hard delete — that stays the operator's call
+    /// through the management API). Grant it like [`Self::remember_tool`].
+    pub fn forget_memory_tool(&self) -> Box<dyn Tool> {
+        Box::new(memory_tools::ForgetMemory::new(self.memory.clone()))
     }
 }
 
@@ -199,7 +219,8 @@ impl Assistant {
         self.inner.broker.clone()
     }
 
-    /// The memory store, exposed for host-built `remember` / `forget_memory` tools.
+    /// The memory store, exposed for host-built memory tooling beyond the built-ins
+    /// ([`TurnHandle::remember_tool`] / [`TurnHandle::forget_memory_tool`]).
     pub fn memories(&self) -> Arc<dyn ports::MemoryStore> {
         self.inner.memories.clone()
     }
