@@ -1,33 +1,70 @@
-// The chat's one code surface: a fenced block with a pluggable highlighter slot. The default is
-// an honest <pre> — the package hard-depends on no highlighter; hosts inject one through
-// <AssistantProvider highlightCode={...}> (shiki, prism, anything returning markup).
+// The chat's one code surface: Mantine's CodeHighlight. Which highlighter runs is the HOST's
+// choice — wrap the app in <CodeHighlightAdapterProvider adapter={...}> (shiki, highlight.js,
+// or a custom adapter); without a provider Mantine's plainTextAdapter renders plain text with
+// the same chrome (copy button, theme background). This package couples to no highlighter.
 
-import { ScrollArea } from "@mantine/core";
+import type { ReactNode } from "react";
 
-import { useAssistantUi } from "./context";
+import { CodeHighlight } from "@mantine/code-highlight";
+import { useEffect, useState } from "react";
+
+import { useAssistantLocale } from "./context";
 
 export interface CodeBlockProps {
   code: string;
   language?: string;
   maxHeight?: number;
+  /**
+   * Extra `CodeHighlightControl` buttons shown beside the copy button.
+   */
+  controls?: ReactNode[];
+  /**
+   * Marks code inside a still-streaming message: it stays expanded while the user watches it
+   * grow, then folds on its own once the message settles (the reasoning disclosure's
+   * convention). Manual toggling works at any time — the effect only acts on transitions.
+   */
+  live?: boolean;
+  /**
+   * Shows the language name in a header strip (prose fences); the tool cards' JSON surfaces
+   * skip it — their cards already label the content.
+   */
+  labeled?: boolean;
 }
 
 export function CodeBlock({
   code,
   language,
-  maxHeight = 240
+  maxHeight = 240,
+  controls,
+  live = false,
+  labeled = false
 }: CodeBlockProps) {
-  const { highlightCode } = useAssistantUi();
-  const highlighted = highlightCode?.(code, language);
+  const locale = useAssistantLocale();
+  // Only long code collapses — CodeHighlight shows the expand affordance whenever the block is
+  // collapsed, which would be noise on a snippet that already fits.
+  const collapsible = code.split("\n").length > 12;
+  const [expanded, setExpanded] = useState(live || !collapsible);
+
+  useEffect(() => {
+    setExpanded(live || !collapsible);
+  }, [live, collapsible]);
 
   return (
-    <ScrollArea.Autosize className="drawboy-code" mah={maxHeight}>
-      {highlighted ?? (
-        <pre className="drawboy-code-plain" data-language={language}>
-          <code>{code}</code>
-        </pre>
-      )}
-    </ScrollArea.Autosize>
+    <CodeHighlight
+      className="drawboy-code"
+      code={code}
+      collapseCodeLabel={locale.codeCollapse}
+      controls={controls}
+      copiedLabel={locale.codeCopied}
+      copyLabel={locale.codeCopy}
+      data-language={labeled && language ? language : undefined}
+      expandCodeLabel={locale.codeExpand}
+      expanded={expanded}
+      language={language}
+      maxCollapsedHeight={maxHeight}
+      withExpandButton={collapsible}
+      onExpandedChange={setExpanded}
+    />
   );
 }
 

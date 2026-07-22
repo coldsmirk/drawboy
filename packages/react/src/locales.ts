@@ -58,12 +58,31 @@ export interface AssistantLocale {
   modelSwitcherActive: string;
   modelSwitcherNeedsKey: string;
   copyMessage: string;
+  codeCopy: string;
+  codeCopied: string;
+  codeExpand: string;
+  codeCollapse: string;
+  mermaidRendering: string;
+  mermaidFailed: string;
+  mermaidEnlarge: string;
+  mermaidPreviewTitle: string;
+  mermaidZoomIn: string;
+  mermaidZoomOut: string;
+  mermaidZoomFit: string;
+  mermaidClosePreview: string;
+  mermaidViewSource: string;
+  mermaidViewDiagram: string;
   copiedMessage: string;
   retryTurn: string;
   jumpToLatest: string;
   sourcesLabel: string;
   notices: Record<NoticeCode, string>;
   abortReasons: Record<AbortReason, string>;
+  /**
+   * Display names for the kit's built-in tools (ask_question, load_tool_group, remember,
+   * forget_memory) — the fallback when the host's `tools` registry has no label for the name.
+   */
+  builtinToolLabels: Record<string, string>;
 }
 
 export const en: AssistantLocale = {
@@ -120,6 +139,20 @@ export const en: AssistantLocale = {
   modelSwitcherActive: "Active",
   modelSwitcherNeedsKey: "Needs API key",
   copyMessage: "Copy",
+  codeCopy: "Copy code",
+  codeCopied: "Copied",
+  codeExpand: "Show full code",
+  codeCollapse: "Collapse code",
+  mermaidRendering: "Rendering diagram…",
+  mermaidFailed: "The diagram could not be rendered; showing its source.",
+  mermaidEnlarge: "Enlarge diagram",
+  mermaidPreviewTitle: "Diagram preview",
+  mermaidZoomIn: "Zoom in",
+  mermaidZoomOut: "Zoom out",
+  mermaidZoomFit: "Fit to view",
+  mermaidClosePreview: "Close preview",
+  mermaidViewSource: "View source",
+  mermaidViewDiagram: "View diagram",
   copiedMessage: "Copied",
   retryTurn: "Retry",
   jumpToLatest: "Jump to latest",
@@ -143,6 +176,12 @@ export const en: AssistantLocale = {
     stalled: "Provider stalled",
     tool_timeout: "Tool timed out",
     audit_unavailable: "Storage unavailable"
+  },
+  builtinToolLabels: {
+    ask_question: "Ask you",
+    load_tool_group: "Load tool group",
+    remember: "Remember",
+    forget_memory: "Forget memory"
   }
 };
 
@@ -197,6 +236,20 @@ export const zhCN: AssistantLocale = {
   modelSwitcherActive: "当前",
   modelSwitcherNeedsKey: "需配置 Key",
   copyMessage: "复制",
+  codeCopy: "复制代码",
+  codeCopied: "已复制",
+  codeExpand: "展开代码",
+  codeCollapse: "收起代码",
+  mermaidRendering: "图表绘制中…",
+  mermaidFailed: "Mermaid 图表未能渲染，已显示源码。",
+  mermaidEnlarge: "放大查看图表",
+  mermaidPreviewTitle: "图表预览",
+  mermaidZoomIn: "放大",
+  mermaidZoomOut: "缩小",
+  mermaidZoomFit: "适应窗口",
+  mermaidClosePreview: "关闭预览",
+  mermaidViewSource: "查看源码",
+  mermaidViewDiagram: "查看图表",
   copiedMessage: "已复制",
   retryTurn: "重试",
   jumpToLatest: "回到最新",
@@ -215,6 +268,12 @@ export const zhCN: AssistantLocale = {
     stalled: "服务响应停滞",
     tool_timeout: "工具执行超时",
     audit_unavailable: "存储不可用"
+  },
+  builtinToolLabels: {
+    ask_question: "向你提问",
+    load_tool_group: "加载工具组",
+    remember: "写入记忆",
+    forget_memory: "遗忘记忆"
   }
 };
 

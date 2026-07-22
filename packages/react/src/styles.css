@@ -173,6 +173,13 @@
   color: var(--mantine-color-dimmed);
 }
 
+/* KaTeX block formulas pan horizontally in narrow panels instead of bursting the column. */
+.drawboy-markdown .katex-display {
+  padding: 0.2em 0;
+  margin: 0.5em 0;
+  overflow: auto hidden;
+}
+
 .drawboy-markdown blockquote {
   padding: 0.1em 0.9em;
   margin: 0.6em 0;
@@ -191,17 +198,28 @@
 /* GFM tables in model prose: hug the content instead of stretching across the column (Mantine
    Typography's width: 100% leaves a two-column table reading as two disconnected lists), and
    carry a light full grid so rows and columns both hold together. Cells speak the prose size —
-   in a chat reply the table often IS the answer, not a footnote. */
+   in a chat reply the table often IS the answer, not a footnote.
+
+   Markdown has no column-width syntax, so width policy lives here: headers never wrap (each
+   column's floor is its header), the table may exceed a narrow transcript up to a readable
+   budget — panning inside the MarkdownTable ScrollArea — and cells break lines normally
+   instead of inheriting the prose's break-anywhere (which let a squeezed column collapse to
+   one character per line). */
 .drawboy-markdown table {
   width: auto;
-  max-width: 100%;
+  max-width: max(100%, 960px);
   margin: 0.45em 0;
 }
 
 .drawboy-markdown th,
 .drawboy-markdown td {
   padding: 6px 12px;
+  overflow-wrap: normal;
   border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+.drawboy-markdown th {
+  white-space: nowrap;
 }
 
 .drawboy-markdown thead th {
@@ -571,20 +589,149 @@
   padding: 8px 12px;
   text-align: start;
   border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
-  border-radius: var(--drawboy-radius, 8px);
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
 }
 
 .drawboy-suggestion:hover {
   background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
 }
 
-.drawboy-code-plain {
-  padding: 10px 12px;
-  margin: 0;
-  overflow-x: auto;
+/* The CodeHighlight surface, retuned to the panel's tokens: chat-scale code text plus the
+   drawboy background/radius chain (Mantine's CSS variables are the supported override seam). */
+.drawboy-code {
+  --ch-background: var(--drawboy-code-bg, var(--mantine-color-default-hover));
+  --ch-radius: var(--drawboy-radius, var(--mantine-radius-md));
   font-size: var(--mantine-font-size-xs);
-  background: var(--drawboy-code-bg, var(--mantine-color-default-hover));
-  border-radius: var(--drawboy-radius, 8px);
+}
+
+/* The labeled code card (purser's structure): ONE bordered card, two surfaces — the header
+   strip sits on the panel surface (chrome), while the code body keeps its tinted field
+   (content). A tinted area = where the content lives, the same grammar as inputs and the
+   tool cards' JSON wells. */
+.drawboy-code[data-language] {
+  background: var(--drawboy-surface, var(--mantine-color-body));
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+/* The header strip: language label left; Mantine's floating controls — absolutely positioned
+   in the same top band — read as the strip's right side. Fixed geometry keeps them aligned:
+   the strip is 38px, the 30px controls group is pinned 4px from the top, so both center on
+   the same axis and nothing crosses the divider. */
+.drawboy-code[data-language]::before {
+  display: flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 12px;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+  content: attr(data-language);
+  border-bottom: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+/* stylelint-disable-next-line selector-class-pattern -- Mantine's documented static Styles API selector. */
+.drawboy-code[data-language] .mantine-CodeHighlight-controls {
+  top: 4px;
+  right: 6px;
+
+  /* On the header surface the controls need no backing plate of their own. */
+  background-color: transparent;
+}
+
+.drawboy-mermaid {
+  position: relative;
+  margin: 0.45em 0;
+}
+
+/* The diagram ↔ source toggle, floating over the diagram card's top-right corner. */
+.drawboy-mermaid-source-toggle {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+}
+
+.drawboy-mermaid-diagram {
+  padding: 12px;
+  text-align: center;
+  cursor: zoom-in;
+  background: var(--drawboy-surface, var(--mantine-color-body));
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
+}
+
+.drawboy-mermaid-diagram svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* The enlarged preview: a full-bleed pan/zoom canvas. The dot grid signals a pannable surface
+   the way diagram editors do; both it and the surface color follow the theme tokens. */
+.drawboy-mermaid-canvas {
+  position: relative;
+  height: min(82dvh, 1100px);
+  overflow: hidden;
+  cursor: grab;
+  background-color: var(--drawboy-surface, var(--mantine-color-body));
+  background-image:
+    radial-gradient(
+      var(--drawboy-line, var(--mantine-color-default-border)) 1px,
+      transparent 1px
+    );
+  background-size: 20px 20px;
+}
+
+.drawboy-mermaid-canvas[data-panning] {
+  cursor: grabbing;
+}
+
+.drawboy-mermaid-canvas-content {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  transform-origin: 0 0;
+}
+
+.drawboy-mermaid-canvas-content svg {
+  width: 100%;
+  height: 100%;
+}
+
+.drawboy-mermaid-close {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
+  box-shadow: var(--mantine-shadow-sm);
+}
+
+.drawboy-mermaid-toolbar {
+  position: absolute;
+  inset-block-end: 12px;
+  inset-inline-start: 12px;
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  padding: 4px;
+  cursor: default;
+  background: var(--drawboy-surface, var(--mantine-color-body));
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
+  box-shadow: var(--mantine-shadow-sm);
+}
+
+.drawboy-mermaid-toolbar-rule {
+  align-self: stretch;
+  width: 1px;
+  margin-block: 4px;
+  margin-inline: 4px;
+  background: var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+/* A fixed-width, tabular-figure readout so the toolbar never jitters as the scale changes. */
+.drawboy-mermaid-scale {
+  min-width: 3.2em;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  user-select: none;
 }
 
 .drawboy-thumb {

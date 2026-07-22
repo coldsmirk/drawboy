@@ -134,6 +134,64 @@ export const IconTrash = createIcon("trash", [
   "M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"
 ]);
 
+export const IconZoomIn = createIcon("zoom-in", [
+  "M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0",
+  "M7 10l6 0",
+  "M10 7l0 6",
+  "M21 21l-6 -6"
+]);
+
+export const IconZoomOut = createIcon("zoom-out", [
+  "M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0",
+  "M7 10l6 0",
+  "M21 21l-6 -6"
+]);
+
+export const IconCode = createIcon("code", [
+  "M7 8l-4 4l4 4",
+  "M17 8l4 4l-4 4",
+  "M14 4l-4 16"
+]);
+
+export const IconEye = createIcon("eye", [
+  "M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0",
+  "M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"
+]);
+
+export const IconFitView = createIcon("fit-view", [
+  "M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0",
+  "M4 8v-2a2 2 0 0 1 2 -2h2",
+  "M4 16v2a2 2 0 0 0 2 2h2",
+  "M16 4h2a2 2 0 0 1 2 2v2",
+  "M16 20h2a2 2 0 0 0 2 -2v-2"
+]);
+
+export const IconBrain = createIcon("brain", [
+  "M15.5 13a3.5 3.5 0 0 0 -3.5 3.5v1a3.5 3.5 0 0 0 7 0v-1.8",
+  "M8.5 13a3.5 3.5 0 0 1 3.5 3.5v1a3.5 3.5 0 0 1 -7 0v-1.8",
+  "M17.5 16a3.5 3.5 0 0 0 0 -7h-.5",
+  "M19 9.3v-2.8a3.5 3.5 0 0 0 -7 0",
+  "M6.5 16a3.5 3.5 0 0 1 0 -7h.5",
+  "M5 9.3v-2.8a3.5 3.5 0 0 1 7 0v10"
+]);
+
+export const IconTool = createIcon("tool", ["M7 10h3v-3l-3.5 -3.5a6 6 0 0 1 8 8l6 6a2 2 0 0 1 -3 3l-6 -6a6 6 0 0 1 -8 -8l3.5 3.5"]);
+
+export const IconBookmark = createIcon("bookmark", ["M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4"]);
+
+export const IconBookmarkOff = createIcon("bookmark-off", [
+  "M7.708 3.721a3.982 3.982 0 0 1 2.292 -.721h4a4 4 0 0 1 4 4v7m0 4v3l-6 -4l-6 4v-14c0 -.308 .035 -.609 .1 -.897",
+  "M3 3l18 18"
+]);
+
+export const IconPackage = createIcon("package", [
+  "M12 3l8 4.5l0 9l-8 4.5l-8 -4.5l0 -9l8 -4.5",
+  "M12 12l8 -4.5",
+  "M12 12l0 9",
+  "M12 12l-8 -4.5",
+  "M16 5.25l-8 4.5"
+]);
+
 export const IconWorld = createIcon("world", [
   "M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0",
   "M3.6 9h16.8",
