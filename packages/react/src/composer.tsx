@@ -9,6 +9,7 @@ import type { ChangeEvent, ClipboardEvent, DragEvent, KeyboardEvent, ReactNode }
 import type { ImageAttachment } from "./image";
 
 import { ActionIcon, CloseButton, Group, Stack, Text, Textarea, Tooltip } from "@mantine/core";
+import { nanoid } from "nanoid";
 import { useRef, useState } from "react";
 
 import { useAssistant, useAssistantLocale, useAssistantState } from "./context";
@@ -77,7 +78,7 @@ export function Composer({
     setPendingImages(current => [
       ...current,
       ...encoded.map(attachment => {
-        return { ...attachment, id: crypto.randomUUID() };
+        return { ...attachment, id: nanoid() };
       })
     ]);
   }
