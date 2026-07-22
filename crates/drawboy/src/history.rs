@@ -330,7 +330,9 @@ pub(crate) fn reasoning_text(reasoning: &rig::message::Reasoning) -> String {
         .content
         .iter()
         .filter_map(|item| match item {
-            ReasoningContent::Text { text, .. } => Some(text.as_str()),
+            ReasoningContent::Text { text, .. } | ReasoningContent::Summary(text) => {
+                Some(text.as_str())
+            }
             _ => None,
         })
         .collect::<Vec<_>>()

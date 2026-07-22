@@ -231,7 +231,9 @@ pub fn derive_ui_messages(history: &[Message], lexicon: &Lexicon) -> Vec<UiMessa
 #[cfg(test)]
 mod tests {
     use rig::OneOrMany;
-    use rig::message::{ToolCall, ToolFunction, ToolResult, ToolResultContent};
+    use rig::message::{
+        Reasoning, ReasoningContent, ToolCall, ToolFunction, ToolResult, ToolResultContent,
+    };
     use serde_json::json;
 
     use super::*;
@@ -290,6 +292,40 @@ mod tests {
         ));
         assert_eq!(parts[2], AssistantPart::StepStart);
         assert!(matches!(&parts[3], AssistantPart::Text { text } if text == "目前没有笔记。"));
+    }
+
+    #[test]
+    fn display_restores_provider_reasoning_summaries() {
+        let mut reasoning = Reasoning::new("");
+        reasoning.content = vec![ReasoningContent::Summary("Checked the constraints.".into())];
+        let history = vec![
+            Message::user("Plan it."),
+            Message::Assistant {
+                id: None,
+                content: OneOrMany::many(vec![
+                    AssistantContent::Reasoning(reasoning),
+                    AssistantContent::text("Here is the plan."),
+                ])
+                .expect("reasoning and text"),
+            },
+        ];
+
+        let display = derive_ui_messages(&history, &lexicon());
+        let UiMessage::Assistant { parts } = &display[1] else {
+            panic!("expected assistant message");
+        };
+        assert_eq!(
+            parts,
+            &[
+                AssistantPart::StepStart,
+                AssistantPart::Reasoning {
+                    text: "Checked the constraints.".into(),
+                },
+                AssistantPart::Text {
+                    text: "Here is the plan.".into(),
+                },
+            ]
+        );
     }
 
     #[test]
