@@ -171,12 +171,12 @@
 
 /* GFM tables in model prose: hug the content instead of stretching across the column (Mantine
    Typography's width: 100% leaves a two-column table reading as two disconnected lists), and
-   carry a light full grid so rows and columns both hold together. */
+   carry a light full grid so rows and columns both hold together. Cells speak the prose size —
+   in a chat reply the table often IS the answer, not a footnote. */
 .drawboy-markdown table {
   width: auto;
   max-width: 100%;
   margin: 0.45em 0;
-  font-size: 0.8125rem;
 }
 
 .drawboy-markdown th,
