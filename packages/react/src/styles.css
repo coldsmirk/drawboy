@@ -41,7 +41,11 @@
   position: relative;
   display: flex;
   flex: 1;
-  min-height: 0;
+
+  /* The last-resort floor under the transcript. The foot's max-height cap is what actually
+     preserves the transcript's share; this only guards panels whose height that cap cannot
+     resolve against. */
+  min-height: 64px;
 }
 
 .drawboy-conversation {
@@ -69,8 +73,23 @@
 }
 
 .drawboy-panel-foot {
+  min-height: 0;
+
+  /* A parked card plus the composer never claim more than this share of the panel — answering
+     often means re-reading the conversation, so the transcript keeps the rest. Resolves only
+     when the host gives the panel a definite height; otherwise the floors below still guard. */
+  max-height: var(--drawboy-foot-max, 50%);
   padding: var(--drawboy-pad, 12px);
+
+  /* Inert except in panels too short for even the floors below — then the foot scrolls rather
+     than clipping the composer off the bottom edge. */
+  overflow-y: auto;
   border-top: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+/* Only a parked question card may shrink (it scrolls internally); the composer never does. */
+.drawboy-panel-foot > * {
+  flex-shrink: 0;
 }
 
 /* ---- messages ---------------------------------------------------------------------------- */
@@ -84,7 +103,7 @@
   max-width: 85%;
   padding: 8px 12px;
   background: var(--drawboy-user-bubble, var(--mantine-primary-color-light));
-  border-radius: var(--drawboy-radius, 8px);
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
   border-end-end-radius: 2px;
 }
 
@@ -255,7 +274,7 @@
   overflow: hidden;
   background: var(--drawboy-surface, var(--mantine-color-body));
   border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
-  border-radius: var(--drawboy-radius, 8px);
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
 }
 
 .drawboy-tool-header {
@@ -306,7 +325,7 @@
   padding: 12px;
   background: var(--drawboy-surface, var(--mantine-color-body));
   border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
-  border-radius: var(--drawboy-radius, 8px);
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
 }
 
 .drawboy-card-approval {
@@ -314,7 +333,46 @@
 }
 
 .drawboy-card-question {
+  flex-shrink: 1;
+  min-height: 0;
   border-color: var(--drawboy-accent, var(--mantine-primary-color-filled));
+}
+
+/* When the questions outgrow the panel, they scroll between the pinned title and the pinned
+   submit row — the card itself is height-capped by the panel's flex layout, never the page. */
+.drawboy-card-question > * {
+  flex-shrink: 0;
+}
+
+.drawboy-card-question > .drawboy-card-questions {
+  flex-shrink: 1;
+  min-height: 0;
+}
+
+/* Applied only when the natural height exceeds this floor, so it never pads — it only stops
+   the panel's flex layout from crushing the scroll window into a useless sliver. */
+.drawboy-card-question > .drawboy-card-questions-tall {
+  min-height: 96px;
+}
+
+/* A question option row (Radio.Card / Checkbox.Card): the whole row is the click target. */
+.drawboy-option {
+  padding: 6px 10px;
+  border-radius: calc(var(--drawboy-radius, var(--mantine-radius-md)) - 2px);
+  transition: background-color 100ms ease;
+}
+
+.drawboy-option:hover {
+  background: var(--mantine-color-default-hover);
+}
+
+.drawboy-option:focus-visible {
+  outline: 2px solid var(--drawboy-accent, var(--mantine-primary-color-filled));
+  outline-offset: -2px;
+}
+
+.drawboy-option[data-checked] {
+  background: color-mix(in srgb, var(--drawboy-accent, var(--mantine-primary-color-filled)) 8%, transparent);
 }
 
 /* ---- compaction seam / sources / actions -------------------------------------------------- */
@@ -341,7 +399,7 @@
   padding: 12px;
   white-space: pre-wrap;
   border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
-  border-radius: var(--drawboy-radius, 8px);
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
 }
 
 .drawboy-sources {
@@ -369,14 +427,14 @@
   pointer-events: none;
   background: var(--drawboy-drop-veil, var(--mantine-primary-color-light));
   border: 2px dashed var(--drawboy-accent, var(--mantine-primary-color-filled));
-  border-radius: var(--drawboy-radius-input, 12px);
+  border-radius: var(--drawboy-radius-input, var(--mantine-radius-lg));
   opacity: 0.92;
 }
 
 .drawboy-composer-frame {
   background: var(--drawboy-surface-raised, light-dark(var(--mantine-color-body), var(--mantine-color-dark-6)));
   border: 1px solid var(--drawboy-line-input, var(--mantine-color-default-border));
-  border-radius: var(--drawboy-radius-input, 12px);
+  border-radius: var(--drawboy-radius-input, var(--mantine-radius-lg));
   transition: border-color 120ms ease;
 }
 
@@ -397,7 +455,7 @@
   height: 56px;
   object-fit: cover;
   border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
-  border-radius: 6px;
+  border-radius: var(--mantine-radius-sm);
 }
 
 .drawboy-chip-remove {
@@ -453,7 +511,7 @@
   min-width: 0;
   padding: 2px 4px;
   color: var(--mantine-color-dimmed);
-  border-radius: 4px;
+  border-radius: var(--mantine-radius-sm);
   transition: background-color 120ms ease;
 }
 
@@ -468,7 +526,7 @@
   width: 100%;
   padding: 8px 12px;
   border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
-  border-radius: var(--drawboy-radius, 8px);
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
   transition: background-color 120ms ease;
 }
 
@@ -538,7 +596,7 @@
   max-height: 160px;
   object-fit: contain;
   border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
-  border-radius: 6px;
+  border-radius: var(--mantine-radius-sm);
 }
 
 .drawboy-thumb-full {
