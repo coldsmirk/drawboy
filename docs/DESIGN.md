@@ -83,14 +83,16 @@ object-safe (`Arc<dyn …>`) — see the decision log for why dyn beats generics
 
 ```rust
 /// One session row. `history` is the append-only transcript (rig message JSON, opaque here).
+/// Resource ids are opaque strings (PROTOCOL.md §2 id conventions); the fencing `turn_token`
+/// stays a Uuid — an internal credential, never on the wire.
 pub struct SessionRecord {
-    pub id: Uuid,
+    pub id: String,
     pub title: String,
     pub history: Value,
     pub turn_token: Option<Uuid>,
     pub locked_until: Option<DateTime<Utc>>,
-    pub turn_message_id: Option<Uuid>,
-    pub last_message_id: Option<Uuid>,
+    pub turn_message_id: Option<String>,
+    pub last_message_id: Option<String>,
     pub context_tokens: Option<i64>,
     pub summary: Option<String>,
     pub summary_upto: i64,
@@ -103,27 +105,27 @@ pub struct SessionRecord {
 pub trait SessionStore: Send + Sync {
     /// Create a fresh session already holding its turn lease (claim-at-birth closes the
     /// create/claim race). `id` and `token` are caller-minted so the create is replayable.
-    async fn create(&self, id: Uuid, token: Uuid, title: &str, lease: Duration,
-                    message_id: Uuid) -> Result<SessionRecord, StoreError>;
+    async fn create(&self, id: &str, token: Uuid, title: &str, lease: Duration,
+                    message_id: &str) -> Result<SessionRecord, StoreError>;
     /// Atomic claim: succeeds when the lease is free/expired or `token` already owns it
     /// (replayable). The returned row IS the history read — one statement, no follow-up.
-    async fn claim(&self, id: Uuid, token: Uuid, lease: Duration,
-                   message_id: Option<Uuid>) -> Result<Option<SessionRecord>, StoreError>;
+    async fn claim(&self, id: &str, token: Uuid, lease: Duration,
+                   message_id: Option<&str>) -> Result<Option<SessionRecord>, StoreError>;
     /// Token-fenced lease extension — the heartbeat tick and the approval-time probe.
     /// `false` = the token no longer names the running turn.
-    async fn renew(&self, id: Uuid, token: Uuid, lease: Duration) -> Result<bool, StoreError>;
+    async fn renew(&self, id: &str, token: Uuid, lease: Duration) -> Result<bool, StoreError>;
     /// Token-fenced mid-turn transcript write WITHOUT releasing the lease (the per-round /
     /// intent checkpoints). Folds `turn_message_id` into `last_message_id`.
-    async fn checkpoint(&self, id: Uuid, history: Value, token: Uuid) -> Result<bool, StoreError>;
+    async fn checkpoint(&self, id: &str, history: Value, token: Uuid) -> Result<bool, StoreError>;
     /// Token-fenced commit-and-release: transcript + gauge + watermark + sticky groups + lease
     /// release in ONE write. `false` = superseded (the successor owns the conversation).
-    async fn complete(&self, id: Uuid, turn: CompletedTurn) -> Result<bool, StoreError>;
-    async fn get(&self, id: Uuid) -> Result<Option<SessionRecord>, StoreError>;
+    async fn complete(&self, id: &str, turn: CompletedTurn) -> Result<bool, StoreError>;
+    async fn get(&self, id: &str) -> Result<Option<SessionRecord>, StoreError>;
     async fn list(&self) -> Result<Vec<SessionSummary>, StoreError>;
     /// Title + memo substring search (the episodic-recall seam for a host `search_sessions` tool).
     async fn search(&self, query: &str, limit: u64) -> Result<Vec<SessionSearchHit>, StoreError>;
     /// Lease-fenced delete: refused (`Locked`) while a turn runs.
-    async fn delete(&self, id: Uuid) -> Result<DeleteOutcome, StoreError>;
+    async fn delete(&self, id: &str) -> Result<DeleteOutcome, StoreError>;
 }
 
 #[async_trait]
@@ -147,13 +149,13 @@ pub trait MemoryStore: Send + Sync {
     /// Enabled platform entries + the given scope's enabled entries, newest first.
     async fn for_turn(&self, scope_key: Option<&str>) -> Result<Vec<MemoryRecord>, StoreError>;
     async fn list(&self, scope: Option<&str>, scope_key: Option<&str>) -> Result<Vec<MemoryRecord>, StoreError>;
-    async fn get(&self, id: Uuid) -> Result<Option<MemoryRecord>, StoreError>;
+    async fn get(&self, id: &str) -> Result<Option<MemoryRecord>, StoreError>;
     /// Count-then-insert under a per-bucket serialization (advisory lock in Postgres): two
     /// concurrent inserts must not both pass the cap.
     async fn insert(&self, entry: NewMemory, cap: u64) -> Result<InsertOutcome, StoreError>;
-    async fn update(&self, id: Uuid, kind: &str, content: &str, disabled: bool)
+    async fn update(&self, id: &str, kind: &str, content: &str, disabled: bool)
                     -> Result<Option<MemoryRecord>, StoreError>;
-    async fn delete(&self, id: Uuid) -> Result<bool, StoreError>;
+    async fn delete(&self, id: &str) -> Result<bool, StoreError>;
 }
 
 /// Cross-replica interaction-answer delivery. `NullRelay` (the default) is correct for a
@@ -161,7 +163,7 @@ pub trait MemoryStore: Send + Sync {
 #[async_trait]
 pub trait InteractionRelay: Send + Sync {
     /// Forward an answer no local park claimed toward whichever replica holds the interaction.
-    async fn broadcast(&self, id: Uuid, response: &Value) -> Result<(), StoreError>;
+    async fn broadcast(&self, id: &str, response: &Value) -> Result<(), StoreError>;
 }
 ```
 
@@ -292,6 +294,19 @@ the removal of those assumptions).
 | block ids `b1`, `b2`, … | UUIDs, `text-1`/`reasoning-1` | Monotonic per stream, opaque to clients, deterministic for golden fixtures. The kind is on the frame; encoding it in the id would duplicate contract. |
 
 ## 9. Decision log
+
+**Opaque string ids over `Uuid` types.** Every resource id — session, message, interaction,
+memory entry — is `String` in the Rust types, `TEXT` in Postgres, and "opaque string" on the
+wire (PROTOCOL.md §2 id conventions), matching the tool-call and block ids that were always
+strings. The server needs only equality, persistence, and echo from an id; parsing UUID
+structure at the boundary was inherited shape, not a requirement — and it forced every client
+into `crypto.randomUUID`, which is absent outside secure contexts. Whoever creates a resource
+mints its id (the kit mints UUID-formatted strings; the shipped TS clients mint nanoid);
+client-supplied ids are bounded at the boundary (non-empty, ≤ 128 chars, no control
+characters). The fencing `turn_token` deliberately stays a `Uuid`: an internal credential that
+never leaves the server gains nothing from format freedom. Rejected: keeping `Uuid` and
+polyfilling the client (fixes one symptom, keeps the coupling); per-id-kind newtypes
+(ceremony with no invariant to protect — the wire shape pins them all as strings anyway).
 
 **dyn ports over generic routers.** The kit's state is `Arc<dyn SessionStore>` etc., not
 `Router<S: SessionStore, P: …>`. One assistant instance exists per process; monomorphization buys

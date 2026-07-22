@@ -23,7 +23,6 @@ use drawboy_axum::{InteractionRelay, StoreError};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
-use uuid::Uuid;
 
 use crate::error::store_error;
 
@@ -48,7 +47,7 @@ impl PostgresRelay {
 
 #[async_trait]
 impl InteractionRelay for PostgresRelay {
-    async fn broadcast(&self, id: Uuid, response: &Value) -> Result<(), StoreError> {
+    async fn broadcast(&self, id: &str, response: &Value) -> Result<(), StoreError> {
         let payload = json!({ "id": id, "response": response }).to_string();
         sqlx::query("SELECT pg_notify($1, $2)")
             .bind(INTERACTION_CHANNEL)
@@ -118,7 +117,7 @@ impl RelayListener {
         }
     }
 
-    /// Parse one relayed answer (`{"id": "<uuid>", "response": {...}}`) and resolve it against
+    /// Parse one relayed answer (`{"id": "<id>", "response": {...}}`) and resolve it against
     /// the local broker. A miss is normal — every replica hears every broadcast, and exactly
     /// one holds the interaction.
     fn deliver(&self, payload: &str) {
@@ -126,11 +125,7 @@ impl RelayListener {
             tracing::warn!("drawboy interaction relay received an unparseable payload");
             return;
         };
-        let Some(id) = value
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|raw| Uuid::parse_str(raw).ok())
-        else {
+        let Some(id) = value.get("id").and_then(Value::as_str) else {
             tracing::warn!("drawboy interaction relay payload carried no valid id");
             return;
         };

@@ -20,14 +20,17 @@ const STATEMENTS: &[&str] = &[
     // transcript from `summary_upto` on. The turn lease that keeps one turn per session across
     // replicas is `turn_token` (the running turn's stable owner fence) + `locked_until` (its
     // self-expiring deadline — no reaper needed).
+    // Resource ids are opaque strings (PROTOCOL.md §2 id conventions — the kit mints
+    // UUID-formatted ones, clients may mint their own shapes), so id columns are TEXT; the
+    // fencing turn_token never leaves the server and stays a native UUID.
     r#"CREATE TABLE IF NOT EXISTS drawboy_sessions (
-        id                 UUID PRIMARY KEY,
+        id                 TEXT PRIMARY KEY,
         title              TEXT NOT NULL,
         history            JSONB NOT NULL DEFAULT '[]',
         turn_token         UUID,
         locked_until       TIMESTAMPTZ,
-        turn_message_id    UUID,
-        last_message_id    UUID,
+        turn_message_id    TEXT,
+        last_message_id    TEXT,
         context_tokens     BIGINT,
         summary            TEXT,
         summary_upto       BIGINT NOT NULL DEFAULT 0,
@@ -59,12 +62,12 @@ const STATEMENTS: &[&str] = &[
     // Durable cross-session memory entries. Policy (caps, entry length, injection budget) lives
     // in `drawboy_settings`; this table stores only the entries.
     r#"CREATE TABLE IF NOT EXISTS drawboy_memories (
-        id             UUID PRIMARY KEY,
+        id             TEXT PRIMARY KEY,
         scope          TEXT NOT NULL,
         scope_key      TEXT,
         kind           TEXT NOT NULL,
         content        TEXT NOT NULL,
-        source_session UUID,
+        source_session TEXT,
         disabled       BOOLEAN NOT NULL DEFAULT false,
         created_at     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP

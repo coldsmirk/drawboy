@@ -11,7 +11,6 @@
 //! effect on the next turn.
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 /// Which bucket an entry belongs to — deployment-wide, or bounded by one host-defined scope key
 /// (heddle: the application key; another host: a workspace, a tenant, a project).
@@ -77,7 +76,7 @@ impl MemoryKind {
 /// `scope_key` is `Some` exactly when `scope` is [`MemoryScope::Scoped`].
 #[derive(Clone, Debug)]
 pub struct MemoryEntry {
-    pub id: Uuid,
+    pub id: String,
     pub scope: MemoryScope,
     pub scope_key: Option<String>,
     pub kind: MemoryKind,
@@ -276,7 +275,7 @@ mod tests {
         content: &str,
     ) -> MemoryEntry {
         MemoryEntry {
-            id: Uuid::new_v4(),
+            id: uuid::Uuid::new_v4().to_string(),
             scope,
             scope_key: scope_key.map(str::to_owned),
             kind,

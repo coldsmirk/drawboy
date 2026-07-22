@@ -70,7 +70,7 @@ pub async fn apply_memory_create(
     scope_key: Option<String>,
     kind: MemoryKind,
     content: &str,
-    source_session: Option<Uuid>,
+    source_session: Option<String>,
 ) -> Result<MemoryRecord, MemoryWriteError> {
     let inner: &AssistantInner = &assistant.inner;
     let content = content.trim();
@@ -119,7 +119,7 @@ pub async fn apply_memory_create(
         .memories
         .insert(
             NewMemory {
-                id: Uuid::new_v4(),
+                id: Uuid::new_v4().to_string(),
                 scope: scope.as_str().to_owned(),
                 scope_key,
                 kind: kind.as_str().to_owned(),
@@ -271,7 +271,7 @@ pub(crate) async fn create(
 /// gates growth, not restoration). Scope and scope key are identity and never move.
 pub(crate) async fn update(
     State(assistant): State<Assistant>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
     Json(body): Json<MemoryBody>,
 ) -> Response {
     let settings = match memory_policy(&assistant.inner).await {
@@ -312,7 +312,7 @@ pub(crate) async fn update(
     match assistant
         .inner
         .memories
-        .update(id, kind.as_str(), content, body.disabled)
+        .update(&id, kind.as_str(), content, body.disabled)
         .await
     {
         Ok(Some(saved)) => Json(memory_json(&saved)).into_response(),
@@ -327,8 +327,8 @@ pub(crate) async fn update(
 
 /// `DELETE /memories/{id}` — the hard delete (a host's `forget_memory` tool should only
 /// soft-disable; removal for good is the operator's call).
-pub(crate) async fn delete(State(assistant): State<Assistant>, Path(id): Path<Uuid>) -> Response {
-    match assistant.inner.memories.delete(id).await {
+pub(crate) async fn delete(State(assistant): State<Assistant>, Path(id): Path<String>) -> Response {
+    match assistant.inner.memories.delete(&id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => (
             StatusCode::NOT_FOUND,

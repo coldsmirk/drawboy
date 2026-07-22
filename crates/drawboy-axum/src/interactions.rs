@@ -5,7 +5,6 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use crate::Assistant;
 use crate::config::store_error_response;
@@ -18,10 +17,22 @@ use crate::config::store_error_response;
 /// only reports delivery.
 pub(crate) async fn answer(
     State(assistant): State<Assistant>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
     Json(response): Json<Value>,
 ) -> Response {
     let inner = &assistant.inner;
+    // The id contract's boundary check (an oversized id would also blow the relay's NOTIFY
+    // payload ceiling well before the store sees it).
+    if crate::invalid_client_id(&id) {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": format!(
+                "an interaction id must be a non-empty string of at most {} characters without control characters",
+                crate::MAX_ID_CHARS
+            ) })),
+        )
+            .into_response();
+    }
     if !response.is_object() {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -42,13 +53,13 @@ pub(crate) async fn answer(
             .into_response();
     }
 
-    if inner.broker.resolve(id, response.clone()) {
+    if inner.broker.resolve(&id, response.clone()) {
         return Json(json!({ "delivered": true })).into_response();
     }
     // Not parked here: relay to the replica that holds it. Delivery is best-effort by design —
     // an unknown id (stale card, already-resolved interaction) relays into silence, which is
     // exactly the idempotent behavior a double-click needs.
-    match inner.relay.broadcast(id, &response).await {
+    match inner.relay.broadcast(&id, &response).await {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({ "delivered": false }))).into_response(),
         Err(error) => store_error_response(error),
     }

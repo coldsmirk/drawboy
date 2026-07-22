@@ -167,10 +167,11 @@ impl ExecutionCursor {
 }
 
 /// The process-local registry of parked interactions. One per process, shared across sessions —
-/// ids are UUIDs, so there is nothing to scope.
+/// ids are process-unique opaque strings (the broker mints UUID-formatted ones), so there is
+/// nothing to scope.
 #[derive(Default)]
 pub struct InteractionBroker {
-    pending: Mutex<HashMap<Uuid, oneshot::Sender<Value>>>,
+    pending: Mutex<HashMap<String, oneshot::Sender<Value>>>,
 }
 
 impl InteractionBroker {
@@ -179,24 +180,24 @@ impl InteractionBroker {
     }
 
     /// Register a new pending interaction; the tool awaits the receiver.
-    fn begin(&self) -> (Uuid, oneshot::Receiver<Value>) {
+    fn begin(&self) -> (String, oneshot::Receiver<Value>) {
         let (sender, receiver) = oneshot::channel();
-        let id = Uuid::new_v4();
+        let id = Uuid::new_v4().to_string();
         self.pending
             .lock()
             .expect("interaction broker lock poisoned")
-            .insert(id, sender);
+            .insert(id.clone(), sender);
         (id, receiver)
     }
 
     /// Resolve a pending interaction with the user's response. `false` when the id is unknown
     /// here — already resolved, abandoned, or parked on another replica.
-    pub fn resolve(&self, id: Uuid, response: Value) -> bool {
+    pub fn resolve(&self, id: &str, response: Value) -> bool {
         let sender = self
             .pending
             .lock()
             .expect("interaction broker lock poisoned")
-            .remove(&id);
+            .remove(id);
         match sender {
             Some(sender) => sender.send(response).is_ok(),
             None => false,
@@ -205,11 +206,11 @@ impl InteractionBroker {
 
     /// Drop a pending interaction (the waiting tool gave up); a late answer then reads as
     /// unknown.
-    fn abandon(&self, id: Uuid) {
+    fn abandon(&self, id: &str) {
         self.pending
             .lock()
             .expect("interaction broker lock poisoned")
-            .remove(&id);
+            .remove(id);
     }
 
     #[cfg(test)]
@@ -240,12 +241,12 @@ pub struct InteractionContext {
 /// nowhere). After a normal resolution the entry is already gone and the drop is a no-op.
 struct Deregister<'a> {
     broker: &'a InteractionBroker,
-    id: Uuid,
+    id: String,
 }
 
 impl Drop for Deregister<'_> {
     fn drop(&mut self) {
-        self.broker.abandon(self.id);
+        self.broker.abandon(&self.id);
     }
 }
 
@@ -268,7 +269,7 @@ async fn await_user(
 /// executing call id the request was bound to (reused by the resolved frame).
 async fn request_interaction(
     context: &InteractionContext,
-    id: Uuid,
+    id: &str,
     kind: InteractionKind,
     name: &str,
     payload: Value,
@@ -277,7 +278,7 @@ async fn request_interaction(
     context
         .frames
         .send(Frame::InteractionRequest {
-            id,
+            id: id.to_owned(),
             tool_call_id: tool_call_id.clone(),
             kind,
             name: name.to_owned(),
@@ -290,10 +291,13 @@ async fn request_interaction(
 
 /// Announce that the park settled (an answer arrived) — clears the card in every view before
 /// the tool's outcome frame lands. Best-effort: a gone client has no card to clear.
-async fn announce_resolved(context: &InteractionContext, id: Uuid, tool_call_id: Option<String>) {
+async fn announce_resolved(context: &InteractionContext, id: &str, tool_call_id: Option<String>) {
     let _ = context
         .frames
-        .send(Frame::InteractionResolved { id, tool_call_id })
+        .send(Frame::InteractionResolved {
+            id: id.to_owned(),
+            tool_call_id,
+        })
         .await;
 }
 
@@ -378,11 +382,11 @@ impl Tool for AskQuestion {
         let (id, receiver) = self.context.broker.begin();
         let _deregister = Deregister {
             broker: &self.context.broker,
-            id,
+            id: id.clone(),
         };
         let Ok(tool_call_id) = request_interaction(
             &self.context,
-            id,
+            &id,
             InteractionKind::Question,
             Self::NAME,
             json!({ "questions": questions }),
@@ -394,7 +398,7 @@ impl Tool for AskQuestion {
         match await_user(&self.context, receiver).await {
             // The card answers with {"answers": [{question, selected: [...]}]} in question order.
             Ok(response) => {
-                announce_resolved(&self.context, id, tool_call_id).await;
+                announce_resolved(&self.context, &id, tool_call_id).await;
                 response
             }
             Err(message) => json!({ "error": message }),
@@ -456,11 +460,11 @@ impl Tool for RequiresApproval {
         let (id, receiver) = self.context.broker.begin();
         let _deregister = Deregister {
             broker: &self.context.broker,
-            id,
+            id: id.clone(),
         };
         let Ok(tool_call_id) = request_interaction(
             &self.context,
-            id,
+            &id,
             InteractionKind::Approval,
             self.inner.name(),
             input.clone(),
@@ -471,7 +475,7 @@ impl Tool for RequiresApproval {
         };
         match await_user(&self.context, receiver).await {
             Ok(response) if response.get("approved").and_then(Value::as_bool) == Some(true) => {
-                announce_resolved(&self.context, id, tool_call_id).await;
+                announce_resolved(&self.context, &id, tool_call_id).await;
                 // The approval may arrive long after this turn's lease lapsed. If a successor
                 // has claimed the session since, this turn's transcript will be discarded — so
                 // the mutation must not run either: an invisible side effect is worse than a
@@ -485,7 +489,7 @@ impl Tool for RequiresApproval {
                 self.inner.call(input).await
             }
             Ok(_) => {
-                announce_resolved(&self.context, id, tool_call_id).await;
+                announce_resolved(&self.context, &id, tool_call_id).await;
                 json!({
                     "error": "The user declined this operation on the confirmation card. Do not retry it; ask the user in chat if a different approach is needed.",
                     DENIED_KEY: true,
@@ -603,11 +607,11 @@ mod tests {
     async fn broker_resolves_pending_and_refuses_unknown() {
         let broker = InteractionBroker::new();
         let (id, receiver) = broker.begin();
-        assert!(broker.resolve(id, json!({"approved": true})));
+        assert!(broker.resolve(&id, json!({"approved": true})));
         assert_eq!(receiver.await.unwrap(), json!({"approved": true}));
         // Second resolve (and any unknown id) refuses.
-        assert!(!broker.resolve(id, json!({})));
-        assert!(!broker.resolve(Uuid::new_v4(), json!({})));
+        assert!(!broker.resolve(&id, json!({})));
+        assert!(!broker.resolve("no-such-id", json!({})));
     }
 
     #[test]
@@ -693,7 +697,7 @@ mod tests {
             assert_eq!(kind, InteractionKind::Approval);
             assert_eq!(name, "put_marker");
             assert_eq!(payload, json!({"value": 1}));
-            assert!(broker.resolve(id, json!({"approved": true})));
+            assert!(broker.resolve(&id, json!({"approved": true})));
             let Some(Frame::InteractionResolved { id: resolved, .. }) = receiver.recv().await
             else {
                 panic!("expected an interaction_resolved frame");
@@ -704,7 +708,7 @@ mod tests {
             let Some(Frame::InteractionRequest { id, .. }) = receiver.recv().await else {
                 panic!("expected a second interaction request");
             };
-            assert!(broker.resolve(id, json!({"approved": false})));
+            assert!(broker.resolve(&id, json!({"approved": false})));
             receiver
         });
 
@@ -735,7 +739,7 @@ mod tests {
             let Some(Frame::InteractionRequest { id, .. }) = receiver.recv().await else {
                 panic!("expected an interaction request");
             };
-            assert!(broker.resolve(id, json!({"approved": true})));
+            assert!(broker.resolve(&id, json!({"approved": true})));
             receiver
         });
 

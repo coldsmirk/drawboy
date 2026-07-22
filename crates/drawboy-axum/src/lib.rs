@@ -32,7 +32,6 @@ use drawboy::{
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 pub use ports::{
     AssistantState, CompletedTurn, DeleteOutcome, InsertOutcome, InteractionRelay, MemoryRecord,
@@ -43,6 +42,17 @@ pub use ports::{
 /// The protocol version header every chat stream and session detail carries (PROTOCOL.md §1).
 pub const PROTOCOL_HEADER: &str = "X-Drawboy-Protocol";
 pub const PROTOCOL_VERSION: &str = "1";
+
+/// Ceiling on one client-supplied id (PROTOCOL.md §2 id conventions): ids are opaque strings,
+/// but a client-minted one is persisted and echoed, so unbounded input is refused at the
+/// boundary.
+pub(crate) const MAX_ID_CHARS: usize = 128;
+
+/// Whether a client-supplied id violates the id contract (empty, over the ceiling, or carrying
+/// control characters).
+pub(crate) fn invalid_client_id(id: &str) -> bool {
+    id.is_empty() || id.chars().count() > MAX_ID_CHARS || id.chars().any(char::is_control)
+}
 
 /// Everything the host teaches the assistant about its domain. One implementation per
 /// deployment; captured once at [`AssistantBuilder::build`] (the lexicon and directives are
@@ -92,7 +102,7 @@ pub trait Host: Send + Sync + 'static {
 /// What per-turn tool construction gets from the kit: the turn's identity and the wiring every
 /// interaction-capable tool shares.
 pub struct TurnHandle {
-    pub session_id: Uuid,
+    pub session_id: String,
     /// The turn's frame stream. Host tools may clone it to emit [`Frame::Data`] extension
     /// frames while they run.
     pub frames: mpsc::Sender<Frame>,

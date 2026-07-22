@@ -19,7 +19,6 @@ use rig::message::{
     AssistantContent, Reasoning, ToolCall, ToolFunction, ToolResult, ToolResultContent, UserContent,
 };
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol/fixtures")
@@ -44,16 +43,18 @@ fn check_or_update(name: &str, value: &Value) {
     );
 }
 
-const SESSION: Uuid = Uuid::from_u128(0x11111111_1111_1111_1111_111111111111);
-const MESSAGE: Uuid = Uuid::from_u128(0x22222222_2222_2222_2222_222222222222);
-const INTERACTION: Uuid = Uuid::from_u128(0x33333333_3333_3333_3333_333333333333);
+// Ids are opaque strings on the wire; the kit mints UUID-formatted ones, which these exemplars
+// mirror (the fixture bytes are unchanged from the uuid-typed era).
+const SESSION: &str = "11111111-1111-1111-1111-111111111111";
+const MESSAGE: &str = "22222222-2222-2222-2222-222222222222";
+const INTERACTION: &str = "33333333-3333-3333-3333-333333333333";
 
 /// One exemplar of every frame kind, in PROTOCOL.md §3 order.
 fn every_frame() -> Vec<Frame> {
     vec![
         Frame::TurnStart {
-            session_id: SESSION,
-            message_id: MESSAGE,
+            session_id: SESSION.into(),
+            message_id: MESSAGE.into(),
         },
         Frame::StepStart,
         Frame::StepEnd,
@@ -90,14 +91,14 @@ fn every_frame() -> Vec<Frame> {
             summary: "{\"error\":\"The user declined this operation.\",\"denied\":true}".into(),
         },
         Frame::InteractionRequest {
-            id: INTERACTION,
+            id: INTERACTION.into(),
             tool_call_id: Some("call_2".into()),
             kind: InteractionKind::Approval,
             name: "save_note".into(),
             payload: json!({ "id": 7, "title": "Hello" }),
         },
         Frame::InteractionRequest {
-            id: INTERACTION,
+            id: INTERACTION.into(),
             tool_call_id: Some("call_3".into()),
             kind: InteractionKind::Question,
             name: "ask_question".into(),
@@ -108,7 +109,7 @@ fn every_frame() -> Vec<Frame> {
             }] }),
         },
         Frame::InteractionResolved {
-            id: INTERACTION,
+            id: INTERACTION.into(),
             tool_call_id: Some("call_2".into()),
         },
         Frame::Usage {
@@ -170,8 +171,8 @@ fn every_frame_kind_is_pinned() {
 fn full_turn_stream_agrees_with_the_derived_transcript() {
     let frames = vec![
         Frame::TurnStart {
-            session_id: SESSION,
-            message_id: MESSAGE,
+            session_id: SESSION.into(),
+            message_id: MESSAGE.into(),
         },
         Frame::StepStart,
         Frame::ReasoningStart { id: "b1".into() },
@@ -202,14 +203,14 @@ fn full_turn_stream_agrees_with_the_derived_transcript() {
             input: json!({ "id": 7, "title": "Hello" }),
         },
         Frame::InteractionRequest {
-            id: INTERACTION,
+            id: INTERACTION.into(),
             tool_call_id: Some("call_2".into()),
             kind: InteractionKind::Approval,
             name: "save_note".into(),
             payload: json!({ "id": 7, "title": "Hello" }),
         },
         Frame::InteractionResolved {
-            id: INTERACTION,
+            id: INTERACTION.into(),
             tool_call_id: Some("call_2".into()),
         },
         Frame::ToolOutputAvailable {

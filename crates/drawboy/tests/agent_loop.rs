@@ -774,7 +774,7 @@ async fn an_unanswered_approval_wait_is_not_charged_against_the_tool_budget() {
                         "the cursor binds the card to the executing call"
                     );
                     tokio::time::sleep(std::time::Duration::from_millis(900)).await;
-                    assert!(broker.resolve(id, json!({"approved": true})));
+                    assert!(broker.resolve(&id, json!({"approved": true})));
                 }
                 Some(_) => continue,
                 None => break,
@@ -840,7 +840,7 @@ async fn a_denied_approval_streams_a_denied_output_frame() {
         let mut frames = Vec::new();
         while let Some(frame) = receiver.recv().await {
             if let Frame::InteractionRequest { id, .. } = &frame {
-                assert!(broker.resolve(*id, json!({"approved": false})));
+                assert!(broker.resolve(id, json!({"approved": false})));
             }
             frames.push(frame);
         }

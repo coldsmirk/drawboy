@@ -38,9 +38,9 @@ pub(crate) async fn list(State(assistant): State<Assistant>) -> Response {
 /// `GET /sessions/{id}` — the display view: `messages` is derived from the canonical history,
 /// the same derivation the live stream's frames reduce to, so a restored conversation renders
 /// identically to the one that streamed.
-pub(crate) async fn detail(State(assistant): State<Assistant>, Path(id): Path<Uuid>) -> Response {
+pub(crate) async fn detail(State(assistant): State<Assistant>, Path(id): Path<String>) -> Response {
     let inner = &assistant.inner;
-    match inner.sessions.get(id).await {
+    match inner.sessions.get(&id).await {
         Ok(Some(session)) => {
             let history = parse_history(&session.history);
             // The gauge denominator comes from the *current* config (the window follows a
@@ -81,7 +81,7 @@ pub(crate) async fn detail(State(assistant): State<Assistant>, Path(id): Path<Uu
             );
             response
         }
-        Ok(None) => session_not_found(id),
+        Ok(None) => session_not_found(&id),
         Err(error) => store_error_response(error),
     }
 }
@@ -89,15 +89,15 @@ pub(crate) async fn detail(State(assistant): State<Assistant>, Path(id): Path<Uu
 /// `DELETE /sessions/{id}`. 204 on success, 404 when unknown, 409 while a turn lease is live —
 /// a delete cannot stop the turn's executing tools, so it must wait for (or cancel) the turn
 /// instead of erasing the transcript its side effects commit into.
-pub(crate) async fn delete(State(assistant): State<Assistant>, Path(id): Path<Uuid>) -> Response {
-    match assistant.inner.sessions.delete(id).await {
+pub(crate) async fn delete(State(assistant): State<Assistant>, Path(id): Path<String>) -> Response {
+    match assistant.inner.sessions.delete(&id).await {
         Ok(DeleteOutcome::Deleted) => StatusCode::NO_CONTENT.into_response(),
         Ok(DeleteOutcome::Locked) => (
             StatusCode::CONFLICT,
             Json(json!({ "error": "a turn is running for this session; wait for it to finish (or cancel it) before deleting" })),
         )
             .into_response(),
-        Ok(DeleteOutcome::NotFound) => session_not_found(id),
+        Ok(DeleteOutcome::NotFound) => session_not_found(&id),
         Err(error) => store_error_response(error),
     }
 }
@@ -179,13 +179,16 @@ pub(crate) async fn fold_context(
 /// persists the watermark under the fence, and returns the display view (the full transcript —
 /// a fold never removes visible turns) plus the estimated gauge. `{"compacted": false}` when
 /// there was nothing to fold.
-pub(crate) async fn compact(State(assistant): State<Assistant>, Path(id): Path<Uuid>) -> Response {
+pub(crate) async fn compact(
+    State(assistant): State<Assistant>,
+    Path(id): Path<String>,
+) -> Response {
     // The claim→fold→release sequence runs DETACHED from the HTTP connection: axum drops an
     // abandoned handler's future, and dropping it between the claim and the release would
     // strand the lease for its full term with no heartbeat and no releaser. The spawned task
     // always runs to its fenced release; an abandoned caller merely misses the response (the
     // work still lands — the same at-least-once shape as the background commit retry).
-    match tokio::spawn(compact_inner(assistant, id)).await {
+    match tokio::spawn(compact_inner(assistant, id.clone())).await {
         Ok(response) => response,
         Err(join_error) => {
             tracing::error!(%id, %join_error, "manual compaction task failed");
@@ -198,7 +201,7 @@ pub(crate) async fn compact(State(assistant): State<Assistant>, Path(id): Path<U
     }
 }
 
-async fn compact_inner(assistant: Assistant, id: Uuid) -> Response {
+async fn compact_inner(assistant: Assistant, id: String) -> Response {
     let inner = &assistant.inner;
     let config = match effective_config(inner).await {
         Ok(Some(config)) => config,
@@ -217,22 +220,22 @@ async fn compact_inner(assistant: Assistant, id: Uuid) -> Response {
     // carries no user message (`None`): reconciliation must never attribute this lease to some
     // earlier send's id.
     let token = Uuid::new_v4();
-    let session = match with_lease_retry(|| inner.sessions.claim(id, token, TURN_LEASE, None)).await
-    {
-        Ok(Some(session)) => session,
-        Ok(None) => {
-            return match inner.sessions.get(id).await {
-                Ok(Some(_)) => (
-                    StatusCode::CONFLICT,
-                    Json(json!({ "error": "a turn is already running for this session" })),
-                )
-                    .into_response(),
-                Ok(None) => session_not_found(id),
-                Err(error) => store_error_response(error),
-            };
-        }
-        Err(error) => return store_error_response(error),
-    };
+    let session =
+        match with_lease_retry(|| inner.sessions.claim(&id, token, TURN_LEASE, None)).await {
+            Ok(Some(session)) => session,
+            Ok(None) => {
+                return match inner.sessions.get(&id).await {
+                    Ok(Some(_)) => (
+                        StatusCode::CONFLICT,
+                        Json(json!({ "error": "a turn is already running for this session" })),
+                    )
+                        .into_response(),
+                    Ok(None) => session_not_found(&id),
+                    Err(error) => store_error_response(error),
+                };
+            }
+            Err(error) => return store_error_response(error),
+        };
 
     let transcript = parse_history(&session.history);
     let mut summary = session.summary.clone();
@@ -256,7 +259,8 @@ async fn compact_inner(assistant: Assistant, id: Uuid) -> Response {
         // write, and handed to the background finalizer when the short retries fail — an
         // unreleased lease would 409 every send until expiry while the client's gate is already
         // open.
-        if let Err(error) = with_lease_retry(|| inner.sessions.complete(id, unchanged_turn())).await
+        if let Err(error) =
+            with_lease_retry(|| inner.sessions.complete(&id, unchanged_turn())).await
         {
             spawn_commit_retry(inner.sessions.clone(), id, unchanged_turn());
             return store_error_response(error);
@@ -280,7 +284,7 @@ async fn compact_inner(assistant: Assistant, id: Uuid) -> Response {
         summary_upto: i64::try_from(summary_upto).unwrap_or(i64::MAX),
         active_tool_groups: session.active_tool_groups.clone(),
     };
-    match with_lease_retry(|| inner.sessions.complete(id, folded_turn.clone())).await {
+    match with_lease_retry(|| inner.sessions.complete(&id, folded_turn.clone())).await {
         Ok(_) => Json(json!({
             "compacted": true,
             "mode": mode,

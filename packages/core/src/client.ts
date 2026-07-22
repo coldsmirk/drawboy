@@ -17,6 +17,8 @@ import type {
 } from "./protocol";
 import type { TurnReduction } from "./reducer";
 
+import { nanoid } from "nanoid";
+
 import { parseFrame } from "./protocol";
 import {
   appendClientPart,
@@ -499,7 +501,7 @@ export function createAssistantClient(
       const { sessionId } = state;
       // This send's identity: persisted server-side with the turn and echoed by the session
       // detail, so a transport failure reconciles against exactly this send (never text).
-      const messageId = crypto.randomUUID();
+      const messageId = nanoid();
       // View fence for the async reconciliation below: the probe spans seconds, and the user
       // can open another session meanwhile — every state mutation after an await must first
       // check the view generation, or A's rollback/notes would edit B's transcript.

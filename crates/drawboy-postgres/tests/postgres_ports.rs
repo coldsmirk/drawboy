@@ -66,17 +66,17 @@ async fn session_lease_lifecycle_is_fenced() {
     let store = PostgresSessionStore::new(pool);
 
     // Create claims at birth; the create is replayable under its token.
-    let id = Uuid::new_v4();
+    let id = Uuid::new_v4().to_string();
     let token = Uuid::new_v4();
-    let message = Uuid::new_v4();
+    let message = Uuid::new_v4().to_string();
     let created = store
-        .create(id, token, "标题", LEASE, message)
+        .create(&id, token, "标题", LEASE, &message)
         .await
         .unwrap();
     assert_eq!(created.turn_token, Some(token));
-    assert_eq!(created.turn_message_id, Some(message));
+    assert_eq!(created.turn_message_id.as_deref(), Some(message.as_str()));
     let replayed = store
-        .create(id, token, "标题", LEASE, message)
+        .create(&id, token, "标题", LEASE, &message)
         .await
         .unwrap();
     assert_eq!(replayed.id, id);
@@ -85,37 +85,37 @@ async fn session_lease_lifecycle_is_fenced() {
     let foreign = Uuid::new_v4();
     assert!(
         store
-            .claim(id, foreign, LEASE, None)
+            .claim(&id, foreign, LEASE, None)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
         store
-            .claim(id, token, LEASE, Some(message))
+            .claim(&id, token, LEASE, Some(&message))
             .await
             .unwrap()
             .is_some()
     );
 
     // Renewal and checkpoint are token-fenced.
-    assert!(store.renew(id, token, LEASE).await.unwrap());
-    assert!(!store.renew(id, foreign, LEASE).await.unwrap());
+    assert!(store.renew(&id, token, LEASE).await.unwrap());
+    assert!(!store.renew(&id, foreign, LEASE).await.unwrap());
     assert!(
         store
-            .checkpoint(id, json!([{ "role": "user", "content": "hi" }]), token)
+            .checkpoint(&id, json!([{ "role": "user", "content": "hi" }]), token)
             .await
             .unwrap()
     );
-    let mid = store.get(id).await.unwrap().unwrap();
+    let mid = store.get(&id).await.unwrap().unwrap();
     assert_eq!(
         mid.last_message_id,
-        Some(message),
+        Some(message.clone()),
         "the checkpoint folds the send identity"
     );
 
     // Deleting under a live lease is refused.
-    assert_eq!(store.delete(id).await.unwrap(), DeleteOutcome::Locked);
+    assert_eq!(store.delete(&id).await.unwrap(), DeleteOutcome::Locked);
 
     // The fenced commit persists and releases in one write; a replay reports false.
     let turn = CompletedTurn {
@@ -126,12 +126,12 @@ async fn session_lease_lifecycle_is_fenced() {
         summary_upto: 0,
         active_tool_groups: json!(["analysis"]),
     };
-    assert!(store.complete(id, turn.clone()).await.unwrap());
+    assert!(store.complete(&id, turn.clone()).await.unwrap());
     assert!(
-        !store.complete(id, turn).await.unwrap(),
+        !store.complete(&id, turn).await.unwrap(),
         "idempotent replay"
     );
-    let done = store.get(id).await.unwrap().unwrap();
+    let done = store.get(&id).await.unwrap().unwrap();
     assert_eq!(done.turn_token, None);
     assert_eq!(done.locked_until, None);
     assert_eq!(done.context_tokens, Some(42));
@@ -142,8 +142,8 @@ async fn session_lease_lifecycle_is_fenced() {
     assert_eq!(hits.len(), 1);
     let hits = store.search("memo", 10).await.unwrap();
     assert_eq!(hits.len(), 1);
-    assert_eq!(store.delete(id).await.unwrap(), DeleteOutcome::Deleted);
-    assert_eq!(store.delete(id).await.unwrap(), DeleteOutcome::NotFound);
+    assert_eq!(store.delete(&id).await.unwrap(), DeleteOutcome::Deleted);
+    assert_eq!(store.delete(&id).await.unwrap(), DeleteOutcome::NotFound);
 }
 
 #[tokio::test]
@@ -223,7 +223,7 @@ async fn memory_inserts_enforce_the_cap_and_for_turn_scopes() {
     assert_eq!(store.policy().await.unwrap(), Some(policy));
 
     let entry = |scope: &str, key: Option<&str>, content: &str| NewMemory {
-        id: Uuid::new_v4(),
+        id: Uuid::new_v4().to_string(),
         scope: scope.into(),
         scope_key: key.map(str::to_owned),
         kind: "fact".into(),
@@ -270,13 +270,13 @@ async fn memory_inserts_enforce_the_cap_and_for_turn_scopes() {
     let other = store.for_turn(Some("crm")).await.unwrap();
     assert_eq!(other.len(), 2);
     store
-        .update(scoped.id, "fact", "作用域条目", true)
+        .update(&scoped.id, "fact", "作用域条目", true)
         .await
         .unwrap();
     let erp = store.for_turn(Some("erp")).await.unwrap();
     assert_eq!(erp.len(), 2, "disabled entries are never injected");
 
-    assert!(store.delete(scoped.id).await.unwrap());
+    assert!(store.delete(&scoped.id).await.unwrap());
 }
 
 #[tokio::test]
@@ -314,13 +314,13 @@ async fn relay_broadcast_reaches_the_listening_broker() {
     // An unknown id broadcasts into silence (idempotent double-click behavior)…
     let relay = PostgresRelay::new(pool);
     relay
-        .broadcast(Uuid::new_v4(), &json!({"approved": true}))
+        .broadcast("no-such-interaction", &json!({"approved": true}))
         .await
         .unwrap();
     // …and the held id resolves the park through LISTEN.
     relay
         .broadcast(
-            id,
+            &id,
             &json!({"answers": [{"question": "在吗？", "selected": ["在"]}]}),
         )
         .await

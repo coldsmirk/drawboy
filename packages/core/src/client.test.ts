@@ -116,7 +116,8 @@ describe("createAssistantClient", () => {
     const request = calls[0]?.body as { client_message_id: string; message: string };
 
     expect(request.message).toBe("你好呀");
-    expect(request.client_message_id).toMatch(/^[0-9a-f-]{36}$/);
+    // An opaque client-minted id (PROTOCOL.md §2): the shipped client mints nanoid.
+    expect(request.client_message_id).toMatch(/^[\w-]{21}$/);
     expect(seen.length).toBeGreaterThan(0);
     unsubscribe();
   });

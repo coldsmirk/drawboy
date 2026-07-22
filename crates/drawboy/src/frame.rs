@@ -9,7 +9,6 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use uuid::Uuid;
 
 /// One streamed protocol frame (PROTOCOL.md §3).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -17,8 +16,8 @@ use uuid::Uuid;
 pub enum Frame {
     /// First frame of every turn: the session (fresh or existing) and the send identity.
     TurnStart {
-        session_id: Uuid,
-        message_id: Uuid,
+        session_id: String,
+        message_id: String,
     },
     /// One provider round begins.
     StepStart,
@@ -74,7 +73,7 @@ pub enum Frame {
     /// card to its tool part when the executing call is determinate (see `ExecutionCursor`);
     /// answers travel over REST, never the stream.
     InteractionRequest {
-        id: Uuid,
+        id: String,
         tool_call_id: Option<String>,
         kind: InteractionKind,
         name: String,
@@ -83,7 +82,7 @@ pub enum Frame {
     /// The parked tool unparked (an answer arrived — on this or any replica). Clears the card;
     /// the following `tool_output_*` frame carries the outcome.
     InteractionResolved {
-        id: Uuid,
+        id: String,
         tool_call_id: Option<String>,
     },
     /// Context-occupancy snapshot: end of every turn, and after each fold.
@@ -202,15 +201,15 @@ mod tests {
     fn frames_round_trip_through_json() {
         let frames = vec![
             Frame::TurnStart {
-                session_id: Uuid::nil(),
-                message_id: Uuid::nil(),
+                session_id: "s1".into(),
+                message_id: "m1".into(),
             },
             Frame::TextDelta {
                 id: "b1".into(),
                 delta: "你好".into(),
             },
             Frame::InteractionRequest {
-                id: Uuid::nil(),
+                id: "i1".into(),
                 tool_call_id: Some("call_1".into()),
                 kind: InteractionKind::Approval,
                 name: "save_note".into(),

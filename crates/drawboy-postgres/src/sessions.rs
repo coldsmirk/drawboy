@@ -49,11 +49,11 @@ fn record_from(row: &PgRow) -> Result<SessionRecord, sqlx::Error> {
 impl SessionStore for PostgresSessionStore {
     async fn create(
         &self,
-        id: Uuid,
+        id: &str,
         token: Uuid,
         title: &str,
         lease: Duration,
-        message_id: Uuid,
+        message_id: &str,
     ) -> Result<SessionRecord, StoreError> {
         let inserted = sqlx::query(
             r#"
@@ -74,9 +74,9 @@ impl SessionStore for PostgresSessionStore {
         if let Some(row) = inserted {
             return record_from(&row).map_err(store_error);
         }
-        // The insert hit an existing row. With v4 ids the only real cause is our own landed
-        // create being replayed — verify by token and hand the row back; anything else is a
-        // genuine collision and must surface, never be adopted.
+        // The insert hit an existing row. With kit-minted v4 ids the only real cause is our own
+        // landed create being replayed — verify by token and hand the row back; anything else
+        // is a genuine collision and must surface, never be adopted.
         let existing = self.get(id).await?.ok_or_else(|| {
             StoreError("session vanished between conflicting insert and read".into())
         })?;
@@ -89,10 +89,10 @@ impl SessionStore for PostgresSessionStore {
 
     async fn claim(
         &self,
-        id: Uuid,
+        id: &str,
         token: Uuid,
         lease: Duration,
-        message_id: Option<Uuid>,
+        message_id: Option<&str>,
     ) -> Result<Option<SessionRecord>, StoreError> {
         sqlx::query(
             r#"
@@ -113,7 +113,7 @@ impl SessionStore for PostgresSessionStore {
         .transpose()
     }
 
-    async fn renew(&self, id: Uuid, token: Uuid, lease: Duration) -> Result<bool, StoreError> {
+    async fn renew(&self, id: &str, token: Uuid, lease: Duration) -> Result<bool, StoreError> {
         let result = sqlx::query(
             r#"
             UPDATE drawboy_sessions
@@ -130,7 +130,7 @@ impl SessionStore for PostgresSessionStore {
         Ok(result.rows_affected() > 0)
     }
 
-    async fn checkpoint(&self, id: Uuid, history: Value, token: Uuid) -> Result<bool, StoreError> {
+    async fn checkpoint(&self, id: &str, history: Value, token: Uuid) -> Result<bool, StoreError> {
         let result = sqlx::query(
             r#"
             UPDATE drawboy_sessions
@@ -147,7 +147,7 @@ impl SessionStore for PostgresSessionStore {
         Ok(result.rows_affected() > 0)
     }
 
-    async fn complete(&self, id: Uuid, turn: CompletedTurn) -> Result<bool, StoreError> {
+    async fn complete(&self, id: &str, turn: CompletedTurn) -> Result<bool, StoreError> {
         let result = sqlx::query(
             r#"
             UPDATE drawboy_sessions
@@ -171,7 +171,7 @@ impl SessionStore for PostgresSessionStore {
         Ok(result.rows_affected() > 0)
     }
 
-    async fn get(&self, id: Uuid) -> Result<Option<SessionRecord>, StoreError> {
+    async fn get(&self, id: &str) -> Result<Option<SessionRecord>, StoreError> {
         sqlx::query("SELECT * FROM drawboy_sessions WHERE id = $1")
             .bind(id)
             .fetch_optional(&self.pool)
@@ -236,7 +236,7 @@ impl SessionStore for PostgresSessionStore {
             .collect()
     }
 
-    async fn delete(&self, id: Uuid) -> Result<DeleteOutcome, StoreError> {
+    async fn delete(&self, id: &str) -> Result<DeleteOutcome, StoreError> {
         let result = sqlx::query(
             r#"
             DELETE FROM drawboy_sessions

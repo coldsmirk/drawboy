@@ -26,7 +26,7 @@ fn expiry(lease: Duration) -> DateTime<Utc> {
 /// Sessions with real fenced-lease semantics, in one mutex-guarded map.
 #[derive(Default)]
 pub struct InMemorySessionStore {
-    rows: Mutex<HashMap<Uuid, SessionRecord>>,
+    rows: Mutex<HashMap<String, SessionRecord>>,
 }
 
 impl InMemorySessionStore {
@@ -39,14 +39,14 @@ impl InMemorySessionStore {
 impl SessionStore for InMemorySessionStore {
     async fn create(
         &self,
-        id: Uuid,
+        id: &str,
         token: Uuid,
         title: &str,
         lease: Duration,
-        message_id: Uuid,
+        message_id: &str,
     ) -> Result<SessionRecord, StoreError> {
         let mut rows = self.rows.lock().expect("session store poisoned");
-        if let Some(existing) = rows.get(&id) {
+        if let Some(existing) = rows.get(id) {
             // The replay path: our own landed create, verified by token; anything else is a
             // genuine collision and must surface.
             return if existing.turn_token == Some(token) {
@@ -57,12 +57,12 @@ impl SessionStore for InMemorySessionStore {
         }
         let now = Utc::now();
         let record = SessionRecord {
-            id,
+            id: id.to_owned(),
             title: title.to_owned(),
             history: json!([]),
             turn_token: Some(token),
             locked_until: Some(expiry(lease)),
-            turn_message_id: Some(message_id),
+            turn_message_id: Some(message_id.to_owned()),
             last_message_id: None,
             context_tokens: None,
             summary: None,
@@ -71,19 +71,19 @@ impl SessionStore for InMemorySessionStore {
             created_at: now,
             updated_at: now,
         };
-        rows.insert(id, record.clone());
+        rows.insert(id.to_owned(), record.clone());
         Ok(record)
     }
 
     async fn claim(
         &self,
-        id: Uuid,
+        id: &str,
         token: Uuid,
         lease: Duration,
-        message_id: Option<Uuid>,
+        message_id: Option<&str>,
     ) -> Result<Option<SessionRecord>, StoreError> {
         let mut rows = self.rows.lock().expect("session store poisoned");
-        let Some(row) = rows.get_mut(&id) else {
+        let Some(row) = rows.get_mut(id) else {
             return Ok(None);
         };
         let free = row.locked_until.is_none_or(|until| until < Utc::now())
@@ -93,13 +93,13 @@ impl SessionStore for InMemorySessionStore {
         }
         row.turn_token = Some(token);
         row.locked_until = Some(expiry(lease));
-        row.turn_message_id = message_id;
+        row.turn_message_id = message_id.map(str::to_owned);
         Ok(Some(row.clone()))
     }
 
-    async fn renew(&self, id: Uuid, token: Uuid, lease: Duration) -> Result<bool, StoreError> {
+    async fn renew(&self, id: &str, token: Uuid, lease: Duration) -> Result<bool, StoreError> {
         let mut rows = self.rows.lock().expect("session store poisoned");
-        let Some(row) = rows.get_mut(&id) else {
+        let Some(row) = rows.get_mut(id) else {
             return Ok(false);
         };
         if row.turn_token != Some(token) {
@@ -109,23 +109,23 @@ impl SessionStore for InMemorySessionStore {
         Ok(true)
     }
 
-    async fn checkpoint(&self, id: Uuid, history: Value, token: Uuid) -> Result<bool, StoreError> {
+    async fn checkpoint(&self, id: &str, history: Value, token: Uuid) -> Result<bool, StoreError> {
         let mut rows = self.rows.lock().expect("session store poisoned");
-        let Some(row) = rows.get_mut(&id) else {
+        let Some(row) = rows.get_mut(id) else {
             return Ok(false);
         };
         if row.turn_token != Some(token) {
             return Ok(false);
         }
         row.history = history;
-        row.last_message_id = row.turn_message_id.or(row.last_message_id);
+        row.last_message_id = row.turn_message_id.clone().or(row.last_message_id.take());
         row.updated_at = Utc::now();
         Ok(true)
     }
 
-    async fn complete(&self, id: Uuid, turn: CompletedTurn) -> Result<bool, StoreError> {
+    async fn complete(&self, id: &str, turn: CompletedTurn) -> Result<bool, StoreError> {
         let mut rows = self.rows.lock().expect("session store poisoned");
-        let Some(row) = rows.get_mut(&id) else {
+        let Some(row) = rows.get_mut(id) else {
             return Ok(false);
         };
         if row.turn_token != Some(turn.token) {
@@ -136,7 +136,7 @@ impl SessionStore for InMemorySessionStore {
         row.summary = turn.summary;
         row.summary_upto = turn.summary_upto;
         row.active_tool_groups = turn.active_tool_groups;
-        row.last_message_id = row.turn_message_id.or(row.last_message_id);
+        row.last_message_id = row.turn_message_id.take().or(row.last_message_id.take());
         row.turn_message_id = None;
         row.turn_token = None;
         row.locked_until = None;
@@ -144,12 +144,12 @@ impl SessionStore for InMemorySessionStore {
         Ok(true)
     }
 
-    async fn get(&self, id: Uuid) -> Result<Option<SessionRecord>, StoreError> {
+    async fn get(&self, id: &str) -> Result<Option<SessionRecord>, StoreError> {
         Ok(self
             .rows
             .lock()
             .expect("session store poisoned")
-            .get(&id)
+            .get(id)
             .cloned())
     }
 
@@ -158,7 +158,7 @@ impl SessionStore for InMemorySessionStore {
         let mut summaries: Vec<SessionSummary> = rows
             .values()
             .map(|row| SessionSummary {
-                id: row.id,
+                id: row.id.clone(),
                 title: row.title.clone(),
                 created_at: row.created_at,
                 updated_at: row.updated_at,
@@ -181,7 +181,7 @@ impl SessionStore for InMemorySessionStore {
                         .is_some_and(|summary| summary.to_lowercase().contains(&needle))
             })
             .map(|row| SessionSearchHit {
-                id: row.id,
+                id: row.id.clone(),
                 title: row.title.clone(),
                 summary: row.summary.clone(),
                 updated_at: row.updated_at,
@@ -192,15 +192,15 @@ impl SessionStore for InMemorySessionStore {
         Ok(hits)
     }
 
-    async fn delete(&self, id: Uuid) -> Result<DeleteOutcome, StoreError> {
+    async fn delete(&self, id: &str) -> Result<DeleteOutcome, StoreError> {
         let mut rows = self.rows.lock().expect("session store poisoned");
-        match rows.get(&id) {
+        match rows.get(id) {
             None => Ok(DeleteOutcome::NotFound),
             Some(row) if row.locked_until.is_some_and(|until| until > Utc::now()) => {
                 Ok(DeleteOutcome::Locked)
             }
             Some(_) => {
-                rows.remove(&id);
+                rows.remove(id);
                 Ok(DeleteOutcome::Deleted)
             }
         }
@@ -326,7 +326,7 @@ impl ProviderStore for InMemoryProviderStore {
 #[derive(Default)]
 struct MemoryState {
     policy: Option<MemorySettings>,
-    rows: HashMap<Uuid, MemoryRecord>,
+    rows: HashMap<String, MemoryRecord>,
 }
 
 /// Memory entries + policy in memory, with the capped insert serialized by the store mutex.
@@ -385,13 +385,13 @@ impl MemoryStore for InMemoryMemoryStore {
         Ok(rows)
     }
 
-    async fn get(&self, id: Uuid) -> Result<Option<MemoryRecord>, StoreError> {
+    async fn get(&self, id: &str) -> Result<Option<MemoryRecord>, StoreError> {
         Ok(self
             .inner
             .lock()
             .expect("memory store poisoned")
             .rows
-            .get(&id)
+            .get(id)
             .cloned())
     }
 
@@ -418,19 +418,19 @@ impl MemoryStore for InMemoryMemoryStore {
             created_at: now,
             updated_at: now,
         };
-        inner.rows.insert(record.id, record.clone());
+        inner.rows.insert(record.id.clone(), record.clone());
         Ok(InsertOutcome::Inserted(record))
     }
 
     async fn update(
         &self,
-        id: Uuid,
+        id: &str,
         kind: &str,
         content: &str,
         disabled: bool,
     ) -> Result<Option<MemoryRecord>, StoreError> {
         let mut inner = self.inner.lock().expect("memory store poisoned");
-        let Some(row) = inner.rows.get_mut(&id) else {
+        let Some(row) = inner.rows.get_mut(id) else {
             return Ok(None);
         };
         row.kind = kind.to_owned();
@@ -440,13 +440,13 @@ impl MemoryStore for InMemoryMemoryStore {
         Ok(Some(row.clone()))
     }
 
-    async fn delete(&self, id: Uuid) -> Result<bool, StoreError> {
+    async fn delete(&self, id: &str) -> Result<bool, StoreError> {
         Ok(self
             .inner
             .lock()
             .expect("memory store poisoned")
             .rows
-            .remove(&id)
+            .remove(id)
             .is_some())
     }
 }

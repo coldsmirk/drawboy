@@ -8,7 +8,6 @@ use drawboy_axum::{InsertOutcome, MemoryRecord, MemoryStore, NewMemory, StoreErr
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
-use uuid::Uuid;
 
 use crate::error::store_error;
 
@@ -119,7 +118,7 @@ impl MemoryStore for PostgresMemoryStore {
             .collect()
     }
 
-    async fn get(&self, id: Uuid) -> Result<Option<MemoryRecord>, StoreError> {
+    async fn get(&self, id: &str) -> Result<Option<MemoryRecord>, StoreError> {
         sqlx::query("SELECT * FROM drawboy_memories WHERE id = $1")
             .bind(id)
             .fetch_optional(&self.pool)
@@ -185,7 +184,7 @@ impl MemoryStore for PostgresMemoryStore {
 
     async fn update(
         &self,
-        id: Uuid,
+        id: &str,
         kind: &str,
         content: &str,
         disabled: bool,
@@ -209,7 +208,7 @@ impl MemoryStore for PostgresMemoryStore {
         .transpose()
     }
 
-    async fn delete(&self, id: Uuid) -> Result<bool, StoreError> {
+    async fn delete(&self, id: &str) -> Result<bool, StoreError> {
         let result = sqlx::query("DELETE FROM drawboy_memories WHERE id = $1")
             .bind(id)
             .execute(&self.pool)

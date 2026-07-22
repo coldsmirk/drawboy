@@ -93,7 +93,7 @@ where
 /// successor may legitimately own the session.
 pub(crate) fn spawn_commit_retry(
     sessions: Arc<dyn crate::SessionStore>,
-    session_id: Uuid,
+    session_id: String,
     turn: CompletedTurn,
 ) {
     tokio::spawn(async move {
@@ -104,7 +104,7 @@ pub(crate) fn spawn_commit_retry(
                 tracing::error!(%session_id, "assistant turn commit still failing at the lease horizon; giving up (a successor may own the session now)");
                 return;
             }
-            match sessions.complete(session_id, turn.clone()).await {
+            match sessions.complete(&session_id, turn.clone()).await {
                 Ok(true) => {
                     tracing::info!(%session_id, "assistant turn commit landed on a background retry");
                     return;
@@ -135,7 +135,7 @@ impl Drop for AbortOnDrop {
 #[derive(serde::Deserialize)]
 pub(crate) struct ChatRequest {
     /// Continue this session; omitted = start a new one.
-    session_id: Option<Uuid>,
+    session_id: Option<String>,
     /// The user's message. May be empty when `attachments` carry the content.
     #[serde(default)]
     message: String,
@@ -151,9 +151,10 @@ pub(crate) struct ChatRequest {
     /// echoed by `GET /sessions/{id}` — what lets a client whose transport died before any
     /// frame reconcile "did my send land?" exactly, instead of guessing from message text.
     /// Minted server-side when omitted, so the invariant (every chat turn carries one) holds
-    /// for bare API callers too.
+    /// for bare API callers too. An opaque string (PROTOCOL.md §2 id conventions), bounded at
+    /// the boundary because it is persisted and echoed.
     #[serde(default)]
-    client_message_id: Option<Uuid>,
+    client_message_id: Option<String>,
 }
 
 /// One inline image attachment.
@@ -277,8 +278,23 @@ pub(crate) async fn chat(
             Err(response) => return *response,
         };
     // This send's identity, stamped on the claim below and echoed by GET session; minted here
-    // when the caller sent none.
-    let message_id = request.client_message_id.unwrap_or_else(Uuid::new_v4);
+    // when the caller sent none. Client-supplied ids are opaque, but they are persisted and
+    // echoed — bound them at the boundary.
+    if let Some(id) = request.client_message_id.as_deref()
+        && crate::invalid_client_id(id)
+    {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": format!(
+                "client_message_id must be a non-empty string of at most {} characters without control characters",
+                crate::MAX_ID_CHARS
+            ) })),
+        )
+            .into_response();
+    }
+    let message_id = request
+        .client_message_id
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
 
     // Resolve the session and claim its turn lease — the replica-safe "one turn per session"
     // gate. The claim's returned row is also the history read: one atomic statement, so the
@@ -302,7 +318,7 @@ pub(crate) async fn chat(
             let session = match with_lease_retry(|| {
                 inner
                     .sessions
-                    .claim(id, minted, TURN_LEASE, Some(message_id))
+                    .claim(&id, minted, TURN_LEASE, Some(&message_id))
             })
             .await
             {
@@ -310,13 +326,13 @@ pub(crate) async fn chat(
                 // The claim refuses for an unknown session and for a held lease alike —
                 // disambiguate with a read (it has no lease to respect: 404 vs 409 only).
                 Ok(None) => {
-                    return match inner.sessions.get(id).await {
+                    return match inner.sessions.get(&id).await {
                         Ok(Some(_)) => (
                             StatusCode::CONFLICT,
                             Json(json!({ "error": "a turn is already running for this session" })),
                         )
                             .into_response(),
-                        Ok(None) => session_not_found(id),
+                        Ok(None) => session_not_found(&id),
                         Err(error) => store_error_response(error),
                     };
                 }
@@ -347,12 +363,12 @@ pub(crate) async fn chat(
         }
         None => {
             let title = derive_title(&message, &inner.lexicon);
-            let fresh_id = Uuid::new_v4();
+            let fresh_id = Uuid::new_v4().to_string();
             let minted = Uuid::new_v4();
             match with_lease_retry(|| {
                 inner
                     .sessions
-                    .create(fresh_id, minted, &title, TURN_LEASE, message_id)
+                    .create(&fresh_id, minted, &title, TURN_LEASE, &message_id)
             })
             .await
             {
@@ -416,11 +432,13 @@ pub(crate) async fn chat(
     // one re-ask; executing an invisible mutation costs the audit trail.
     let lease_probe: drawboy::LeaseProbe = {
         let sessions = inner.sessions.clone();
+        let session_id = session_id.clone();
         Arc::new(move || {
             let sessions = sessions.clone();
+            let session_id = session_id.clone();
             Box::pin(async move {
                 matches!(
-                    sessions.renew(session_id, token, TURN_LEASE).await,
+                    sessions.renew(&session_id, token, TURN_LEASE).await,
                     Ok(true)
                 )
             })
@@ -431,7 +449,7 @@ pub(crate) async fn chat(
     // group never un-loads.
     let activated_groups = ActivatedGroups::seeded(sticky_groups);
     let turn_handle = TurnHandle {
-        session_id,
+        session_id: session_id.clone(),
         frames: events.clone(),
         interactions: InteractionContext {
             broker: inner.broker.clone(),
@@ -459,10 +477,11 @@ pub(crate) async fn chat(
         // panic anywhere in this task — takes the heartbeat down with it.
         let heartbeat = AbortOnDrop(tokio::spawn({
             let sessions = inner.sessions.clone();
+            let session_id = session_id.clone();
             async move {
                 loop {
                     tokio::time::sleep(TURN_LEASE / 3).await;
-                    match sessions.renew(session_id, token, TURN_LEASE).await {
+                    match sessions.renew(&session_id, token, TURN_LEASE).await {
                         Ok(true) => {}
                         Ok(false) => {
                             tracing::warn!(%session_id, "assistant turn was superseded mid-run; stopping its lease heartbeat");
@@ -477,7 +496,7 @@ pub(crate) async fn chat(
         }));
         let _ = events
             .send(Frame::TurnStart {
-                session_id,
+                session_id: session_id.clone(),
                 message_id,
             })
             .await;
@@ -528,15 +547,17 @@ pub(crate) async fn chat(
         let checkpoint: drawboy::TurnCheckpoint = {
             let sessions = inner.sessions.clone();
             let base = Arc::new(transcript.clone());
+            let session_id = session_id.clone();
             Arc::new(move |turn_messages| {
                 let sessions = sessions.clone();
                 let base = base.clone();
+                let session_id = session_id.clone();
                 Box::pin(async move {
                     let mut full = (*base).clone();
                     full.extend(turn_messages);
                     let payload = history_value(&full);
                     match with_lease_retry(|| {
-                        sessions.checkpoint(session_id, payload.clone(), token)
+                        sessions.checkpoint(&session_id, payload.clone(), token)
                     })
                     .await
                     {
@@ -644,7 +665,7 @@ pub(crate) async fn chat(
             // re-discovery).
             active_tool_groups: json!(activated_groups.snapshot()),
         };
-        match with_lease_retry(|| inner.sessions.complete(session_id, turn.clone())).await {
+        match with_lease_retry(|| inner.sessions.complete(&session_id, turn.clone())).await {
             Ok(true) => {}
             Ok(false) => {
                 tracing::warn!(%session_id, "assistant turn commit was fenced out (superseded, or a retried commit already landed)");
@@ -680,7 +701,7 @@ pub(crate) async fn chat(
     response
 }
 
-pub(crate) fn session_not_found(id: Uuid) -> Response {
+pub(crate) fn session_not_found(id: &str) -> Response {
     (
         StatusCode::NOT_FOUND,
         Json(json!({ "error": format!("unknown assistant session '{id}'") })),

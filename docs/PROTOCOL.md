@@ -51,6 +51,13 @@ otherwise aligned with (block-scoped streaming, tool part states, one UI message
    re-arms the turn lease before the tool executes — semantics a stream-borne answer channel
    could not carry. `ask_question` elicitation has no AI SDK equivalent at all.
 
+<a id="id-conventions"></a>**Id conventions.** Every resource id on this protocol — session,
+message, interaction, memory-entry, tool-call and block ids — is an **opaque string**: compared
+by equality, never parsed for structure. Whoever creates the resource mints its id (the server
+mints UUID-formatted strings; a client-minted `client_message_id` may be any shape). A
+client-supplied id must be non-empty, at most **128 characters**, and free of control
+characters — violations are refused with `422`.
+
 ## 3. Stream frames
 
 Order within one successful turn:
@@ -79,7 +86,7 @@ A pre-send fold (`compaction_start` / `compaction_end` / `usage`) may appear imm
 
 | frame | payload | meaning |
 | --- | --- | --- |
-| `turn_start` | `session_id: uuid`, `message_id: uuid` | First frame of every turn. Names the session (fresh or existing) and echoes the client-minted message identity (§7.1 send identity). |
+| `turn_start` | `session_id: string`, `message_id: string` | First frame of every turn. Names the session (fresh or existing) and echoes the client-minted message identity (§7.1 send identity). |
 | `step_start` | — | One provider round begins (a request to the model). |
 | `step_end` | — | The round settled (its tool calls resolved, or the model finished). |
 | `finish` | — | Terminal. Always the last frame; exactly one per stream. |
@@ -116,7 +123,7 @@ open blocks on `finish`/`error`/`abort`).
 
 | frame | payload |
 | --- | --- |
-| `interaction_request` | `id: uuid`, `tool_call_id`, `kind: "question" \| "approval"`, `name`, `payload: json` | A tool parked awaiting the user. `tool_call_id` binds it to its tool part exactly (no name matching). Payload shapes in §5. |
+| `interaction_request` | `id: string`, `tool_call_id`, `kind: "question" \| "approval"`, `name`, `payload: json` | A tool parked awaiting the user. `tool_call_id` binds it to its tool part exactly (no name matching). Payload shapes in §5. |
 | `interaction_resolved` | `id`, `tool_call_id` | The parked tool unparked (an answer arrived — on this or any replica). Clears the card in every view; the following `tool_output_*` frame carries the outcome. |
 
 ### 3.5 Gauges, compaction, extensions
@@ -256,11 +263,11 @@ All paths are relative to the host's mount point (the host nests the router unde
 
 ```json
 {
-  "session_id": "uuid | absent = new session",
+  "session_id": "string | absent = new session",
   "message": "text (may be empty when attachments carry the content)",
   "attachments": [{ "media_type": "image/png", "data": "<base64, no data: prefix>" }],
   "context": { "host-defined": "value" },
-  "client_message_id": "uuid | absent = server-minted"
+  "client_message_id": "string | absent = server-minted"
 }
 ```
 
@@ -269,7 +276,8 @@ All paths are relative to the host's mount point (the host nests the router unde
 - <a id="send-identity"></a>**Send identity**: `client_message_id` is persisted with the turn and
   echoed by the session detail (`turn_message_id` while running, `last_message_id` once the
   message durably committed). A client whose transport died before any frame reconciles by
-  comparing ids — never message text.
+  comparing ids — never message text. Any generator unique enough for the client's own
+  reconciliation works (§2 id conventions bound the shape); the shipped clients mint nanoid.
 - Refusals: `503` assistant not configured, `404` unknown session, `409` a turn (or manual
   compaction) holds the session lease, `422` validation (limits, vision).
 

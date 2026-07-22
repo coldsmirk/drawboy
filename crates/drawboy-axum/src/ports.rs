@@ -17,10 +17,12 @@ use uuid::Uuid;
 pub struct StoreError(pub String);
 
 /// One session row. `history` is the append-only transcript (rig message JSON — opaque to
-/// storage, interpreted only by the drawboy core).
+/// storage, interpreted only by the drawboy core). Resource ids are opaque strings throughout
+/// (PROTOCOL.md §2 id conventions); the fencing `turn_token` stays a [`Uuid`] — it is an
+/// internal credential, never on the wire.
 #[derive(Clone, Debug)]
 pub struct SessionRecord {
-    pub id: Uuid,
+    pub id: String,
     pub title: String,
     pub history: Value,
     /// The running turn's owner token — the stable fencing value every later write by that turn
@@ -31,10 +33,10 @@ pub struct SessionRecord {
     pub locked_until: Option<DateTime<Utc>>,
     /// The client-minted id of the user message that opened the RUNNING turn; `None` for a
     /// message-less lease (manual compaction).
-    pub turn_message_id: Option<Uuid>,
+    pub turn_message_id: Option<String>,
     /// The id of the most recent user message durably committed into `history` — the
     /// send-reconciliation "delivered" verdict.
-    pub last_message_id: Option<Uuid>,
+    pub last_message_id: Option<String>,
     /// Context occupancy (tokens) after the latest turn; `None` until a turn reports one.
     pub context_tokens: Option<i64>,
     /// The compaction memo standing in for `history[..summary_upto]`; `None` until a fold ran.
@@ -50,7 +52,7 @@ pub struct SessionRecord {
 /// The lean listing row (no history — it can be large).
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct SessionSummary {
-    pub id: Uuid,
+    pub id: String,
     pub title: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -59,7 +61,7 @@ pub struct SessionSummary {
 /// One episodic-recall hit (title + memo search).
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct SessionSearchHit {
-    pub id: Uuid,
+    pub id: String,
     pub title: String,
     pub summary: Option<String>,
     pub updated_at: DateTime<Utc>,
@@ -97,11 +99,11 @@ pub trait SessionStore: Send + Sync {
     /// orphan session and minting another.
     async fn create(
         &self,
-        id: Uuid,
+        id: &str,
         token: Uuid,
         title: &str,
         lease: std::time::Duration,
-        message_id: Uuid,
+        message_id: &str,
     ) -> Result<SessionRecord, StoreError>;
 
     /// Atomically claim the session's turn lease: succeeds when no other turn holds it (expiry
@@ -112,10 +114,10 @@ pub trait SessionStore: Send + Sync {
     /// value can never masquerade as the current turn's.
     async fn claim(
         &self,
-        id: Uuid,
+        id: &str,
         token: Uuid,
         lease: std::time::Duration,
-        message_id: Option<Uuid>,
+        message_id: Option<&str>,
     ) -> Result<Option<SessionRecord>, StoreError>;
 
     /// Token-fenced lease extension — the heartbeat tick and the approval-time probe. `false` =
@@ -123,7 +125,7 @@ pub trait SessionStore: Send + Sync {
     /// expiry moves; the token never changes, which is what makes a renewal safely retryable.
     async fn renew(
         &self,
-        id: Uuid,
+        id: &str,
         token: Uuid,
         lease: std::time::Duration,
     ) -> Result<bool, StoreError>;
@@ -132,15 +134,15 @@ pub trait SessionStore: Send + Sync {
     /// intent checkpoints, so an executed side effect survives a process death before the final
     /// commit. Must fold `turn_message_id` into `last_message_id` (every checkpointed payload
     /// begins with the turn's user message). `false` = superseded; the checkpoint is void.
-    async fn checkpoint(&self, id: Uuid, history: Value, token: Uuid) -> Result<bool, StoreError>;
+    async fn checkpoint(&self, id: &str, history: Value, token: Uuid) -> Result<bool, StoreError>;
 
     /// Token-fenced commit-and-release in ONE atomic write: transcript, gauge, compaction
     /// watermark, sticky groups, `last_message_id` fold, then token + expiry cleared. Shared by
     /// every turn exit path so the lease can never outlive its turn. `false` = superseded — the
     /// turn's history is discarded rather than overwriting the successor's.
-    async fn complete(&self, id: Uuid, turn: CompletedTurn) -> Result<bool, StoreError>;
+    async fn complete(&self, id: &str, turn: CompletedTurn) -> Result<bool, StoreError>;
 
-    async fn get(&self, id: Uuid) -> Result<Option<SessionRecord>, StoreError>;
+    async fn get(&self, id: &str) -> Result<Option<SessionRecord>, StoreError>;
 
     /// Lean summaries, most recently active first.
     async fn list(&self) -> Result<Vec<SessionSummary>, StoreError>;
@@ -152,7 +154,7 @@ pub trait SessionStore: Send + Sync {
     /// Delete — but never out from under a live turn: fenced on the lease expiry exactly like a
     /// claim (a running turn's executing tools cannot be stopped by a delete, and destroying
     /// the row would erase the transcript their side effects commit into).
-    async fn delete(&self, id: Uuid) -> Result<DeleteOutcome, StoreError>;
+    async fn delete(&self, id: &str) -> Result<DeleteOutcome, StoreError>;
 }
 
 /// The assistant's provider-selection state: the global toggle and the active-provider pointer.
@@ -207,7 +209,7 @@ pub trait ProviderStore: Send + Sync {
 /// One durable memory entry as stored.
 #[derive(Clone, Debug)]
 pub struct MemoryRecord {
-    pub id: Uuid,
+    pub id: String,
     /// `"platform"` or `"scoped"` (the [`drawboy::MemoryScope`] wire values).
     pub scope: String,
     pub scope_key: Option<String>,
@@ -215,7 +217,7 @@ pub struct MemoryRecord {
     pub kind: String,
     pub content: String,
     /// The session whose turn wrote the entry (`None` for operator-created rows).
-    pub source_session: Option<Uuid>,
+    pub source_session: Option<String>,
     pub disabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -224,12 +226,12 @@ pub struct MemoryRecord {
 /// One new entry (caller-minted id, like every drawboy row).
 #[derive(Clone, Debug)]
 pub struct NewMemory {
-    pub id: Uuid,
+    pub id: String,
     pub scope: String,
     pub scope_key: Option<String>,
     pub kind: String,
     pub content: String,
-    pub source_session: Option<Uuid>,
+    pub source_session: Option<String>,
 }
 
 /// What a capped insert found.
@@ -259,7 +261,7 @@ pub trait MemoryStore: Send + Sync {
         scope: Option<&str>,
         scope_key: Option<&str>,
     ) -> Result<Vec<MemoryRecord>, StoreError>;
-    async fn get(&self, id: Uuid) -> Result<Option<MemoryRecord>, StoreError>;
+    async fn get(&self, id: &str) -> Result<Option<MemoryRecord>, StoreError>;
     /// Count-then-insert with the bucket serialized (Postgres: a transaction-scoped advisory
     /// lock): two concurrent inserts must not both pass the cap. The cap counts *enabled*
     /// entries only.
@@ -269,12 +271,12 @@ pub trait MemoryStore: Send + Sync {
     /// restoration). `None` = no such entry.
     async fn update(
         &self,
-        id: Uuid,
+        id: &str,
         kind: &str,
         content: &str,
         disabled: bool,
     ) -> Result<Option<MemoryRecord>, StoreError>;
-    async fn delete(&self, id: Uuid) -> Result<bool, StoreError>;
+    async fn delete(&self, id: &str) -> Result<bool, StoreError>;
 }
 
 /// Cross-replica interaction-answer delivery: an answer `POST` may land on any replica behind a
@@ -284,7 +286,7 @@ pub trait MemoryStore: Send + Sync {
 /// into silence (exactly what a double-click needs).
 #[async_trait]
 pub trait InteractionRelay: Send + Sync {
-    async fn broadcast(&self, id: Uuid, response: &Value) -> Result<(), StoreError>;
+    async fn broadcast(&self, id: &str, response: &Value) -> Result<(), StoreError>;
 }
 
 /// The single-replica default: an answer that resolved nothing locally is stale by definition —
@@ -294,7 +296,7 @@ pub struct NullRelay;
 
 #[async_trait]
 impl InteractionRelay for NullRelay {
-    async fn broadcast(&self, _id: Uuid, _response: &Value) -> Result<(), StoreError> {
+    async fn broadcast(&self, _id: &str, _response: &Value) -> Result<(), StoreError> {
         Ok(())
     }
 }
