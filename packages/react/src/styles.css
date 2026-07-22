@@ -574,12 +574,29 @@
   flex: 1;
   min-width: 0;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--mantine-radius-sm);
 }
 
-.drawboy-session-open:hover,
-.drawboy-session-open[aria-current="true"] {
+.drawboy-session-open:hover {
   background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
+}
+
+/* The open session gets the option cards' checked tint — same "this one is active" language. */
+.drawboy-session-open[aria-current="true"] {
+  background: color-mix(in srgb, var(--drawboy-accent, var(--mantine-primary-color-filled)) 8%, transparent);
+}
+
+/* Delete stays quiet until its row is engaged; touch devices (no hover) keep it visible. */
+@media (hover: hover) {
+  .drawboy-session-delete {
+    opacity: 0;
+    transition: opacity 100ms ease;
+  }
+
+  .drawboy-session-row:hover .drawboy-session-delete,
+  .drawboy-session-row:focus-within .drawboy-session-delete {
+    opacity: 1;
+  }
 }
 
 /* ---- suggestions / code / misc ------------------------------------------------------------- */

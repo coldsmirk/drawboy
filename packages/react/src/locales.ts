@@ -11,6 +11,7 @@ export interface AssistantLocale {
   assistantTitle: string;
   newSession: string;
   sessions: string;
+  sessionsEmpty: string;
   deleteSession: string;
   emptyTitle: string;
   emptyDescription: string;
@@ -89,6 +90,7 @@ export const en: AssistantLocale = {
   assistantTitle: "AI assistant",
   newSession: "New conversation",
   sessions: "Conversations",
+  sessionsEmpty: "No conversations yet",
   deleteSession: "Delete conversation",
   emptyTitle: "How can I help?",
   emptyDescription: "Ask anything — tools run with your approval.",
@@ -189,6 +191,7 @@ export const zhCN: AssistantLocale = {
   assistantTitle: "AI 助手",
   newSession: "新对话",
   sessions: "历史对话",
+  sessionsEmpty: "暂无历史对话",
   deleteSession: "删除对话",
   emptyTitle: "有什么可以帮你？",
   emptyDescription: "随时提问——工具操作会先经你确认。",

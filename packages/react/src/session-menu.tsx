@@ -40,7 +40,7 @@ export function SessionMenu() {
       opened={opened}
       position="bottom-end"
       shadow="md"
-      width={280}
+      width={360}
       onChange={setOpened}
     >
       <Popover.Target>
@@ -52,48 +52,63 @@ export function SessionMenu() {
       </Popover.Target>
 
       <Popover.Dropdown p="xs">
-        {sessions === null
-          ? (
-              <Group justify="center" p="sm">
-                <Loader size="xs" />
-              </Group>
-            )
-          : (
-              <ScrollArea.Autosize mah={320}>
-                <Stack gap={2}>
-                  {sessions.map(session => (
-                    <Group key={session.id} className="drawboy-session-row" gap={4} wrap="nowrap">
-                      <UnstyledButton
-                        aria-current={session.id === sessionId}
-                        className="drawboy-session-open"
-                        onClick={() => {
-                          setOpened(false);
-                          void client.openSession(session.id);
-                        }}
-                      >
-                        <Text className="drawboy-truncate" size="sm">
-                          {session.title}
-                        </Text>
-                      </UnstyledButton>
+        {sessions === null && (
+          <Group justify="center" p="sm">
+            <Loader size="xs" />
+          </Group>
+        )}
 
-                      <Tooltip label={locale.deleteSession}>
-                        <ActionIcon
-                          aria-label={locale.deleteSession}
-                          color="red"
-                          size="sm"
-                          variant="subtle"
-                          onClick={() => {
-                            void client.deleteSession(session.id).then(refresh).catch(refresh);
-                          }}
-                        >
-                          <IconTrash size={14} />
-                        </ActionIcon>
-                      </Tooltip>
-                    </Group>
-                  ))}
-                </Stack>
-              </ScrollArea.Autosize>
-            )}
+        {sessions?.length === 0 && (
+          <Text c="dimmed" p="sm" size="sm" ta="center">
+            {locale.sessionsEmpty}
+          </Text>
+        )}
+
+        {sessions !== null && sessions.length > 0 && (
+          <ScrollArea.Autosize
+            mah={320}
+            offsetScrollbars="y"
+            scrollbars="y"
+            // Autosize gives the content layer `min-width: min-content`, so nowrap titles blow
+            // it past the popover and break the truncation chain (horizontal scrollbar, rows
+            // shifted out of view). Inline so it wins regardless of the host's CSS order.
+            styles={{ content: { minWidth: "100%" } }}
+          >
+            <Stack gap={2}>
+              {sessions.map(session => (
+                <Group key={session.id} className="drawboy-session-row" gap={4} wrap="nowrap">
+                  <UnstyledButton
+                    aria-current={session.id === sessionId}
+                    className="drawboy-session-open"
+                    onClick={() => {
+                      setOpened(false);
+                      void client.openSession(session.id);
+                    }}
+                  >
+                    <Text className="drawboy-truncate" size="sm">
+                      {session.title}
+                    </Text>
+                  </UnstyledButton>
+
+                  <Tooltip label={locale.deleteSession}>
+                    <ActionIcon
+                      aria-label={locale.deleteSession}
+                      className="drawboy-session-delete"
+                      color="red"
+                      size="sm"
+                      variant="subtle"
+                      onClick={() => {
+                        void client.deleteSession(session.id).then(refresh).catch(refresh);
+                      }}
+                    >
+                      <IconTrash size={14} />
+                    </ActionIcon>
+                  </Tooltip>
+                </Group>
+              ))}
+            </Stack>
+          </ScrollArea.Autosize>
+        )}
       </Popover.Dropdown>
     </Popover>
   );
