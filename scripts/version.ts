@@ -1,9 +1,12 @@
-// Bump the synced version across the root manifest and every publishable package, then print the
-// git commands to cut the release. The package set is discovered from disk (not hardcoded) so it
-// can never drift from the workspace, and writes are computed up front then flushed together so a
-// missing/malformed manifest aborts before any file is mutated. Workspace links are path-based, so
-// the lockfile does not change. Run via jiti (already a dev dependency):
+// Bump the synced version across the root manifest, every publishable package, and the Cargo
+// workspace (`[workspace.package] version`, which every crate inherits), then print the git
+// commands to cut the release. The package set is discovered from disk (not hardcoded) so it can
+// never drift from the workspace, and writes are computed up front then flushed together so a
+// missing/malformed manifest aborts before any file is mutated. The pnpm lockfile does not change
+// (workspace links are path-based); Cargo.lock records the workspace crates' versions, so it is
+// refreshed with `cargo update --workspace --offline`. Run via jiti (already a dev dependency):
 //   jiti scripts/version.ts <patch|minor|major|x.y.z>
+import { execFileSync } from "node:child_process";
 import { globSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +28,21 @@ if (!bump) {
   throw new Error("Usage: jiti scripts/version.ts <patch|minor|major|x.y.z>");
 }
 
+/**
+ * The Cargo workspace's own version line (the first `version` after `[workspace.package]`).
+ */
+const CARGO_VERSION = /(?<prefix>\[workspace\.package\][^[]*?\nversion\s*=\s*)"(?<version>[^"]+)"/;
+const cargoManifest = join(root, "Cargo.toml");
+const cargoText = readFileSync(cargoManifest, "utf-8");
+const cargoVersion = CARGO_VERSION.exec(cargoText)?.groups?.version;
+
 const current = JSON.parse(readFileSync(rootManifest, "utf-8")).version as string;
+
+// The npm packages and the crates release together: one tag names both.
+if (cargoVersion !== current) {
+  throw new Error(`The Cargo workspace is at "${cargoVersion ?? "?"}" but the packages are at "${current}" — align them first.`);
+}
+
 const next = nextVersion(current, bump);
 
 // Guard before any write: bumping from a prerelease (0.2.0-rc.1 + `patch` -> "0.2.NaN") or any
@@ -44,15 +61,27 @@ const writes = manifests.map(path => {
   };
 });
 
+writes.push({
+  path: cargoManifest,
+  contents: cargoText.replace(CARGO_VERSION, (...match: unknown[]) => {
+    const { prefix } = match.at(-1) as { prefix: string };
+
+    return `${prefix}"${next}"`;
+  })
+});
+
 for (const { path, contents } of writes) {
   writeFileSync(path, contents);
 }
 
-console.log(`Bumped ${current} -> ${next} across ${manifests.length} manifests.`);
+// Cargo.lock records the workspace crates' versions.
+execFileSync("cargo", ["update", "--workspace", "--offline"], { cwd: root, stdio: "inherit" });
+
+console.log(`Bumped ${current} -> ${next} across ${manifests.length} package manifests and the Cargo workspace.`);
 console.log("Next:");
 // Stage the touched manifests by name — `commit -am` would sweep any unrelated tracked change
 // sitting in the working tree into the release commit.
-console.log("  git add package.json packages/*/package.json");
+console.log("  git add package.json packages/*/package.json Cargo.toml Cargo.lock");
 console.log(`  git commit -m "chore(release): v${next}"`);
 // Annotated tag (-a): `git push --follow-tags` pushes annotated tags but not lightweight ones.
 console.log(`  git tag -a v${next} -m "v${next}"`);

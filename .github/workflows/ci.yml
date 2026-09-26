@@ -1,0 +1,94 @@
+name: CI
+
+# Quality gate for pushes to main and every pull request targeting main: the TypeScript gates
+# (typecheck, lint, stylelint, test, build) and the Rust gates (fmt, clippy, the whole test suite
+# with the Postgres adapters against a service container). The protocol fixtures are checked on
+# both sides by the default runs: the Rust tests fail when a recorded fixture no longer matches,
+# and the TypeScript tests replay the same files. Feature branches are covered by their PR run
+# alone, so a branch push never double-runs CI.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  typescript:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint:check
+
+      - name: Lint CSS
+        run: pnpm lint:css:check
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+  rust:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: drawboy
+          POSTGRES_PASSWORD: drawboy
+          POSTGRES_DB: drawboy_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U drawboy"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      CARGO_TERM_COLOR: always
+      # The name ends in _test: the Postgres suite drops and recreates the drawboy tables.
+      DRAWBOY_TEST_DATABASE_URL: postgres://drawboy:drawboy@localhost:5432/drawboy_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install the pinned toolchain
+        # With no argument, rustup installs what rust-toolchain.toml pins (channel + components).
+        run: rustup toolchain install
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --all-features

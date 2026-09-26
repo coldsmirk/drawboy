@@ -1,6 +1,12 @@
 # Releasing
 
-Releases are **tag-driven**. Pushing a `v*` tag runs the [`Release`](.github/workflows/release.yml) workflow, which verifies the tag matches every published package version, re-runs the gates (typecheck / lint:check / test / build), publishes the non-private packages to npm, and cuts a GitHub Release whose notes git-cliff generates from the Conventional Commit history since the previous tag (see [`cliff.toml`](cliff.toml)).
+Releases are **tag-driven**. Pushing a `v*` tag runs the [`Release`](.github/workflows/release.yml) workflow, which verifies the tag matches every published package version **and** the Cargo workspace version, re-runs the gates (typecheck / lint:check / lint:css:check / test / build, then cargo fmt / clippy / test with Postgres), publishes the non-private packages to npm, and cuts a GitHub Release whose notes git-cliff generates from the Conventional Commit history since the previous tag (see [`cliff.toml`](cliff.toml)).
+
+The Rust crates (`drawboy`, `drawboy-host`, `drawboy-axum`, `drawboy-postgres`) release with the npm packages under the same version and are **not** published to a registry: hosts depend on them through git, pinned to the release tag:
+
+```toml
+drawboy-host = { git = "https://github.com/coldsmirk/drawboy", tag = "v0.2.0" }
+```
 
 ## One-time setup
 
@@ -29,16 +35,16 @@ It catches packaging / `files` mistakes that a real tag would otherwise publish 
 
 ### Bump, commit, tag, push
 
-The non-private packages share one version, bumped together:
+The non-private packages and the Cargo workspace share one version, bumped together:
 
 ```bash
 pnpm version:patch      # or version:minor / version:major / an explicit x.y.z
 ```
 
-This updates the root manifest and every package's `version` to one shared next version, and prints the exact `current -> next` it computed plus the commands below — **copy them from the script's output** rather than from this doc, so the version is always the freshly computed one:
+This updates the root manifest, every package's `version`, and the Cargo workspace's `[workspace.package] version` (which every crate inherits) to one shared next version, refreshes `Cargo.lock` (`cargo update --workspace --offline`), and prints the exact `current -> next` it computed plus the commands below — **copy them from the script's output** rather than from this doc, so the version is always the freshly computed one:
 
 ```bash
-git add package.json packages/*/package.json
+git add package.json packages/*/package.json Cargo.toml Cargo.lock
 git commit -m "chore(release): v<next>"
 git tag -a v<next> -m "v<next>"
 git push --follow-tags
@@ -50,7 +56,7 @@ The tag is **annotated** (`-a`) on purpose: `git push --follow-tags` pushes anno
 
 A Husky **pre-push** hook runs `pnpm typecheck && pnpm test` locally before the push completes, so a broken tree never reaches GitHub — if either fails, the tag is not pushed and the release never starts.
 
-Always bump with the script. The pushed tag **must** equal every published package version (the workflow verifies this and fails otherwise), and hand-editing a manifest breaks that check.
+Always bump with the script. The pushed tag **must** equal every published package version and the Cargo workspace version (the workflow verifies this and fails otherwise); the script refuses to bump when the two sides disagree, and hand-editing a manifest breaks that check.
 
 ## When a release fails
 
@@ -64,9 +70,10 @@ The job runs the gates and the tag-match check **before** publishing, so where i
 Confirm the release landed: the Release run is green, the GitHub Release exists with sensible notes, and the new version resolves on npm:
 
 ```bash
-npm view @coldsmirk/inkstone-core version
+npm view @coldsmirk/drawboy-core version
+npm view @coldsmirk/drawboy-react version
 ```
 
 ## CI
 
-Every push to `main` and every pull request targeting `main` runs the [`CI`](.github/workflows/ci.yml) workflow (`pnpm install --frozen-lockfile` → typecheck → lint:check → test → build); feature branches are covered by their PR run. These are the same four gates the Release workflow re-runs after the tag-match check, so a green CI on `main` is a strong signal a release will clear its gates before tagging.
+Every push to `main` and every pull request targeting `main` runs the [`CI`](.github/workflows/ci.yml) workflow: a TypeScript job (`pnpm install --frozen-lockfile` → typecheck → lint:check → lint:css:check → test → build) and a Rust job (cargo fmt --check → clippy `-D warnings` → the whole test suite, the Postgres adapters included, against a service container). Both sides check the golden protocol fixtures: the Rust tests fail when a recording no longer matches, and the TypeScript tests replay the same files. Feature branches are covered by their PR run. These are the same gates the Release workflow re-runs after the tag-match check, so a green CI on `main` is a strong signal a release will clear its gates before tagging.
