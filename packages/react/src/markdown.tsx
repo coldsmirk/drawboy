@@ -41,6 +41,7 @@ import { HtmlBlock } from "./html-block";
 import { IconPhotoOff } from "./icons";
 import { splitMarkdownBlocks } from "./markdown-blocks";
 import { MermaidBlock } from "./mermaid-block";
+import { ViewStateScope } from "./view-state";
 
 type Pluggable = PluggableList[number];
 
@@ -67,7 +68,7 @@ function Fence({ render, ...fence }: FenceProps & { render: FenceRenderer }) {
   return render(fence);
 }
 
-function FencedCode({ children }: { children?: ReactNode }) {
+function FenceContent({ children }: { children?: ReactNode }) {
   const live = use(MarkdownLiveContext);
   const { fenceRenderers } = useAssistantUi();
   const child = isValidElement(children)
@@ -92,6 +93,18 @@ function FencedCode({ children }: { children?: ReactNode }) {
     <RenderBoundary fallback={block} resetKey={code}>
       <Fence code={code} language={language} live={live} render={render} />
     </RenderBoundary>
+  );
+}
+
+function FencedCode({ node, children }: ComponentProps<"pre"> & ExtraProps) {
+  const start = node?.position?.start;
+
+  // Where the fence starts in its block addresses what the reader chose in it (a fence a plugin
+  // made has no source position: its block is its only address).
+  return (
+    <ViewStateScope id={start ? `fence@${start.line}:${start.column}` : "fence"}>
+      <FenceContent>{children}</FenceContent>
+    </ViewStateScope>
   );
 }
 
@@ -417,13 +430,14 @@ export const Markdown = memo(({
     <Typography className="drawboy-markdown" data-live={live || undefined}>
       <MarkdownLiveContext value={live}>
         {blocks.map((block, index) => (
-          <MarkdownBlock
-            key={index}
-            components={merged}
-            rehypePlugins={rehype}
-            remarkPlugins={remark}
-            text={block}
-          />
+          <ViewStateScope key={index} id={String(index)}>
+            <MarkdownBlock
+              components={merged}
+              rehypePlugins={rehype}
+              remarkPlugins={remark}
+              text={block}
+            />
+          </ViewStateScope>
         ))}
       </MarkdownLiveContext>
     </Typography>

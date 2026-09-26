@@ -7,9 +7,11 @@ import { Group, Spoiler, Text } from "@mantine/core";
 
 import { useAssistantLocale } from "./context";
 import { IconCompress } from "./icons";
+import { useViewState } from "./view-state";
 
 export function CompactionMarker({ mode, memo }: { mode: CompactionMode; memo?: string }) {
   const locale = useAssistantLocale();
+  const [expanded, setExpanded] = useViewState("compaction-summary", false);
 
   return (
     <div className="drawboy-compaction" data-mode={mode}>
@@ -31,10 +33,12 @@ export function CompactionMarker({ mode, memo }: { mode: CompactionMode; memo?: 
         ? null
         : (
             <Spoiler
+              expanded={expanded}
               hideLabel={locale.hideSummary}
               maxHeight={0}
               showLabel={locale.showSummary}
               styles={{ control: { fontSize: "var(--mantine-font-size-xs)" } }}
+              onExpandedChange={setExpanded}
             >
               <Text c="dimmed" className="drawboy-compaction-summary" mt={4} size="xs">
                 {memo}

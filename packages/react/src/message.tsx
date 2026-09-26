@@ -2,7 +2,9 @@
 // markdown text / tool cards / data / notices / errors), and the compaction seam. Messages and
 // parts are memoized — the reducer keeps untouched ones referentially stable, so a token
 // re-renders only the part it grew — and every part renders inside a boundary: a renderer that
-// throws degrades to a fallback instead of taking the panel down.
+// throws degrades to a fallback instead of taking the panel down. Each part is a view-state
+// scope of its own (its key), so the reader's choices inside it are kept apart from its
+// siblings'.
 
 import type { AssistantPart, UiMessage } from "@coldsmirk/drawboy-core";
 
@@ -20,6 +22,7 @@ import { Markdown } from "./markdown";
 import { Reasoning } from "./reasoning";
 import { Sources } from "./sources";
 import { ToolCard } from "./tool-card";
+import { ViewStateScope } from "./view-state";
 
 // A host renderer, called as a component so a throw lands in the boundary around it.
 function HostTool({ render, part }: { render: ToolRenderer; part: ToolPartView }) {
@@ -88,8 +91,17 @@ function PartView({ part, live }: MessagePartProps) {
       // that could not land) keeps the server's own message, in the host's language.
       const text = (locale.failureClasses as Partial<Record<string, string>>)[part.code] ?? part.message;
 
+      // A record in the transcript, not an alarm: `role="alert"` would re-announce it whenever
+      // the message remounts (the live tail announces it once, as it arrives).
       return (
-        <Alert color="red" data-code={part.code} icon={<IconAlert size={16} />} p="xs" variant="light">
+        <Alert
+          color="red"
+          data-code={part.code}
+          icon={<IconAlert size={16} />}
+          p="xs"
+          role="note"
+          variant="light"
+        >
           <Text size="sm">{text}</Text>
         </Alert>
       );
@@ -99,7 +111,14 @@ function PartView({ part, live }: MessagePartProps) {
       const text = (locale.notices as Partial<Record<string, string>>)[part.code] ?? locale.unknownNotice(part.code);
 
       return (
-        <Alert color="yellow" data-code={part.code} icon={<IconAlert size={16} />} p="xs" variant="light">
+        <Alert
+          color="yellow"
+          data-code={part.code}
+          icon={<IconAlert size={16} />}
+          p="xs"
+          role="note"
+          variant="light"
+        >
           <Text size="sm">{text}</Text>
         </Alert>
       );
@@ -194,13 +213,15 @@ function MessageView({ message, live }: MessageProps) {
   // so assistive technology announces it once it settles rather than token by token.
   return (
     <Stack aria-busy={live || undefined} className="drawboy-assistant" gap="xs">
-      {message.parts.map((part, index) => (
-        <MessagePart
-          key={keys[index]}
-          live={live && index === message.parts.length - 1}
-          part={part}
-        />
-      ))}
+      {message.parts.map((part, index) => {
+        const key = keys[index]!;
+
+        return (
+          <ViewStateScope key={key} id={key}>
+            <MessagePart live={live && index === message.parts.length - 1} part={part} />
+          </ViewStateScope>
+        );
+      })}
     </Stack>
   );
 }

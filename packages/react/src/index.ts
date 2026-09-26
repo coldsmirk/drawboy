@@ -32,8 +32,8 @@ export {
   useAssistantUi
 } from "./context";
 export { ContextGauge } from "./context-gauge";
-export type { MessageListProps } from "./conversation";
-export { Conversation, MessageList } from "./conversation";
+export type { ConversationProps } from "./conversation";
+export { Conversation } from "./conversation";
 export { HtmlBlock } from "./html-block";
 export type { ImageAttachment } from "./image";
 export {
@@ -66,3 +66,4 @@ export { Suggestions } from "./suggestions";
 
 export type { ToolCardHeaderProps } from "./tool-card";
 export { ToolCard, ToolCardHeader, ToolCardInput, ToolCardOutput } from "./tool-card";
+export { useViewState, ViewStateScope } from "./view-state";

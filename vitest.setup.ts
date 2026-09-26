@@ -26,29 +26,6 @@ class ResizeObserverStub {
 
 vi.stubGlobal("ResizeObserver", ResizeObserverStub);
 
-function noRecords(): IntersectionObserverEntry[] {
-  return [];
-}
-
-// Everything is in view: renderers that wait for the viewport (diagrams) render at once.
-class IntersectionObserverStub {
-  readonly #callback: IntersectionObserverCallback;
-
-  observe = vi.fn((target: Element) => {
-    this.#callback([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
-  });
-
-  unobserve = vi.fn();
-  disconnect = vi.fn();
-  takeRecords = vi.fn(noRecords);
-
-  constructor(callback: IntersectionObserverCallback) {
-    this.#callback = callback;
-  }
-}
-
-vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
-
 // The font loading API (Mantine's autosizing Textarea re-measures when fonts load).
 Object.defineProperty(document, "fonts", {
   configurable: true,
@@ -60,3 +37,17 @@ Object.defineProperty(document, "fonts", {
 });
 HTMLElement.prototype.scrollIntoView = vi.fn();
 HTMLElement.prototype.scrollTo = vi.fn();
+
+// jsdom lays nothing out, and the transcript is virtualized: inside it, every box reports a
+// nominal size, so the viewport has room and each message a height (everywhere else stays zero).
+const NOMINAL_BOX = 100;
+
+function nominalBox(this: HTMLElement): number {
+  // eslint-disable-next-line unicorn/no-this-outside-of-class -- a prototype getter: `this` is the element measured.
+  return this.closest(".drawboy-conversation") === null ? 0 : NOMINAL_BOX;
+}
+
+Object.defineProperties(HTMLElement.prototype, {
+  offsetHeight: { configurable: true, get: nominalBox },
+  offsetWidth: { configurable: true, get: nominalBox }
+});

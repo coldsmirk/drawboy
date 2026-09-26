@@ -10,7 +10,6 @@ import type { ReactNode } from "react";
 import type { ToolPartView } from "./context";
 
 import { Collapse, Group, Loader, Stack, Text, UnstyledButton } from "@mantine/core";
-import { useDisclosure } from "@mantine/hooks";
 import clsx from "clsx";
 import { useId } from "react";
 
@@ -29,6 +28,7 @@ import {
   IconTool,
   IconX
 } from "./icons";
+import { useViewState, ViewStateScope } from "./view-state";
 
 /**
  * Identity icons for the kit's built-in tools — the fallback when the host's registry has no
@@ -197,7 +197,9 @@ export function ToolCardInput({ part }: { part: ToolPartView }) {
         </Text>
       </Group>
 
-      <JsonBlock maxHeight={160} value={part.input} />
+      <ViewStateScope id="input">
+        <JsonBlock maxHeight={160} value={part.input} />
+      </ViewStateScope>
     </Stack>
   );
 }
@@ -215,7 +217,9 @@ export function ToolCardOutput({ part }: { part: ToolPartView }) {
         {locale.toolOutput}
       </Text>
 
-      <SummaryBlock summary={part.summary} />
+      <ViewStateScope id="output">
+        <SummaryBlock summary={part.summary} />
+      </ViewStateScope>
     </Stack>
   );
 }
@@ -225,12 +229,12 @@ export function ToolCardOutput({ part }: { part: ToolPartView }) {
  * `tools` entry instead.
  */
 export function ToolCard({ part, children }: { part: ToolPartView; children?: ReactNode }) {
-  const [expanded, disclosure] = useDisclosure(false);
+  const [expanded, setExpanded] = useViewState("tool-card", false);
   const bodyId = useId();
 
   return (
     <div className="drawboy-tool-card" data-state={part.state}>
-      <ToolCardHeader controls={bodyId} expanded={expanded} part={part} onToggle={disclosure.toggle} />
+      <ToolCardHeader controls={bodyId} expanded={expanded} part={part} onToggle={() => setExpanded(open => !open)} />
 
       <Collapse expanded={expanded} id={bodyId} keepMounted={false}>
         <Stack className="drawboy-tool-body" gap="xs" p="xs">

@@ -1,10 +1,14 @@
-// Mermaid diagrams in assistant prose (```mermaid fences). The library (~1MB) loads lazily on
-// the first diagram that scrolls into view — a long conversation opened from history renders
-// only what the reader reaches; rendering is debounced because a streaming fence is incomplete
-// most of the time — failures keep the source visible and retry as the content stabilizes, and
-// a fence that settles unrenderable shows its source, never a stale earlier diagram. Theme
-// colors resolve from the panel's own tokens (`--drawboy-*` with Mantine fallbacks) at the
-// component's DOM node, so container-scoped host retheming reaches the diagrams too.
+// Mermaid diagrams in assistant prose (```mermaid fences). The library (~1MB) loads lazily with
+// the first diagram, and the virtualized transcript mounts only the messages near the viewport —
+// a long conversation opened from history renders only what the reader reaches. A diagram
+// renders as soon as it mounts, while its message is still out of view, so the transcript
+// absorbs the change of size instead of shifting it under the reader. A streaming fence is
+// incomplete most of the time, so its renders are debounced — failures keep the source visible
+// and retry as the content stabilizes, and a fence that settles unrenderable shows its source,
+// never a stale earlier diagram. Theme colors resolve from the panel's own tokens (`--drawboy-*`
+// with Mantine fallbacks) at the component's DOM node, so container-scoped host retheming
+// reaches the diagrams too. The render is view state: a diagram scrolled away and back shows at
+// once instead of rendering again.
 
 import type mermaidDefault from "mermaid";
 
@@ -16,6 +20,7 @@ import { CodeBlock } from "./code-block";
 import { useAssistantLocale } from "./context";
 import { IconCode, IconEye } from "./icons";
 import { MermaidPreview } from "./mermaid-preview";
+import { useViewState } from "./view-state";
 
 // Module-level promise cache: one download, however many diagrams.
 let mermaidModule: Promise<{ default: typeof mermaidDefault }> | null = null;
@@ -29,11 +34,6 @@ function loadMermaid() {
 
   return mermaidModule;
 }
-
-/**
- * How far ahead of the viewport a diagram starts rendering.
- */
-const VIEWPORT_MARGIN = "240px";
 
 /**
  * The first non-empty custom property from `names`, resolved to a concrete value — mermaid's
@@ -79,47 +79,39 @@ function themeVariables(node: HTMLElement, scheme: "light" | "dark") {
 }
 
 /**
- * How long the source must hold still before a render attempt — a streaming fence changes every
- * few tokens, and each attempt is a full parse.
+ * How long a streaming source must hold still before a render attempt — a live fence changes
+ * every few tokens, and each attempt is a full parse. A settled source renders at once.
  */
 const RENDER_DEBOUNCE_MS = 250;
+
+/**
+ * A rendered diagram, with what it was rendered from.
+ */
+interface Diagram {
+  svg: string;
+  source: string;
+  scheme: "light" | "dark";
+}
 
 export function MermaidBlock({ source, live = false }: { source: string; live?: boolean }) {
   const locale = useAssistantLocale();
   const scheme = useComputedColorScheme("light");
-  const [svg, setSvg] = useState<string | null>(null);
+  // The last good render: mid-stream it stands in for a half-written source.
+  const [diagram, setDiagram] = useViewState<Diagram | null>("mermaid-diagram", null);
   const [failed, setFailed] = useState(false);
   const [enlarged, setEnlarged] = useState(false);
-  const [showSource, setShowSource] = useState(false);
-  const [visible, setVisible] = useState(false);
+  const [showSource, setShowSource] = useViewState("mermaid-source", false);
   const rootRef = useRef<HTMLDivElement>(null);
   // Monotonic render sequence: only the newest attempt may publish (renders are async, and an
   // older, slower attempt must not overwrite a newer result).
   const sequence = useRef(0);
   // useId's separator characters are invalid in the CSS selectors mermaid builds internally.
   const elementId = `drawboy-mmd-${useId().replaceAll(/[^\w-]/g, "")}`;
-
-  // Nothing loads or renders until the diagram nears the viewport.
-  useEffect(() => {
-    const node = rootRef.current;
-
-    if (visible || !node) {
-      return;
-    }
-
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) {
-        setVisible(true);
-      }
-    }, { rootMargin: VIEWPORT_MARGIN });
-
-    observer.observe(node);
-
-    return () => observer.disconnect();
-  }, [visible]);
+  // Rendered from exactly this source in this scheme: nothing left to do.
+  const current = diagram?.source === source && diagram.scheme === scheme;
 
   useEffect(() => {
-    if (!visible) {
+    if (current) {
       return;
     }
 
@@ -145,7 +137,11 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
           const rendered = await mermaid.render(elementId, source);
 
           if (attempt === sequence.current) {
-            setSvg(rendered.svg);
+            setDiagram({
+              svg: rendered.svg,
+              source,
+              scheme
+            });
             setFailed(false);
           }
         } catch {
@@ -159,15 +155,17 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
             // Mid-stream, the last good diagram stands in for a half-written source; a
             // settled source that fails shows itself.
             if (!live) {
-              setSvg(null);
+              setDiagram(null);
             }
           }
         }
       })();
-    }, RENDER_DEBOUNCE_MS);
+    }, live ? RENDER_DEBOUNCE_MS : 0);
 
     return () => clearTimeout(timer);
-  }, [visible, source, scheme, elementId, live]);
+  }, [current, source, scheme, elementId, live, setDiagram]);
+
+  const svg = diagram?.svg ?? null;
 
   if (svg === null) {
     return (

@@ -102,5 +102,10 @@ names survive wherever the general concept is unchanged.
   `Relay` (durable answers + NOTIFY; listeners resync after every reconnect).
 - `drawboy-postgres` migrations are checksummed: never edit a released migration — add one.
 - Component tests render under `MantineProvider env="test"` (no transitions, no portals); jsdom
-  gets `ResizeObserver`, `IntersectionObserver`, and `document.fonts` stubs from
-  `vitest.setup.ts`.
+  gets `ResizeObserver` and `document.fonts` stubs from `vitest.setup.ts`, plus a nominal box
+  size inside `.drawboy-conversation` — the transcript is virtualized, and with jsdom's zero
+  layout it would mount nothing.
+- The transcript is virtualized (TanStack Virtual): a message scrolled out of reach unmounts, so
+  a reader's choice inside one (an expanded card, block, or view) goes through `useViewState`,
+  never plain `useState` — and a component rendering several stateful children in one part
+  gives each its own `ViewStateScope`.

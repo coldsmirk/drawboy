@@ -1,12 +1,12 @@
 import type { UiMessage } from "@coldsmirk/drawboy-core";
 
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
 
 import { describe, expect, it } from "vitest";
 
-import { MessageList } from "./conversation";
+import { Conversation } from "./conversation";
 import { assistantMessage, fakeClient, renderWithAssistant } from "./testing";
 
 const user: UiMessage = { role: "user", parts: [{ type: "text", text: "Save a note." }] };
@@ -25,20 +25,47 @@ function toolReply(summary: string): UiMessage {
   ]);
 }
 
-describe("MessageList", () => {
-  it("is a log region, and shows the wait before the first output", () => {
+function textReply(text: string): UiMessage {
+  return assistantMessage([{ type: "step_start" }, { type: "text", text }]);
+}
+
+// A long conversation: `turns` exchanges of a question and a text reply.
+function exchanges(turns: number): UiMessage[] {
+  return Array.from({ length: turns }, (_, turn) => [
+    { role: "user", parts: [{ type: "text", text: `Question ${turn}` }] } satisfies UiMessage,
+    textReply(`Answer ${turn}`)
+  ]).flat();
+}
+
+/**
+ * Past the end of any transcript here.
+ */
+const FAR_DOWN = 1_000_000;
+
+// jsdom never scrolls: the scroller is moved by hand, and told so.
+function scrollTo(container: HTMLElement, top: number): void {
+  const viewport = container.querySelector<HTMLElement>("[data-scrollarea-viewport]")!;
+
+  Object.defineProperty(viewport, "scrollTop", { configurable: true, value: top });
+  fireEvent.scroll(viewport);
+}
+
+describe("Conversation", () => {
+  it("is a labelled message list, and shows the wait before the first output", () => {
     const client = fakeClient({ status: "sending", messages: [user] });
 
-    renderWithAssistant(<MessageList />, client);
+    renderWithAssistant(<Conversation />, client);
 
-    expect(screen.getByRole("log")).toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "AI assistant" });
+
+    expect(within(list).getByRole("listitem")).toHaveAttribute("aria-setsize", "1");
     expect(screen.getByText("Thinking…")).toBeInTheDocument();
   });
 
   it("shows the wait between rounds, and the retry a provider hiccup causes", () => {
     const client = fakeClient({ status: "streaming", messages: [user, toolReply("hello")] });
 
-    renderWithAssistant(<MessageList />, client);
+    renderWithAssistant(<Conversation />, client);
 
     // A settled call with the next round not begun: the model is working.
     expect(screen.getByText("Thinking…")).toBeInTheDocument();
@@ -56,9 +83,8 @@ describe("MessageList", () => {
   });
 
   it("marks the streaming reply busy and offers copy only once it settles", () => {
-    const reply = assistantMessage([{ type: "step_start" }, { type: "text", text: "Done." }]);
-    const client = fakeClient({ status: "streaming", messages: [user, reply] });
-    const { container } = renderWithAssistant(<MessageList />, client);
+    const client = fakeClient({ status: "streaming", messages: [user, textReply("Done.")] });
+    const { container } = renderWithAssistant(<Conversation />, client);
 
     expect(container.querySelector("[aria-busy=\"true\"]")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Copy" })).not.toBeInTheDocument();
@@ -71,15 +97,26 @@ describe("MessageList", () => {
   it("says a reply runs elsewhere while the view watches it", () => {
     const client = fakeClient({ status: "observing", messages: [user] });
 
-    renderWithAssistant(<MessageList />, client);
+    renderWithAssistant(<Conversation />, client);
 
     expect(screen.getByText(/A reply is in progress in this conversation/)).toBeInTheDocument();
+  });
+
+  it("makes only the tail a live region", () => {
+    const client = fakeClient({ messages: [user, textReply("Done.")] });
+
+    renderWithAssistant(<Conversation />, client);
+
+    const [question, answer] = screen.getAllByRole("listitem");
+
+    expect(question).not.toHaveAttribute("aria-live");
+    expect(answer).toHaveAttribute("aria-live", "polite");
   });
 
   it("keeps one conversation's view state out of another's", async () => {
     const client = fakeClient({ sessionId: "a", messages: [user, toolReply("in a")] });
 
-    renderWithAssistant(<MessageList />, client);
+    renderWithAssistant(<Conversation />, client);
 
     const header = screen.getByRole("button", { expanded: false });
 
@@ -92,5 +129,55 @@ describe("MessageList", () => {
 
     expect(screen.getByRole("button", { expanded: false })).toBeInTheDocument();
     expect(screen.queryByText("Result")).not.toBeInTheDocument();
+  });
+
+  it("mounts only the messages near the viewport", () => {
+    const messages = exchanges(20);
+    const client = fakeClient({ messages });
+    const { container } = renderWithAssistant(<Conversation />, client);
+
+    const mounted = screen.getAllByRole("listitem");
+
+    expect(mounted.length).toBeLessThan(messages.length);
+    expect(mounted[0]).toHaveAttribute("aria-setsize", String(messages.length));
+    expect(screen.getByText("Question 0")).toBeInTheDocument();
+    expect(screen.queryByText("Answer 19")).not.toBeInTheDocument();
+
+    scrollTo(container, FAR_DOWN);
+
+    expect(screen.queryByText("Question 0")).not.toBeInTheDocument();
+    expect(screen.getByText("Answer 19")).toBeInTheDocument();
+  });
+
+  it("keeps the message holding the focus mounted until the focus moves on", () => {
+    const client = fakeClient({ messages: [user, toolReply("first"), ...exchanges(20), user, toolReply("latest")] });
+    const { container } = renderWithAssistant(<Conversation />, client);
+    const first = screen.getByRole("button", { expanded: false });
+
+    // A keyboard reader on the first tool card; the transcript scrolls to the latest message.
+    act(() => first.focus());
+    scrollTo(container, FAR_DOWN);
+
+    expect(first).toHaveFocus();
+    expect(screen.queryByText("Question 0")).not.toBeInTheDocument();
+
+    act(() => screen.getAllByRole("button", { expanded: false }).at(-1)!.focus());
+
+    expect(first).not.toBeInTheDocument();
+  });
+
+  it("keeps the reader's choices in a message scrolled away and back", async () => {
+    const client = fakeClient({ messages: [user, toolReply("kept"), ...exchanges(20)] });
+    const { container } = renderWithAssistant(<Conversation />, client);
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(await screen.findByText("Result")).toBeInTheDocument();
+
+    scrollTo(container, FAR_DOWN);
+    expect(screen.queryByText("Result")).not.toBeInTheDocument();
+
+    scrollTo(container, 0);
+    expect(screen.getByRole("button", { expanded: true })).toBeInTheDocument();
+    expect(screen.getByText("Result")).toBeInTheDocument();
   });
 });

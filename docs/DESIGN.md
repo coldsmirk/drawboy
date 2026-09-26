@@ -278,6 +278,7 @@ themselves, inkstone (the newest library scaffolding) wins; deviations are logge
 | release | `cliff.toml` + `RELEASING.md` + `scripts/version.ts` (jiti) + `version:{patch,minor,major}` scripts | inkstone |
 | package.json shape | `exports` with `source` condition, ESM-only `types`/`default`, `files: ["dist"]`, `publishConfig` stripping `source`; styles shipped as `"./styles.css"` with `sideEffects: ["*.css"]` | inkstone + nodeloom-mantine |
 | example app | Vite `8.0.16` + `@vitejs/plugin-react` `6.0.2` | heddle console |
+| list virtualization | `@tanstack/react-virtual` `^3.14.13` (the transcript) | heddle console, ledger (mantine), vef-framework-react |
 
 ## 8. Naming ledger
 
@@ -315,6 +316,8 @@ heddle**.
 | client `status: "observing"` | a `turn_still_running` notice (v1) | A turn the server runs without this view's stream is a state the view is in (sends queue, stop works), not a message. |
 | `useAssistantSelector` | only `useAssistantState` | A component subscribes to the slice it reads; whole-state subscription re-rendered every component per token. |
 | `fenceRenderers` | hard-wired mermaid/math | Fenced code renders through a registry (mermaid, sandboxed html, math source by default; a host adds or turns off languages). |
+| `Conversation` (the virtualized transcript) | `Conversation` (scroll container) + `MessageList` (content) | Virtualization makes the scroll container and the list one concern: the virtualizer needs the scroll element, owns the follow-to-bottom, and measures every message — split across two components, both followed the tail and fought over it. |
+| `useViewState` | plain `useState`; `usePersistentState`, `useRetainedState` | It is `useState` for a *view* choice (an opened card, an expanded block), kept per place in the transcript so a message remounted by the virtualizer reads it back; "persistent" would promise storage beyond the transcript. |
 | `--drawboy-*` CSS custom properties | `--dwb-*` | Matches nodeloom's full-name convention. |
 | `<AssistantPanel>` / `<AssistantDrawer>` | `<Drawboy>`, `<ChatPanel>` | Formed compositions: the panel fills its box; the drawer docks it as a non-modal side panel. |
 | table names `drawboy_*` | heddle's `assistant_*` | The library must not squat generic names in a host's schema. NOTIFY channels `drawboy_answer` / `drawboy_cancel`. |
@@ -366,6 +369,24 @@ exfiltrate it).
 **Env adoption, not env override.** An env-configured provider is adopted into the store the first
 time any provider operation runs, and never overwrites a stored row.
 
+**The transcript is virtualized** (TanStack Virtual, end-anchored). A long conversation mounts
+only the messages near the viewport. The virtualizer follows the tail while the reader is within
+the pin threshold and keeps what is being read in place while messages above it are measured —
+in both scroll directions (its default skips a remeasure while scrolling up, exactly when a
+diagram above the reader renders). Only a scroll that *settles* away from the end drops the
+follow, so its own corrections never unpin; a viewport resize keeps a reader at the bottom by
+where they stood before it, never by the lagging follow. The message holding the reader's focus
+stays mounted wherever the transcript scrolls (a modal opened from it traps the focus, so the
+modal survives too). Measurements apply in the next animation frame:
+Mantine's ScrollArea observes its content, and a height written inside the ResizeObserver
+callback would leave that observation undelivered. A hidden panel (the drawer stays mounted
+while closed) lays out at zero, which the transcript ignores rather than taking for a size. What
+the reader chose inside a message lives in view state addressed by message, part, markdown
+block, and fence, so it survives the unmount; diagrams render as soon as they mount (out of
+view, where the change of size is absorbed) and keep their render. Only the latest message is a
+live region, so history mounting on a scroll is never announced; transcript errors are notes,
+not alerts, for the same reason.
+
 **Markdown is untrusted.** Model output can be prompt-injected: remote images never load unless
 the host allows them, links open in a new tab without the opener or the referrer, single-dollar
 math is off (currency), and HTML runs only on request, sandboxed (an opaque origin under a CSP
@@ -402,7 +423,5 @@ Scenario selection rides `context.scenario`, so the director stays stateless.
 
 - **heddle migration**: replace `crates/assistant` + `api/assistant.rs` + the console assistant with
   drawboy (heddle supplies its zh-CN `Lexicon`, prompt, tools, and adopts the Postgres adapters).
-- **Long transcripts render whole**: no virtualization or `content-visibility` — both fight
-  streaming and scroll-anchoring; revisit with measurements.
 - **Devtools**: a frame-log inspector (the fixtures already give it a replay format).
 - **Behavioral evals**: scripted scenarios exist (playground); model-graded evals do not.

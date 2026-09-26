@@ -1,7 +1,7 @@
 # @coldsmirk/drawboy-react
 
 Mantine 9 chat UI for the [drawboy](https://github.com/coldsmirk/drawboy) assistant protocol:
-compound components (`Conversation`, `MessageList`, `Message` / `MessagePart`, `Composer`,
+compound components (`Conversation`, `Message` / `MessagePart`, `Composer`,
 `ToolCard` with Header/Input/Output, `ApprovalCard` / `QuestionCard`, `Reasoning`,
 `ContextGauge`, `ModelSwitcher`, `CompactionMarker`, `NoticeBanner`, `SessionMenu`,
 `Suggestions`, `Sources`, `Actions`, `CodeBlock`, `MermaidBlock`, `HtmlBlock`, `ImageThumb`,
@@ -70,10 +70,23 @@ const shikiAdapter = createShikiAdapter(async () => {
 </CodeHighlightAdapterProvider>
 ```
 
-Heavy renderers load on first use: KaTeX with the first formula, mermaid with the first diagram
-that scrolls into view. State flows through `useSyncExternalStore`; `useAssistantSelector`
-subscribes a component to the slice it reads. Every compound is exported, so hosts can compose
-their own surface instead of the formed one.
+**Long conversations** cost what their visible part costs: `Conversation` virtualizes the
+transcript with [TanStack Virtual](https://tanstack.com/virtual), mounting only the messages near
+the viewport. It opens at the latest message, follows a streaming reply while the reader is at
+the bottom, never pulls a reader who scrolled up back down (a button jumps to the latest), and
+keeps what is being read in place while messages above it are measured. A message scrolled out
+of reach unmounts, so the reader's choices inside it — an opened tool card, an expanded code
+block, a diagram's source view — live in view state that comes back with it; a host renderer
+keeps its own with `useViewState` (`useState`'s signature, kept per message and part), and
+gives each of several stateful children in one part — two `JsonBlock`s, say — its own
+`ViewStateScope`. The message holding the reader's focus (a control in it, or a modal opened
+from it) stays mounted wherever the transcript scrolls. Only the latest message is a live
+region: assistive technology hears new messages, not history mounting as the reader scrolls.
+
+Heavy renderers load on first use: KaTeX with the first formula, mermaid with the first diagram.
+State flows through `useSyncExternalStore`; `useAssistantSelector` subscribes a component to the
+slice it reads. Every compound is exported, so hosts can compose their own surface instead of the
+formed one.
 
 **Theming**: set any of these on a container — `--drawboy-surface`, `--drawboy-surface-raised`,
 `--drawboy-surface-hover`, `--drawboy-line`, `--drawboy-line-input`, `--drawboy-accent`,

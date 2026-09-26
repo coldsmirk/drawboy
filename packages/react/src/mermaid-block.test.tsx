@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { Markdown } from "./markdown";
 import { fakeClient, renderWithAssistant } from "./testing";
+import { ViewStateRoot } from "./view-state";
 
 vi.mock("mermaid", () => {
   return {
@@ -79,7 +80,7 @@ describe("diagram/source toggle", () => {
       fakeClient()
     );
 
-    // The mocked mermaid resolves after the 250ms debounce with a rendered svg.
+    // A settled source renders at once; the mocked mermaid resolves with an svg.
     const toggle = await screen.findByLabelText("View source", undefined, { timeout: 2000 });
 
     fireEvent.click(toggle);
@@ -87,5 +88,26 @@ describe("diagram/source toggle", () => {
 
     fireEvent.click(screen.getByLabelText("View diagram"));
     expect(await screen.findByLabelText("View source")).toBeInTheDocument();
+  });
+});
+
+describe("kept renders", () => {
+  it("shows a diagram remounted in the transcript at once, without rendering it again", async () => {
+    const mermaid = await import("mermaid");
+    const render = vi.mocked(mermaid.default.render);
+    const fence = <Markdown text={"```mermaid\ngraph LR; K-->R;\n```"} />;
+    const { rerender } = renderWithAssistant(<ViewStateRoot>{fence}</ViewStateRoot>, fakeClient());
+
+    await screen.findByLabelText("View source", undefined, { timeout: 2000 });
+
+    const renders = render.mock.calls.length;
+
+    // Scrolled out of the transcript and back: the message unmounts, its view state stays.
+    rerender(<ViewStateRoot>{null}</ViewStateRoot>);
+    rerender(<ViewStateRoot>{fence}</ViewStateRoot>);
+
+    expect(screen.getByLabelText("View source")).toBeInTheDocument();
+    expect(screen.queryByText("Rendering diagram…")).not.toBeInTheDocument();
+    expect(render.mock.calls).toHaveLength(renders);
   });
 });

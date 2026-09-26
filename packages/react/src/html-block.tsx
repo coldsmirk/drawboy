@@ -13,6 +13,7 @@ import { useRef, useState } from "react";
 import { CodeBlock } from "./code-block";
 import { useAssistantLocale } from "./context";
 import { IconCode, IconPlayerPlay } from "./icons";
+import { useViewState } from "./view-state";
 
 /**
  * Inline script and style run; nothing is fetched — images, fonts, and media only from data:
@@ -33,7 +34,7 @@ function previewDocument(code: string): string {
 
 export function HtmlBlock({ code, live = false }: { code: string; live?: boolean }) {
   const locale = useAssistantLocale();
-  const [previewing, setPreviewing] = useState(false);
+  const [previewing, setPreviewing] = useViewState("html-preview", false);
   const [navigated, setNavigated] = useState(false);
   // The frame's loads: the snippet's own is the first; any later one is a navigation away.
   const loads = useRef(0);

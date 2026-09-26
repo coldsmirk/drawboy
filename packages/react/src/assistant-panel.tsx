@@ -13,7 +13,7 @@ import { useState } from "react";
 import { Composer } from "./composer";
 import { useAssistant, useAssistantLocale, useAssistantSelector } from "./context";
 import { ContextGauge } from "./context-gauge";
-import { Conversation, MessageList } from "./conversation";
+import { Conversation } from "./conversation";
 import { IconPlus, IconSparkles } from "./icons";
 import { InteractionCard } from "./interaction-cards";
 import { ModelChip, ModelSwitcher } from "./model-switcher";
@@ -105,11 +105,7 @@ export function AssistantPanel({
       </Group>
 
       {hasMessages
-        ? (
-            <Conversation>
-              <MessageList actions={messageActions} />
-            </Conversation>
-          )
+        ? <Conversation actions={messageActions} />
         : (
             <div className="drawboy-empty">
               <Stack align="center" gap="xs">

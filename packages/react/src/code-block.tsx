@@ -6,9 +6,9 @@
 import type { ReactNode } from "react";
 
 import { CodeHighlight } from "@mantine/code-highlight";
-import { useEffect, useState } from "react";
 
 import { useAssistantLocale } from "./context";
+import { useViewState } from "./view-state";
 
 /**
  * The language every highlighter treats as plain text (shiki, highlight.js, Prism).
@@ -27,7 +27,7 @@ export interface CodeBlockProps {
    * Marks code inside a still-streaming message: it stays expanded while the user watches it
    * grow, then folds on its own once the message settles (the reasoning disclosure's
    * convention) — and it is highlighted once, when it settles, rather than on every token.
-   * Manual toggling works at any time — the effect only acts on transitions.
+   * Manual toggling works at any time — the default reapplies only on transitions.
    */
   live?: boolean;
   /**
@@ -49,11 +49,7 @@ export function CodeBlock({
   // Only long code collapses — CodeHighlight shows the expand affordance whenever the block is
   // collapsed, which would be noise on a snippet that already fits.
   const collapsible = code.split("\n").length > 12;
-  const [expanded, setExpanded] = useState(live || !collapsible);
-
-  useEffect(() => {
-    setExpanded(live || !collapsible);
-  }, [live, collapsible]);
+  const [expanded, setExpanded] = useViewState("code-block", live || !collapsible);
 
   return (
     <CodeHighlight
