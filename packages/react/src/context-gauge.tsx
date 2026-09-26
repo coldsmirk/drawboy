@@ -6,7 +6,7 @@
 import { ActionIcon, Button, Group, Loader, Popover, Stack, Text, Tooltip } from "@mantine/core";
 import { useState } from "react";
 
-import { useAssistant, useAssistantLocale, useAssistantState } from "./context";
+import { useAssistant, useAssistantLocale, useAssistantSelector } from "./context";
 import { IconCompress } from "./icons";
 
 function formatTokens(count: number): string {
@@ -24,18 +24,16 @@ function formatTokens(count: number): string {
 export function ContextGauge() {
   const client = useAssistant();
   const locale = useAssistantLocale();
-  const {
-    usage,
-    compacting,
-    compactingSession,
-    status,
-    sessionId
-  } = useAssistantState();
-  const [confirmOpen, setConfirmOpen] = useState(false);
-
+  const usage = useAssistantSelector(state => state.usage);
+  // Compaction is offered on an idle, stored conversation.
+  const interactive = useAssistantSelector(state => state.sessionId !== null && state.status === "idle");
   // The spinner covers both compaction shapes: the streaming turn's auto-fold (view state) and
   // this session's manual request (session-keyed gate).
-  if (compacting || (compactingSession !== null && compactingSession === sessionId)) {
+  const folding = useAssistantSelector(state => state.compacting
+    || (state.compactingSession !== null && state.compactingSession === state.sessionId));
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  if (folding) {
     return (
       <Tooltip label={locale.compacting}>
         <Loader size={16} />
@@ -47,7 +45,6 @@ export function ContextGauge() {
     return null;
   }
 
-  const interactive = sessionId !== null && status !== "streaming";
   const percent = Math.min(100, Math.round((usage.used / Math.max(1, usage.max)) * 100));
   const tone = percent >= 85 ? "alarm" : percent >= 60 ? "warm" : "calm";
   const radius = 6.5;

@@ -1,13 +1,12 @@
 //! Provider registry: every static fact and quirk of each supported LLM vendor lives in one
 //! declarative table (purser's proven pattern, adapted to env-driven server config).
 //!
-//! Architectural rule: **adding a provider touches only this file** — one entry in the profile
-//! table + one arm in [`with_provider_client!`] (rig's per-provider `Client`s are distinct
-//! typestate concrete types that cannot be boxed into one; the macro is the only mandatory
-//! second site). Everything else reads these declarations through [`ProviderKind::profile`].
+//! Architectural rule: **adding a provider touches this table and one arm of
+//! [`crate::Transport::connect`]** (rig's per-provider clients are distinct concrete types).
+//! Everything else reads these declarations through [`ProviderKind::profile`].
 
-/// Supported providers — rig 0.38's native clients (Zai is Zhipu / Z.ai, the GLM models;
-/// the name follows rig's). The lowercase id is the `{PREFIX}_PROVIDER` value (see [`crate::AssistantConfig::from_env`]);
+/// Supported providers — rig's native clients (Zai is Zhipu / Z.ai, the GLM models; the name
+/// follows rig's). The lowercase id is the `{PREFIX}_PROVIDER` value (see [`crate::AssistantConfig::from_env`]);
 /// renaming one breaks configs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
@@ -29,6 +28,17 @@ pub enum WindowOverride {
     /// Full replacement: the window follows the local measurement (probed by the settings page
     /// and stored explicitly), allowed to exceed the table/default guess.
     Replace,
+}
+
+/// How a model's facts can be asked of the provider itself (see [`crate::probe_model`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelProbe {
+    /// The provider's API reports nothing beyond the model's id: the data layers answer alone.
+    None,
+    /// `GET {base}/v1/models/{id}` — limits, image input, thinking forms, effort levels.
+    AnthropicModels,
+    /// `POST {base}/api/show` on the daemon — trained context and capabilities.
+    OllamaShow,
 }
 
 /// How this provider's live model list is fetched (see [`crate::list_chat_models`]). The list is
@@ -53,8 +63,9 @@ pub struct ProviderProfile {
     /// The `{PREFIX}_PROVIDER` value (see [`crate::AssistantConfig::from_env`]) and the status API's `provider` field.
     pub id: &'static str,
     pub label: &'static str,
-    /// Default model when none is configured (each provider's current flagship;
-    /// for Ollama, a commonly pulled local model).
+    /// The flagship anchor: the default model is the newest model of this id's family the
+    /// catalog lists ([`ProviderKind::default_model`]), so the default follows releases; this id
+    /// itself when the catalog knows no newer one (for Ollama, a commonly pulled local model).
     pub default_model: &'static str,
     /// Whether an API key is mandatory (false for the local Ollama daemon — rig still accepts an
     /// empty key there, so a client can always be assembled).
@@ -66,6 +77,16 @@ pub struct ProviderProfile {
     /// Request body must carry `num_ctx` explicitly (Ollama: omitting it silently truncates the
     /// context to the daemon's small default window).
     pub needs_explicit_num_ctx: bool,
+    /// Every request must carry `max_tokens` (Anthropic refuses one without it).
+    pub requires_max_tokens: bool,
+    /// The output cap assumed for a model whose data states none — only consulted where a cap
+    /// must be sent ([`Self::requires_max_tokens`]). Conservative: a model released since the
+    /// data was refreshed is at worst held to it until the data catches up.
+    pub fallback_max_output: Option<u32>,
+    /// Some models of this provider inline their reasoning in the reply text as
+    /// `<think>…</think>` instead of a separate channel (MiniMax M3; many Ollama chat
+    /// templates): the engine splits it back out.
+    pub inline_think: bool,
     /// Candidate key prefixes for this provider's models in the embedded LiteLLM table
     /// (including the bare name — see [`crate::resolve_model`]).
     pub table_prefixes: &'static [&'static str],
@@ -76,17 +97,17 @@ pub struct ProviderProfile {
     pub default_context_window: u32,
     /// What the settings page's stored window means for this provider.
     pub window_override: WindowOverride,
-    /// Model list and window/vision capabilities can be measured from a local instance
-    /// (Ollama's `/api/tags`, `/api/show` — see [`crate::probe_ollama_model`]).
-    pub probes_local_instance: bool,
+    /// How the provider reports a model's facts ([`crate::probe_model`]).
+    pub model_probe: ModelProbe,
     /// The chat client's default endpoint (rig's per-provider default), so the models fetch
     /// composes on the same base a stored `base_url` override applies to.
     pub default_base_url: &'static str,
     /// How the live model list is fetched.
     pub models_endpoint: ModelsEndpoint,
-    /// This provider's key in the models.dev catalog ([`crate::catalog`]) — the metadata source
-    /// for the model picker and the first resolution layer for context windows and image input.
-    /// `None` for local providers (Ollama's models are the operator's own tags, probed live).
+    /// This provider's key in the models.dev catalog ([`crate::refresh_model_catalog`]) — the
+    /// metadata source for the model picker and a resolution layer for windows, output caps,
+    /// image input, reasoning, and prices. `None` for local providers (Ollama's models are the
+    /// operator's own tags, probed live).
     pub catalog_id: Option<&'static str>,
 }
 
@@ -97,10 +118,13 @@ const DEEPSEEK: ProviderProfile = ProviderProfile {
     requires_api_key: true,
     sends_temperature: true,
     needs_explicit_num_ctx: false,
+    requires_max_tokens: false,
+    fallback_max_output: None,
+    inline_think: false,
     table_prefixes: &["", "deepseek/"],
     default_context_window: 131_072,
     window_override: WindowOverride::Cap,
-    probes_local_instance: false,
+    model_probe: ModelProbe::None,
     default_base_url: "https://api.deepseek.com",
     models_endpoint: ModelsEndpoint::OpenAiCompat,
     catalog_id: Some("deepseek"),
@@ -113,10 +137,13 @@ const OPENAI: ProviderProfile = ProviderProfile {
     requires_api_key: true,
     sends_temperature: true,
     needs_explicit_num_ctx: false,
+    requires_max_tokens: false,
+    fallback_max_output: None,
+    inline_think: false,
     table_prefixes: &["", "openai/", "azure/"],
     default_context_window: 400_000,
     window_override: WindowOverride::Cap,
-    probes_local_instance: false,
+    model_probe: ModelProbe::None,
     default_base_url: "https://api.openai.com/v1",
     models_endpoint: ModelsEndpoint::OpenAiCompat,
     catalog_id: Some("openai"),
@@ -125,16 +152,19 @@ const OPENAI: ProviderProfile = ProviderProfile {
 const ANTHROPIC: ProviderProfile = ProviderProfile {
     id: "anthropic",
     label: "Anthropic",
-    default_model: "claude-opus-4-8",
+    default_model: "claude-fable-5-1",
     requires_api_key: true,
-    // The Claude reasoning models (Opus 4.7/4.8, Fable 5 — the default here is claude-opus-4-8)
-    // reject an explicit temperature with a 400; omit it and use the model's default.
+    // The current Claude models (Opus 4.7 onward, the Claude 5 family) reject an explicit
+    // temperature with a 400; omit it where the catalog does not say otherwise.
     sends_temperature: false,
     needs_explicit_num_ctx: false,
+    requires_max_tokens: true,
+    fallback_max_output: Some(8_192),
+    inline_think: false,
     table_prefixes: &["", "anthropic/"],
     default_context_window: 200_000,
     window_override: WindowOverride::Cap,
-    probes_local_instance: false,
+    model_probe: ModelProbe::AnthropicModels,
     default_base_url: "https://api.anthropic.com",
     models_endpoint: ModelsEndpoint::Anthropic,
     catalog_id: Some("anthropic"),
@@ -147,10 +177,13 @@ const MINIMAX: ProviderProfile = ProviderProfile {
     requires_api_key: true,
     sends_temperature: true,
     needs_explicit_num_ctx: false,
+    requires_max_tokens: false,
+    fallback_max_output: None,
+    inline_think: true,
     table_prefixes: &["", "minimax/"],
     default_context_window: 200_000,
     window_override: WindowOverride::Cap,
-    probes_local_instance: false,
+    model_probe: ModelProbe::None,
     default_base_url: "https://api.minimax.io/v1",
     models_endpoint: ModelsEndpoint::OpenAiCompat,
     catalog_id: Some("minimax"),
@@ -159,14 +192,17 @@ const MINIMAX: ProviderProfile = ProviderProfile {
 const ZAI: ProviderProfile = ProviderProfile {
     id: "zai",
     label: "Z.ai",
-    default_model: "glm-5.2",
+    default_model: "glm-5.3",
     requires_api_key: true,
     sends_temperature: true,
     needs_explicit_num_ctx: false,
+    requires_max_tokens: false,
+    fallback_max_output: None,
+    inline_think: false,
     table_prefixes: &["", "zai/", "zhipu/", "zhipuai/"],
     default_context_window: 200_000,
     window_override: WindowOverride::Cap,
-    probes_local_instance: false,
+    model_probe: ModelProbe::None,
     default_base_url: "https://api.z.ai/api/paas/v4",
     models_endpoint: ModelsEndpoint::OpenAiCompat,
     catalog_id: Some("zai"),
@@ -179,6 +215,9 @@ const OLLAMA: ProviderProfile = ProviderProfile {
     requires_api_key: false,
     sends_temperature: true,
     needs_explicit_num_ctx: true,
+    requires_max_tokens: false,
+    fallback_max_output: None,
+    inline_think: true,
     // LiteLLM's ollama entries are sparse and stale, so the table is only a weak fallback: the
     // settings page probes the daemon (/api/show) and stores the measured window explicitly
     // (Replace semantics). This low-ball only applies before any probe result is saved —
@@ -186,7 +225,7 @@ const OLLAMA: ProviderProfile = ProviderProfile {
     table_prefixes: &["", "ollama/", "ollama_chat/"],
     default_context_window: 8_192,
     window_override: WindowOverride::Replace,
-    probes_local_instance: true,
+    model_probe: ModelProbe::OllamaShow,
     default_base_url: "http://localhost:11434",
     models_endpoint: ModelsEndpoint::LocalTags,
     catalog_id: None,
@@ -227,8 +266,27 @@ impl ProviderKind {
         self.profile().label
     }
 
-    pub fn default_model(self) -> &'static str {
-        self.profile().default_model
+    /// The model a configuration without one uses: the newest catalog model of the flagship
+    /// anchor's family.
+    pub fn default_model(self) -> String {
+        crate::models::latest_of_family(self, self.profile().default_model)
+    }
+
+    /// The base URL this provider's APIs compose on: the operator's override (trimmed, without
+    /// a trailing slash) or the provider's default — for Anthropic, normalized the way its chat
+    /// client normalizes it (a stored `…/v1` or `…/v1/messages` addresses the same API).
+    pub fn api_base(self, base_url: Option<&str>) -> String {
+        let base = base_url
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .unwrap_or(self.profile().default_base_url)
+            .trim_end_matches('/');
+        match self {
+            ProviderKind::Anthropic => {
+                rig::providers::anthropic::client::normalize_anthropic_base_url(base)
+            }
+            _ => base.to_owned(),
+        }
     }
 
     pub fn requires_api_key(self) -> bool {
@@ -238,91 +296,7 @@ impl ProviderKind {
     pub fn sends_temperature(self) -> bool {
         self.profile().sends_temperature
     }
-
-    /// Extra request-body params some providers need (rig `additional_params`; currently only
-    /// Ollama's `num_ctx`). Takes the *effective* window — omitting `num_ctx` would silently
-    /// truncate the context to the daemon's small default.
-    pub fn extra_request_params(&self, context_window: u32) -> Option<serde_json::Value> {
-        self.profile()
-            .needs_explicit_num_ctx
-            .then(|| serde_json::json!({ "num_ctx": context_window }))
-    }
-
-    /// The request-body params that turn a reasoning model's thinking *on and up*, for a model
-    /// whose highest settable effort is `effort_max` (from the models.dev catalog; `None` for a
-    /// reasoning model with no effort levels). `None` when this provider surfaces reasoning
-    /// without a request param.
-    ///
-    /// Only **OpenAI** (Responses API) takes a settable effort here: `reasoning.effort` at the
-    /// model's own ceiling, plus `reasoning.summary` so the thinking is actually returned. The
-    /// effort is clamped to `xhigh` — rig 0.38's `ReasoningEffort` enum stops there (a raw `max`
-    /// fails its typed `additional_params` deserialize), so `xhigh` is the highest drawboy can
-    /// currently express even for models (gpt-5.6) that accept `max`. The other providers either
-    /// reason automatically (DeepSeek/MiniMax — surfaced already) or gate thinking behind
-    /// version-specific params outside this effort model (Anthropic/Ollama), so they stay `None`.
-    pub fn reasoning_request_params(&self, effort_max: Option<&str>) -> Option<serde_json::Value> {
-        match self {
-            ProviderKind::Openai => {
-                let mut reasoning = serde_json::Map::new();
-                // Highest effort rig can express for this model: min(model ceiling, xhigh).
-                if let Some(level) = effort_max
-                    && crate::catalog::effort_rank(level) > 0
-                {
-                    let expressible = if crate::catalog::effort_rank(level)
-                        >= crate::catalog::effort_rank("xhigh")
-                    {
-                        "xhigh"
-                    } else {
-                        level
-                    };
-                    reasoning.insert("effort".into(), expressible.into());
-                }
-                // Ask for the reasoning summary — without it the Responses API returns no
-                // thinking at all, only the final answer.
-                reasoning.insert("summary".into(), "auto".into());
-                Some(serde_json::json!({ "reasoning": reasoning }))
-            }
-            _ => None,
-        }
-    }
 }
-
-/// Dispatch to the concrete rig `Client` type per provider: `$client` is bound as a **type
-/// alias** for it inside `$body` (purser's proven shape). rig's per-provider clients are
-/// distinct typestate concrete types that can't be boxed into one — this macro is the only
-/// second site (besides the profile table) a new provider must touch.
-macro_rules! with_provider_client {
-    ($kind:expr, $client:ident => $body:block) => {{
-        use rig::providers::{anthropic, deepseek, minimax, ollama, openai, zai};
-        match $kind {
-            $crate::provider::ProviderKind::Deepseek => {
-                type $client = deepseek::Client;
-                $body
-            }
-            $crate::provider::ProviderKind::Openai => {
-                type $client = openai::Client;
-                $body
-            }
-            $crate::provider::ProviderKind::Anthropic => {
-                type $client = anthropic::Client;
-                $body
-            }
-            $crate::provider::ProviderKind::Minimax => {
-                type $client = minimax::Client;
-                $body
-            }
-            $crate::provider::ProviderKind::Zai => {
-                type $client = zai::Client;
-                $body
-            }
-            $crate::provider::ProviderKind::Ollama => {
-                type $client = ollama::Client;
-                $body
-            }
-        }
-    }};
-}
-pub(crate) use with_provider_client;
 
 #[cfg(test)]
 mod tests {
@@ -353,60 +327,68 @@ mod tests {
     }
 
     #[test]
+    fn api_bases_compose_like_the_chat_clients() {
+        assert_eq!(
+            ProviderKind::Anthropic.api_base(None),
+            "https://api.anthropic.com"
+        );
+        assert_eq!(
+            ProviderKind::Anthropic.api_base(Some(" https://proxy.example/v1/ ")),
+            "https://proxy.example"
+        );
+        assert_eq!(
+            ProviderKind::Anthropic.api_base(Some("https://proxy.example/v1/messages")),
+            "https://proxy.example"
+        );
+        assert_eq!(
+            ProviderKind::Openai.api_base(Some("https://gateway.example/v1/")),
+            "https://gateway.example/v1"
+        );
+        assert_eq!(
+            ProviderKind::Ollama.api_base(Some("  ")),
+            "http://localhost:11434"
+        );
+    }
+
+    #[test]
+    fn default_models_follow_the_catalog_within_the_flagship_family() {
+        for kind in ProviderKind::ALL {
+            let model = kind.default_model();
+            assert!(!model.is_empty());
+            if kind.profile().catalog_id.is_some() {
+                assert!(
+                    crate::catalog::catalog_lookup(kind, &model.to_ascii_lowercase()).is_some(),
+                    "{} default {model} is not in the catalog",
+                    kind.id()
+                );
+            }
+        }
+        assert_eq!(ProviderKind::Ollama.default_model(), "gpt-oss:20b");
+    }
+
+    #[test]
     fn provider_personalities_are_declared_not_patched() {
         assert!(!ProviderKind::Anthropic.sends_temperature());
         assert!(ProviderKind::Deepseek.sends_temperature());
         assert!(!ProviderKind::Ollama.requires_api_key());
-        assert!(ProviderKind::Ollama.extra_request_params(32_768).is_some());
-        assert!(
-            ProviderKind::Deepseek
-                .extra_request_params(32_768)
-                .is_none()
-        );
+        assert!(ProviderKind::Ollama.profile().needs_explicit_num_ctx);
+        assert!(!ProviderKind::Deepseek.profile().needs_explicit_num_ctx);
+        // Anthropic refuses a request without max_tokens, so it declares a fallback cap.
+        let anthropic = ProviderKind::Anthropic.profile();
+        assert!(anthropic.requires_max_tokens);
+        assert!(anthropic.fallback_max_output.is_some());
+        assert!(ProviderKind::Minimax.profile().inline_think);
         // Ollama's window is measured, not table-guessed: Replace semantics + local probing.
         let ollama = ProviderKind::Ollama.profile();
         assert_eq!(ollama.window_override, WindowOverride::Replace);
-        assert!(ollama.probes_local_instance);
+        assert_eq!(ollama.model_probe, ModelProbe::OllamaShow);
+        assert_eq!(
+            ProviderKind::Anthropic.profile().model_probe,
+            ModelProbe::AnthropicModels
+        );
         assert_eq!(
             ProviderKind::Deepseek.profile().window_override,
             WindowOverride::Cap
         );
-    }
-
-    #[test]
-    fn openai_reasoning_params_request_summary_and_clamp_effort_to_xhigh() {
-        // A model whose ceiling is `max` (gpt-5.6) is capped at rig's `xhigh`; the summary is
-        // always requested so the thinking is actually returned.
-        let params = ProviderKind::Openai
-            .reasoning_request_params(Some("max"))
-            .expect("openai reasons");
-        assert_eq!(params["reasoning"]["effort"], "xhigh");
-        assert_eq!(params["reasoning"]["summary"], "auto");
-
-        // A lower ceiling passes through unclamped.
-        let high = ProviderKind::Openai
-            .reasoning_request_params(Some("high"))
-            .unwrap();
-        assert_eq!(high["reasoning"]["effort"], "high");
-
-        // No effort levels → summary only (no effort key).
-        let summary_only = ProviderKind::Openai.reasoning_request_params(None).unwrap();
-        assert!(summary_only["reasoning"].get("effort").is_none());
-        assert_eq!(summary_only["reasoning"]["summary"], "auto");
-    }
-
-    #[test]
-    fn non_openai_providers_take_no_reasoning_request_param() {
-        // DeepSeek/MiniMax reason automatically (surfaced already); Anthropic/Ollama gate
-        // thinking outside this effort model — none carry a request param here.
-        for kind in [
-            ProviderKind::Deepseek,
-            ProviderKind::Anthropic,
-            ProviderKind::Minimax,
-            ProviderKind::Zai,
-            ProviderKind::Ollama,
-        ] {
-            assert!(kind.reasoning_request_params(Some("max")).is_none());
-        }
     }
 }

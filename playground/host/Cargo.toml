@@ -9,12 +9,12 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-async-trait = { workspace = true }
 axum = { workspace = true }
 drawboy = { workspace = true, features = ["mock-provider"] }
-drawboy-axum = { workspace = true, features = ["in-memory"] }
+drawboy-axum = { workspace = true }
+drawboy-host = { workspace = true, features = ["in-memory"] }
 drawboy-postgres = { workspace = true }
-serde = { workspace = true }
+futures = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tracing = { workspace = true }

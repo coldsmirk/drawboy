@@ -14,8 +14,9 @@
   "dependencies": {
     "@coldsmirk/drawboy-core": "workspace:^",
     "@coldsmirk/drawboy-react": "workspace:^",
-    "@mantine/core": "^9.4.1",
-    "@mantine/hooks": "^9.4.1",
+    "@mantine/code-highlight": "^9.6.3",
+    "@mantine/core": "^9.6.3",
+    "@mantine/hooks": "^9.6.3",
     "react": "^19.2.7",
     "react-dom": "^19.2.7"
   },

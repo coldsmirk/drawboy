@@ -1,6 +1,6 @@
 import type { Components } from "react-markdown";
 
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
 
@@ -21,14 +21,38 @@ describe("streaming markdown", () => {
     expect(container.querySelector("strong")).toHaveTextContent("加粗");
   });
 
-  it("renders display math split by a blank line as one formula", () => {
+  it("renders display math split by a blank line as one formula", async () => {
     const { container } = renderWithAssistant(
       <Markdown text={"$$\na = 1\n\nb = 2\n$$"} />,
       fakeClient()
     );
 
-    expect(container.querySelector(".katex-display")).not.toBeNull();
+    // KaTeX loads with the first formula.
+    expect(await screen.findByText((_content, element) => element?.classList.contains("katex-display") ?? false)).toBeInTheDocument();
+    expect(container.querySelectorAll(".katex-display")).toHaveLength(1);
     expect(container.textContent).not.toContain("$$");
+    // A wide formula pans inside a ScrollArea.
+    expect(container.querySelector(":scope .drawboy-math-display .katex-display")).not.toBeNull();
+  });
+
+  it("reads single dollars as currency, not math", () => {
+    const { container } = renderWithAssistant(
+      <Markdown text="The fee is between $5 and $10." />,
+      fakeClient()
+    );
+
+    expect(container.textContent).toContain("between $5 and $10");
+    expect(container.querySelector(".katex")).toBeNull();
+  });
+
+  it("renders inline $$ math through KaTeX", async () => {
+    const { container } = renderWithAssistant(
+      <Markdown text="能量守恒：$$E = mc^2$$。" />,
+      fakeClient()
+    );
+
+    expect(await screen.findByText((_content, element) => element?.classList.contains("katex") ?? false)).toBeInTheDocument();
+    expect(container.textContent).toContain("能量守恒");
   });
 
   it("hides a bare trailing opener but keeps closers and code content", () => {
@@ -84,5 +108,85 @@ describe("streaming markdown", () => {
 
     expect(screen.getByText("新的一段。")).toBeInTheDocument();
     expect(headingRenders).toBe(settled);
+  });
+
+  it("resolves reference-style links across blocks", () => {
+    renderWithAssistant(
+      <Markdown text={"See [the docs][1].\n\nMore prose.\n\n[1]: https://example.com/docs"} />,
+      fakeClient()
+    );
+
+    expect(screen.getByRole("link", { name: "the docs" })).toHaveAttribute("href", "https://example.com/docs");
+  });
+});
+
+describe("the HTML preview", () => {
+  it("runs only on request, and closes a preview that navigates away", () => {
+    const { container } = renderWithAssistant(
+      <Markdown text={"```html\n<p>hello</p>\n```"} />,
+      fakeClient()
+    );
+
+    expect(container.querySelector("iframe")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Preview (sandboxed)" }));
+
+    const frame = container.querySelector("iframe") as HTMLIFrameElement;
+
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    expect(frame.getAttribute("srcdoc")).toContain("default-src 'none'");
+
+    // The snippet's own load, then a navigation away.
+    fireEvent.load(frame);
+    expect(container.querySelector("iframe")).not.toBeNull();
+    fireEvent.load(frame);
+
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(screen.getByText("The preview tried to open another page and was closed.")).toBeInTheDocument();
+  });
+});
+
+describe("the URL policy", () => {
+  it("opens links outside the panel without the opener or the referrer", () => {
+    renderWithAssistant(
+      <Markdown text={"[external](https://example.com) and a note[^1].\n\n[^1]: The note."} />,
+      fakeClient()
+    );
+
+    const external = screen.getByRole("link", { name: "external" });
+
+    expect(external).toHaveAttribute("target", "_blank");
+    expect(external).toHaveAttribute("rel", "noopener noreferrer nofollow");
+
+    // An in-document anchor stays in place.
+    const footnote = screen.getByRole("link", { name: "1" });
+
+    expect(footnote).not.toHaveAttribute("target");
+  });
+
+  it("drops script URLs", () => {
+    renderWithAssistant(<Markdown text="[click](javascript:alert(1))" />, fakeClient());
+
+    expect(screen.getByText("click").getAttribute("href") ?? "").not.toContain("javascript");
+  });
+
+  it("keeps remote images from loading unless the host allows them", () => {
+    const text = "![chart](https://evil.example/leak?d=secret)";
+    const blocked = renderWithAssistant(<Markdown text={text} />, fakeClient());
+
+    expect(blocked.container.querySelector("img")).toBeNull();
+
+    const link = screen.getByRole("link", { name: /chart/ });
+
+    expect(link).toHaveAttribute("href", "https://evil.example/leak?d=secret");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer nofollow");
+    blocked.unmount();
+
+    const allowed = renderWithAssistant(<Markdown text={text} />, fakeClient(), {
+      markdown: { allowImage: url => url.startsWith("https://evil.example/") }
+    });
+    const image = allowed.container.querySelector("img");
+
+    expect(image).toHaveAttribute("src", "https://evil.example/leak?d=secret");
+    expect(image).toHaveAttribute("referrerpolicy", "no-referrer");
   });
 });

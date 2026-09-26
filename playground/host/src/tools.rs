@@ -6,10 +6,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use async_trait::async_trait;
-use drawboy::{Frame, Tool};
+use drawboy::{Tool, ToolContext, ToolEffect, async_trait};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 
 /// A tiny shared notes store so the read/write tools have something real to move.
 #[derive(Clone, Default)]
@@ -47,7 +45,11 @@ impl Tool for ListNotes {
         json!({ "type": "object", "properties": {}, "additionalProperties": false })
     }
 
-    async fn call(&self, _input: Value) -> Value {
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::ReadOnly
+    }
+
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Value {
         json!({ "notes": self.notes.titles().into_iter().map(|title| json!({ "title": title })).collect::<Vec<_>>() })
     }
 }
@@ -70,7 +72,11 @@ impl Tool for NoteStats {
         json!({ "type": "object", "properties": {}, "additionalProperties": false })
     }
 
-    async fn call(&self, _input: Value) -> Value {
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::ReadOnly
+    }
+
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Value {
         let titles = self.notes.titles();
         let longest = titles
             .iter()
@@ -104,14 +110,13 @@ impl Tool for SaveNote {
         })
     }
 
-    fn mutating(&self) -> bool {
-        true
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::Mutating
     }
 
-    async fn call(&self, input: Value) -> Value {
-        let Some(title) = input.get("title").and_then(Value::as_str) else {
-            return json!({ "error": "missing required string field 'title'" });
-        };
+    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
+        // The arguments were validated against the schema.
+        let title = input["title"].as_str().unwrap_or_default();
         let count = self.notes.push(title.to_owned());
         json!({ "saved": { "title": title, "count": count } })
     }
@@ -139,17 +144,18 @@ impl Tool for SyncRemote {
         })
     }
 
-    fn mutating(&self) -> bool {
-        true
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::Mutating
     }
 
-    async fn call(&self, input: Value) -> Value {
-        let target = input.get("target").and_then(Value::as_str).unwrap_or("?");
+    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
+        let target = input["target"].as_str().unwrap_or("?");
         json!({ "error": format!("remote '{target}' refused the connection (demo failure)") })
     }
 }
 
-/// A tool that never returns — the runtime's tool-runtime budget aborts the turn (tool_timeout).
+/// A state-changing tool that never returns: its overrun leaves the effect unknown, so the runtime
+/// stops the turn (`abort: tool_timeout`). (A read-only overrun is just an error value.)
 pub struct Stall;
 
 #[async_trait]
@@ -166,18 +172,19 @@ impl Tool for Stall {
         json!({ "type": "object", "properties": {}, "additionalProperties": false })
     }
 
-    async fn call(&self, _input: Value) -> Value {
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::Mutating
+    }
+
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Value {
         std::future::pending::<()>().await;
         unreachable!("the stall tool never returns")
     }
 }
 
-/// A read tool that streams `data` extension frames while it runs — the built-in `sources`
-/// convention plus a custom `metrics` type (the app registers a matching `dataRenderers` entry).
-pub struct WebSearch {
-    /// The turn's frame stream (the host clones it into the tool at toolset-build time).
-    pub frames: mpsc::Sender<Frame>,
-}
+/// A read tool that emits `data` parts while it runs — the built-in `sources` convention plus a
+/// custom `metrics` type (the app registers a matching `dataRenderers` entry).
+pub struct WebSearch;
 
 #[async_trait]
 impl Tool for WebSearch {
@@ -186,7 +193,7 @@ impl Tool for WebSearch {
     }
 
     fn description(&self) -> &str {
-        "Search the web (demo tool — emits data frames)."
+        "Search the web (demo tool — emits data parts)."
     }
 
     fn input_schema(&self) -> Value {
@@ -198,28 +205,30 @@ impl Tool for WebSearch {
         })
     }
 
-    async fn call(&self, input: Value) -> Value {
-        let query = input.get("query").and_then(Value::as_str).unwrap_or("");
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::ReadOnly
+    }
+
+    async fn call(&self, input: Value, context: &ToolContext) -> Value {
+        let query = input["query"].as_str().unwrap_or_default();
         // The shipped convention: a `sources` list the built-in renderer draws.
-        let _ = self
-            .frames
-            .send(Frame::Data {
-                data_type: "sources".into(),
-                payload: json!([
+        context
+            .emit_data(
+                "sources",
+                json!([
                     { "title": "drawboy protocol", "url": "https://example.com/protocol" },
                     { "title": "drawboy design", "url": "https://example.com/design" },
                 ]),
-            })
+            )
             .await;
         // A host-defined type the app renders through a custom `dataRenderers` entry.
-        let _ = self
-            .frames
-            .send(Frame::Data {
-                data_type: "metrics".into(),
-                payload: json!({ "latency_ms": 42, "results": 2, "query": query }),
-            })
+        context
+            .emit_data(
+                "metrics",
+                json!({ "latency_ms": 42, "results": 2, "query": query }),
+            )
             .await;
-        // A tiny wait so the data frames land visibly before the result settles.
+        // A tiny wait so the data parts land visibly before the result settles.
         tokio::time::sleep(Duration::from_millis(50)).await;
         json!({ "results": 2, "query": query })
     }

@@ -1,0 +1,13 @@
+{
+  "context_window": 1000000,
+  "enabled": true,
+  "limits": {
+    "max_answer_bytes": 6000,
+    "max_attachment_bytes": 4194304,
+    "max_attachments": 8,
+    "max_message_chars": 32000
+  },
+  "model": "deepseek-v4-pro",
+  "provider": "deepseek",
+  "vision": false
+}

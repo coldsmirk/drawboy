@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./app";
 
 import "@mantine/core/styles.css";
+import "@mantine/code-highlight/styles.css";
 import "@coldsmirk/drawboy-react/styles.css";
 import "./app.css";
 

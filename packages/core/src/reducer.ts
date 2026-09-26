@@ -1,86 +1,36 @@
-// The UiMessage reducer: protocol frames → the same message shape the server derives from a
-// stored transcript (one shape, two sources — the golden fixtures assert the agreement).
+// The UiMessage reducer: protocol frames → exactly the messages the server derives from the
+// turn's committed transcript (one shape, two sources — the recorded turn fixtures assert the
+// agreement, and the Rust engine's own tests run the same rules as their parity oracle).
 //
-// Every reducer is immutable. Content is addressed exactly: text/reasoning deltas by block id
-// (never tail-append heuristics), tool outcomes by tool call id, interaction transitions by
-// tool call id with the protocol's oldest-non-terminal-by-name fallback. All content mutations
-// target the trailing assistant message — the client appends one when a turn starts.
+// Every function is immutable. Parts are addressed exactly — a block by its id, a tool part by
+// its call id, a call's data parts after the call — never by position heuristics. The turn's
+// assistant message appears with its first part; a fold's seam lands before the turn's message
+// while the turn has shown nothing, after the output once it has.
 
-import type { AssistantPart, Frame, ToolState, UiMessage } from "./protocol";
+import type { AssistantPart, CompactionMode, Frame, NoticeCode, ToolState, UiMessage } from "./protocol";
 
 /**
- * The streaming-turn state the reducer threads: the conversation plus the open-block index
- * (block id → part index within the trailing assistant message). Create one per turn with
- * {@link startTurn}; blocks never span turns.
+ * A streaming turn's reduction. Start one per turn with {@link startTurn}.
  */
 export interface TurnReduction {
   messages: UiMessage[];
-  blocks: Record<string, number>;
-}
-
-/**
- * Begin a streaming turn: append the optimistic user message (when the caller has one to show)
- * and the empty assistant message the frames will fill.
- */
-export function startTurn(messages: UiMessage[], user: UiMessage | null): TurnReduction {
-  const opened = user === null ? [...messages] : [...messages, user];
-
-  opened.push({ role: "assistant", parts: [] });
-
-  return { messages: opened, blocks: {} };
-}
-
-// Apply `mutate` to the trailing assistant message's parts. No-op when the conversation does
-// not end in an assistant message — frames arriving after a reset must not corrupt state.
-function updateTail(
-  reduction: TurnReduction,
-  mutate: (parts: AssistantPart[]) => AssistantPart[]
-): TurnReduction {
-  const last = reduction.messages.at(-1);
-
-  if (!last || last.role !== "assistant") {
-    return reduction;
-  }
-
-  return {
-    ...reduction,
-    messages: [
-      ...reduction.messages.slice(0, -1),
-      { role: "assistant", parts: mutate(last.parts) }
-    ]
-  };
-}
-
-function openBlock(
-  reduction: TurnReduction,
-  id: string,
-  part: AssistantPart
-): TurnReduction {
-  const last = reduction.messages.at(-1);
-
-  if (!last || last.role !== "assistant") {
-    return reduction;
-  }
-
-  const next = updateTail(reduction, parts => [...parts, part]);
-
-  return { ...next, blocks: { ...next.blocks, [id]: last.parts.length } };
-}
-
-function appendToBlock(reduction: TurnReduction, id: string, delta: string): TurnReduction {
-  const index = reduction.blocks[id];
-
-  if (index === undefined) {
-    return reduction;
-  }
-
-  return updateTail(reduction, parts => parts.map((part, at) => {
-    if (at !== index || (part.type !== "text" && part.type !== "reasoning")) {
-      return part;
-    }
-
-    return { ...part, text: part.text + delta };
-  }));
+  /**
+   * The index of the turn's user message in `messages`.
+   */
+  userIndex: number;
+  /**
+   * Whether the turn has shown output (a step opened).
+   */
+  shown: boolean;
+  /**
+   * Whether the trailing assistant message is the turn's own, open for parts.
+   */
+  open: boolean;
+  /**
+   * Each part's address in the open assistant message: a block id, a tool call id, the call id
+   * plus `#data` for its data parts, or `""`.
+   */
+  keys: string[];
 }
 
 const TERMINAL_TOOL_STATES: ReadonlySet<ToolState> = new Set([
@@ -91,130 +41,230 @@ const TERMINAL_TOOL_STATES: ReadonlySet<ToolState> = new Set([
 ]);
 
 /**
- * The tool part an interaction frame targets: by exact call id when the frame carries one, else
- * the OLDEST non-terminal part with the frame's tool name (tools execute sequentially in
- * announcement order, so the oldest pending call is the executing one — PROTOCOL.md §3.4).
+ * Begin a turn: append its user message.
  */
-function interactionTargetIndex(
-  parts: AssistantPart[],
-  toolCallId: string | null,
-  name: string
-): number {
-  return parts.findIndex(part => part.type === "tool"
-    && (toolCallId === null ? part.name === name : part.tool_call_id === toolCallId)
-    && !TERMINAL_TOOL_STATES.has(part.state));
+export function startTurn(messages: UiMessage[], user: UiMessage): TurnReduction {
+  return {
+    messages: [...messages, user],
+    userIndex: messages.length,
+    shown: false,
+    open: false,
+    keys: []
+  };
 }
 
-function settleTool(
+// The open assistant message's parts (empty when none is open).
+function openParts(reduction: TurnReduction): AssistantPart[] {
+  const last = reduction.messages.at(-1);
+
+  return reduction.open && last?.role === "assistant" ? last.parts : [];
+}
+
+function withParts(reduction: TurnReduction, parts: AssistantPart[], keys: string[]): TurnReduction {
+  return {
+    ...reduction,
+    messages: [...reduction.messages.slice(0, -1), { role: "assistant", parts }],
+    keys
+  };
+}
+
+function push(reduction: TurnReduction, key: string, part: AssistantPart): TurnReduction {
+  if (!reduction.open) {
+    return {
+      ...reduction,
+      messages: [...reduction.messages, { role: "assistant", parts: [part] }],
+      open: true,
+      keys: [key]
+    };
+  }
+
+  return withParts(reduction, [...openParts(reduction), part], [...reduction.keys, key]);
+}
+
+function update(
   reduction: TurnReduction,
-  id: string,
-  state: ToolState,
-  summary: string
+  key: string,
+  change: (part: AssistantPart) => AssistantPart
 ): TurnReduction {
-  return updateTail(reduction, parts => parts.map(part => part.type === "tool" && part.tool_call_id === id
+  const index = reduction.keys.lastIndexOf(key);
+  const parts = openParts(reduction);
+  const part = parts[index];
+
+  if (index === -1 || part === undefined) {
+    return reduction;
+  }
+
+  return withParts(reduction, parts.with(index, change(part)), reduction.keys);
+}
+
+function appendDelta(reduction: TurnReduction, id: string, delta: string): TurnReduction {
+  return update(reduction, id, part => part.type === "text" || part.type === "reasoning"
+    ? { ...part, text: part.text + delta }
+    : part);
+}
+
+function settle(reduction: TurnReduction, id: string, state: ToolState, summary: string): TurnReduction {
+  return update(reduction, id, part => part.type === "tool"
     ? {
         ...part,
         state,
         summary
       }
-    : part));
+    : part);
+}
+
+function seam(mode: CompactionMode, memo: string | undefined): UiMessage {
+  return memo === undefined
+    ? { role: "compaction", mode }
+    : {
+        role: "compaction",
+        mode,
+        memo
+      };
 }
 
 /**
- * Apply one frame. Lifecycle frames the client owns (`turn_start`, `usage`, compaction,
- * interaction card presentation, `finish`) pass through unchanged — this reducer produces
- * message content only.
+ * Apply one frame. Frames that change no message (the turn's identity, gauges, retries, the
+ * card presentation) leave the reduction as it is.
  */
 export function applyFrame(reduction: TurnReduction, frame: Frame): TurnReduction {
   switch (frame.type) {
     case "step_start": {
-      return updateTail(reduction, parts => [...parts, { type: "step_start" }]);
+      return push({ ...reduction, shown: true }, "", { type: "step_start" });
     }
 
     case "text_start": {
-      return openBlock(reduction, frame.id, { type: "text", text: "" });
+      return push(reduction, frame.id, { type: "text", text: "" });
     }
 
     case "reasoning_start": {
-      return openBlock(reduction, frame.id, { type: "reasoning", text: "" });
+      return push(reduction, frame.id, { type: "reasoning", text: "" });
     }
 
     case "text_delta": {
-      return appendToBlock(reduction, frame.id, frame.delta);
+      return appendDelta(reduction, frame.id, frame.delta);
     }
 
     case "reasoning_delta": {
-      return appendToBlock(reduction, frame.id, frame.delta);
+      return appendDelta(reduction, frame.id, frame.delta);
     }
 
-    case "tool_input_available": {
-      return updateTail(reduction, parts => [
-        ...parts,
-        {
-          type: "tool",
-          tool_call_id: frame.id,
-          name: frame.name,
-          input: frame.input,
-          state: "input_available"
-        }
-      ]);
-    }
-
-    case "interaction_request": {
-      if (frame.kind !== "approval") {
-        // A question card does not change its tool part's state (the ask_question call stays
-        // input_available; its answers arrive as the tool output).
-        return reduction;
-      }
-
-      return updateTail(reduction, parts => {
-        const index = interactionTargetIndex(parts, frame.tool_call_id, frame.name);
-
-        return index === -1
-          ? parts
-          : parts.map((part, at) => at === index && part.type === "tool"
-              ? { ...part, state: "approval_requested" }
-              : part);
+    case "tool_input_start": {
+      return push(reduction, frame.id, {
+        type: "tool",
+        tool_call_id: frame.id,
+        name: frame.name,
+        input: null,
+        state: "input_streaming"
       });
     }
 
+    case "tool_input_available": {
+      const part: AssistantPart = {
+        type: "tool",
+        tool_call_id: frame.id,
+        name: frame.name,
+        input: frame.input,
+        state: "input_available"
+      };
+
+      return reduction.keys.includes(frame.id)
+        ? update(reduction, frame.id, () => part)
+        : push(reduction, frame.id, part);
+    }
+
+    case "interaction_request": {
+      // A question card leaves its tool part as it is: the answers arrive as the tool's output.
+      return frame.kind === "approval"
+        ? update(reduction, frame.tool_call_id, part => part.type === "tool"
+            ? { ...part, state: "approval_requested" }
+            : part)
+        : reduction;
+    }
+
     case "interaction_resolved": {
-      return updateTail(reduction, parts => parts.map(part => part.type === "tool"
-        && part.state === "approval_requested"
-        && (frame.tool_call_id === null || part.tool_call_id === frame.tool_call_id)
+      return update(reduction, frame.tool_call_id, part => part.type === "tool" && part.state === "approval_requested"
         ? { ...part, state: "approval_responded" }
-        : part));
+        : part);
     }
 
     case "tool_output_available": {
-      return settleTool(reduction, frame.id, "output_available", frame.summary);
+      return settle(reduction, frame.id, "output_available", frame.summary);
     }
 
     case "tool_output_error": {
-      return settleTool(reduction, frame.id, "output_error", frame.summary);
+      return settle(reduction, frame.id, "output_error", frame.summary);
     }
 
     case "tool_output_denied": {
-      return settleTool(reduction, frame.id, "output_denied", frame.summary);
+      return settle(reduction, frame.id, "output_denied", frame.summary);
+    }
+
+    case "tool_output_interrupted": {
+      return settle(reduction, frame.id, "interrupted", frame.summary);
     }
 
     case "data": {
-      return updateTail(reduction, parts => [
-        ...parts,
-        {
-          type: "data",
-          data_type: frame.data_type,
-          payload: frame.payload
-        }
-      ]);
+      const dataKey = `${frame.tool_call_id}#data`;
+      const at = reduction.keys.findLastIndex(key => key === frame.tool_call_id || key === dataKey);
+      const part: AssistantPart = {
+        type: "data",
+        tool_call_id: frame.tool_call_id,
+        data_type: frame.data_type,
+        payload: frame.payload
+      };
+
+      if (at === -1) {
+        return push(reduction, dataKey, part);
+      }
+
+      return withParts(
+        reduction,
+        openParts(reduction).toSpliced(at + 1, 0, part),
+        reduction.keys.toSpliced(at + 1, 0, dataKey)
+      );
     }
 
-    case "error": {
-      return updateTail(reduction, parts => [...parts, { type: "error", message: frame.message }]);
+    case "compaction_end": {
+      if (frame.failed) {
+        return reduction;
+      }
+
+      const marker = seam(frame.mode, frame.memo);
+
+      if (reduction.shown) {
+        return {
+          ...reduction,
+          messages: [...reduction.messages, marker],
+          open: false,
+          keys: []
+        };
+      }
+
+      // Nothing shown yet: the fold covers what preceded the turn's message.
+      return {
+        ...reduction,
+        messages: reduction.messages.toSpliced(reduction.userIndex, 0, marker),
+        userIndex: reduction.userIndex + 1
+      };
     }
 
     case "abort": {
-      return updateTail(reduction, parts => [...parts, { type: "notice", code: frame.reason }]);
+      return push(reduction, "", { type: "notice", code: frame.reason });
+    }
+
+    case "error": {
+      return push(reduction, "", {
+        type: "error",
+        code: frame.code,
+        message: frame.message
+      });
+    }
+
+    case "finish": {
+      return frame.reason === "length" || frame.reason === "content_filter" || frame.reason === "max_rounds"
+        ? push(reduction, "", { type: "notice", code: frame.reason })
+        : reduction;
     }
 
     default: {
@@ -224,43 +274,35 @@ export function applyFrame(reduction: TurnReduction, frame: Frame): TurnReductio
 }
 
 /**
- * The turn is over (finish, failure, or cancellation): mark any tool part still non-terminal as
- * `interrupted` so no card is stuck spinning forever — the same verdict the server derives for
- * a stored call without a result.
+ * Append a client-side notice (a reconciliation verdict) to the turn.
  */
-export function finalizeTurn(messages: UiMessage[]): UiMessage[] {
-  const last = messages.at(-1);
-
-  if (!last || last.role !== "assistant") {
-    return messages;
-  }
-
-  const parts = last.parts.map(part => part.type === "tool" && !TERMINAL_TOOL_STATES.has(part.state)
-    ? { ...part, state: "interrupted" as const }
-    : part);
-
-  return [...messages.slice(0, -1), { role: "assistant", parts }];
+export function appendNotice(reduction: TurnReduction, code: NoticeCode): TurnReduction {
+  return push(reduction, "", { type: "notice", code });
 }
 
 /**
- * A compaction settled: insert the seam — before the trailing assistant message while it is
- * still empty (pre-send compaction runs before any content streams), after it otherwise
- * (end-of-turn compaction). The seam's text is empty live; the memo is server state and shows
- * on reload.
+ * The stream ended without the server's verdict: settle every tool part still in flight as
+ * `interrupted` — the verdict the server derives for a call that never got a result — so no
+ * card spins forever.
  */
-export function insertCompactionSeam(messages: UiMessage[]): UiMessage[] {
-  const seam: UiMessage = { role: "compaction", parts: [{ type: "text", text: "" }] };
-  const last = messages.at(-1);
+export function settleInterrupted(reduction: TurnReduction): TurnReduction {
+  const parts = openParts(reduction);
 
-  if (last?.role === "assistant" && last.parts.length === 0) {
-    return [...messages.slice(0, -1), seam, last];
+  if (parts.every(part => part.type !== "tool" || TERMINAL_TOOL_STATES.has(part.state))) {
+    return reduction;
   }
 
-  return [...messages, seam];
+  return withParts(
+    reduction,
+    parts.map(part => part.type === "tool" && !TERMINAL_TOOL_STATES.has(part.state)
+      ? { ...part, state: "interrupted" }
+      : part),
+    reduction.keys
+  );
 }
 
 /**
- * Build the optimistic user message for a send.
+ * The optimistic user message for a send.
  */
 export function userMessage(text: string, images: string[] = []): UiMessage {
   return {
@@ -270,17 +312,4 @@ export function userMessage(text: string, images: string[] = []): UiMessage {
       ...text === "" ? [] : [{ type: "text" as const, text }]
     ]
   };
-}
-
-/**
- * Append a client-side notice/error part to the trailing assistant message.
- */
-export function appendClientPart(messages: UiMessage[], part: AssistantPart): UiMessage[] {
-  const last = messages.at(-1);
-
-  if (!last || last.role !== "assistant") {
-    return messages;
-  }
-
-  return [...messages.slice(0, -1), { role: "assistant", parts: [...last.parts, part] }];
 }

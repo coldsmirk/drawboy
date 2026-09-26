@@ -1,45 +1,77 @@
+export type { AdminClient } from "./admin";
+
+export { createAdminClient } from "./admin";
 export type {
   AssistantClient,
   AssistantClientAdapters,
   AssistantClientOptions,
   AssistantClientState,
   AssistantNotice,
+  AssistantNoticeCode,
+  QueuedMessage,
+  RetryState,
   SendOptions,
   SendResolution,
-  TransportInit
+  ToolResult,
+  TurnStatus
 } from "./client";
 
-export { createAssistantClient, TransportError } from "./client";
+export { createAssistantClient } from "./client";
 export type {
   AbortReason,
+  AnswerResponse,
   AssistantPart,
   AssistantStatus,
+  CancelResponse,
   ChatAttachment,
+  ChatRequest,
+  ClientLimits,
+  ClientNoticeCode,
   CompactionMode,
   CompactResponse,
   ConfigResponse,
+  ConnectionTest,
   ContextUsage,
+  ErrorBody,
+  FailureClass,
+  FinishReason,
   Frame,
+  InteractionAnswer,
   InteractionKind,
+  MemoryEntry,
+  MemoryKind,
+  MemoryPolicy,
+  MemoryScope,
+  ModelOption,
+  ModelProfile,
+  ModelsResponse,
   NoticeCode,
   PendingInteraction,
-  ProviderConfigView,
-  ProviderDescriptor,
+  Pricing,
+  ProviderConfig,
+  ProviderDraft,
+  ProviderInfo,
+  Rates,
+  ReasoningEffort,
+  ResolvedModel,
+  SessionContext,
   SessionDetail,
+  SessionList,
   SessionSummary,
   ToolState,
   UiMessage,
   UsageSource,
   UserPart
 } from "./protocol";
-export { parseFrame } from "./protocol";
+export { parseFrame, PROTOCOL_HEADER, PROTOCOL_VERSION } from "./protocol";
 export type { TurnReduction } from "./reducer";
 export {
-  appendClientPart,
+  appendNotice,
   applyFrame,
-  finalizeTurn,
-  insertCompactionSeam,
+  settleInterrupted,
   startTurn,
   userMessage
 } from "./reducer";
 export { SseDataParser } from "./sse";
+export type { Transport, TransportInit } from "./transport";
+export { TransportError } from "./transport";

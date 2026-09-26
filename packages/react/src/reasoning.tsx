@@ -6,7 +6,7 @@
 
 import { Collapse, Group, ScrollArea, Text, UnstyledButton } from "@mantine/core";
 import clsx from "clsx";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { useAssistantLocale } from "./context";
 import { IconBrain, IconChevronRight } from "./icons";
@@ -21,6 +21,7 @@ export function Reasoning({ text, live }: { text: string; live: boolean }) {
   const locale = useAssistantLocale();
   const [expanded, setExpanded] = useState(live);
   const viewport = useRef<HTMLDivElement>(null);
+  const bodyId = useId();
 
   useEffect(() => {
     setExpanded(live);
@@ -35,7 +36,11 @@ export function Reasoning({ text, live }: { text: string; live: boolean }) {
 
   return (
     <div className="drawboy-reasoning">
-      <UnstyledButton onClick={() => setExpanded(current => !current)}>
+      <UnstyledButton
+        aria-controls={bodyId}
+        aria-expanded={expanded}
+        onClick={() => setExpanded(current => !current)}
+      >
         <Group c="dimmed" gap={4} wrap="nowrap">
           <IconChevronRight
             className={clsx("drawboy-chevron", expanded && "drawboy-chevron-open")}
@@ -58,7 +63,7 @@ export function Reasoning({ text, live }: { text: string; live: boolean }) {
         </Group>
       </UnstyledButton>
 
-      <Collapse expanded={expanded}>
+      <Collapse expanded={expanded} id={bodyId} keepMounted={false}>
         <ScrollArea.Autosize
           className="drawboy-reasoning-window"
           mah={live ? LIVE_WINDOW : undefined}

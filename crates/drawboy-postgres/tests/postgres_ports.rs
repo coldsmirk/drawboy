@@ -1,333 +1,304 @@
-//! Port-contract tests against a real Postgres, gated on `DRAWBOY_TEST_DATABASE_URL` (they
-//! skip silently without it — CI without a database stays green). The database MUST be
-//! dedicated: the suite truncates the drawboy tables wherever it runs, so it hard-refuses any
-//! database whose name doesn't end in `_test`.
+//! The Postgres adapters against the port conformance suite and a real two-replica relay,
+//! gated on `DRAWBOY_TEST_DATABASE_URL` (skipped without it). The database MUST be dedicated:
+//! the suite drops and recreates the drawboy tables wherever it runs, so it refuses any database
+//! whose name does not end in `_test`.
 //!
-//! Local run: `docker compose up -d postgres`, create the test database once
-//! (`CREATE DATABASE drawboy_test OWNER drawboy`), then
+//! Local run: `docker compose up -d postgres`, then
 //! `DRAWBOY_TEST_DATABASE_URL=postgres://drawboy:drawboy@localhost:55435/drawboy_test cargo test -p drawboy-postgres`.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use drawboy::InteractionBroker;
-use drawboy_axum::{
-    CompletedTurn, DeleteOutcome, InsertOutcome, InteractionRelay, MemoryStore, NewMemory,
-    ProviderStore, ProviderUpdate, SessionStore,
+use drawboy::mock::{finish_chunk_with_usage, sse, start_mock, text_chunk, tool_call_parts};
+use drawboy::{
+    Frame, InteractionAnswer, RequestPurpose, TokenUsage, Tool, ToolContext, ToolEffect, ToolSet,
+    async_trait,
+};
+use drawboy_host::store::{StoreError, UsageRecord, UsageRecorder};
+use drawboy_host::{
+    AnswerOutcome, Assistant, ChatRequest, Host, MemoryTools, Principal, TurnContext, conformance,
 };
 use drawboy_postgres::{
-    PostgresMemoryStore, PostgresProviderStore, PostgresRelay, PostgresSessionStore, RelayListener,
-    bootstrap_schema, connect,
+    PgPool, PostgresMemoryStore, PostgresProviderStore, PostgresRelay, PostgresSessionStore,
+    PostgresUsage, connect, migrate,
 };
-use serde_json::json;
-use uuid::Uuid;
+use futures::StreamExt;
+use serde_json::{Value, json};
 
-/// Serializes the suite: every test truncates the shared tables, so concurrent tests would eat
-/// each other's rows. The guard rides with the pool.
+/// The drawboy tables, children first.
+const TABLES: &[&str] = &[
+    "drawboy_entries",
+    "drawboy_folds",
+    "drawboy_sessions",
+    "drawboy_providers",
+    "drawboy_settings",
+    "drawboy_memories",
+    "drawboy_interaction_answers",
+    "drawboy_usage",
+];
+
+/// Every test resets the schema, so the suite runs one test at a time.
 static GATE: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-async fn test_pool() -> Option<(sqlx::PgPool, tokio::sync::MutexGuard<'static, ()>)> {
+/// A freshly migrated test database, or `None` when none is configured.
+async fn database() -> Option<(PgPool, tokio::sync::MutexGuard<'static, ()>)> {
     let Ok(url) = std::env::var("DRAWBOY_TEST_DATABASE_URL") else {
-        eprintln!("DRAWBOY_TEST_DATABASE_URL not set; skipping postgres port tests");
+        eprintln!("DRAWBOY_TEST_DATABASE_URL is not set; skipping the Postgres tests");
         return None;
     };
     let guard = GATE.lock().await;
-    let database = url.rsplit('/').next().unwrap_or_default();
-    let database = database.split('?').next().unwrap_or_default();
+    let name = url.rsplit('/').next().unwrap_or_default();
+    let name = name.split('?').next().unwrap_or_default();
     assert!(
-        database.ends_with("_test"),
-        "refusing to run destructive tests against '{database}' — the test database name must \
-         end in _test"
+        name.ends_with("_test"),
+        "refusing to reset '{name}': the test database's name must end in _test"
     );
-    let pool = connect(&url).await.expect("test database reachable");
-    bootstrap_schema(&pool).await.expect("schema bootstraps");
-    for table in [
-        "drawboy_sessions",
-        "drawboy_providers",
-        "drawboy_settings",
-        "drawboy_memories",
-    ] {
-        sqlx::query(&format!("TRUNCATE {table}"))
+    let pool = connect(&url).await.expect("the test database is reachable");
+    for table in TABLES.iter().chain(&["drawboy_schema_migrations"]) {
+        sqlx::query(&format!("DROP TABLE IF EXISTS {table} CASCADE"))
             .execute(&pool)
             .await
-            .expect("truncate");
+            .expect("drop");
     }
+    migrate(&pool).await.expect("the schema migrates");
     Some((pool, guard))
 }
 
-const LEASE: Duration = Duration::from_secs(60);
+/// Empty every drawboy table (the conformance factories want fresh stores).
+async fn truncate(pool: &PgPool) {
+    sqlx::query(&format!("TRUNCATE {} CASCADE", TABLES.join(", ")))
+        .execute(pool)
+        .await
+        .expect("truncate");
+}
 
 #[tokio::test]
-async fn session_lease_lifecycle_is_fenced() {
-    let Some((pool, _gate)) = test_pool().await else {
+async fn migrations_apply_once_and_refuse_a_changed_history() {
+    let Some((pool, _guard)) = database().await else {
         return;
     };
-    let store = PostgresSessionStore::new(pool);
-
-    // Create claims at birth; the create is replayable under its token.
-    let id = Uuid::new_v4().to_string();
-    let token = Uuid::new_v4();
-    let message = Uuid::new_v4().to_string();
-    let created = store
-        .create(&id, token, "标题", LEASE, &message)
+    migrate(&pool).await.expect("migrating again is a no-op");
+    let (applied,): (i64,) = sqlx::query_as("SELECT count(*) FROM drawboy_schema_migrations")
+        .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(created.turn_token, Some(token));
-    assert_eq!(created.turn_message_id.as_deref(), Some(message.as_str()));
-    let replayed = store
-        .create(&id, token, "标题", LEASE, &message)
+    assert_eq!(applied, 1);
+    sqlx::query("UPDATE drawboy_schema_migrations SET checksum = 'tampered' WHERE version = 1")
+        .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(replayed.id, id);
+    assert!(matches!(
+        migrate(&pool).await,
+        Err(StoreError::Permanent(_))
+    ));
+    sqlx::query(
+        "UPDATE drawboy_schema_migrations SET checksum = 'x', version = 99 WHERE version = 1",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        matches!(migrate(&pool).await, Err(StoreError::Permanent(_))),
+        "a migration this build does not know refuses the boot"
+    );
+}
 
-    // A foreign claim is refused while the lease lives; the owner's re-claim succeeds.
-    let foreign = Uuid::new_v4();
-    assert!(
-        store
-            .claim(&id, foreign, LEASE, None)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        store
-            .claim(&id, token, LEASE, Some(&message))
-            .await
-            .unwrap()
-            .is_some()
-    );
+#[tokio::test]
+async fn sessions_conform() {
+    let Some((pool, _guard)) = database().await else {
+        return;
+    };
+    conformance::sessions(|| async {
+        truncate(&pool).await;
+        PostgresSessionStore::new(pool.clone())
+    })
+    .await;
+}
 
-    // Renewal and checkpoint are token-fenced.
-    assert!(store.renew(&id, token, LEASE).await.unwrap());
-    assert!(!store.renew(&id, foreign, LEASE).await.unwrap());
-    assert!(
-        store
-            .checkpoint(&id, json!([{ "role": "user", "content": "hi" }]), token)
-            .await
-            .unwrap()
-    );
-    let mid = store.get(&id).await.unwrap().unwrap();
+#[tokio::test]
+async fn providers_conform() {
+    let Some((pool, _guard)) = database().await else {
+        return;
+    };
+    conformance::providers(|| async {
+        truncate(&pool).await;
+        PostgresProviderStore::new(pool.clone())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn memories_conform() {
+    let Some((pool, _guard)) = database().await else {
+        return;
+    };
+    conformance::memories(|| async {
+        truncate(&pool).await;
+        PostgresMemoryStore::new(pool.clone())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_relay_conforms() {
+    let Some((pool, _guard)) = database().await else {
+        return;
+    };
+    conformance::relay(|| async {
+        truncate(&pool).await;
+        PostgresRelay::new(pool.clone())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn usage_rows_are_recorded() {
+    let Some((pool, _guard)) = database().await else {
+        return;
+    };
+    let record = UsageRecord {
+        session_id: "s1".to_owned(),
+        owner: Principal::new("alice"),
+        provider: "deepseek".to_owned(),
+        model: "deepseek-v4-pro".to_owned(),
+        purpose: RequestPurpose::Round,
+        usage: TokenUsage {
+            input: 200,
+            cache_read: 800,
+            cache_write: 0,
+            output: 20,
+            reasoning: 5,
+        },
+        cost_usd: Some(0.0012),
+        recorded_at: chrono::Utc::now(),
+    };
+    PostgresUsage::new(pool.clone())
+        .record(&[record.clone(), record])
+        .await
+        .unwrap();
+    let (rows, cached): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), sum(cache_read_tokens)::bigint FROM drawboy_usage WHERE owner = 'alice'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((rows, cached), (2, 1_600));
+}
+
+struct SaveNote(Arc<AtomicUsize>);
+
+#[async_trait]
+impl Tool for SaveNote {
+    fn name(&self) -> &str {
+        "save_note"
+    }
+
+    fn description(&self) -> &str {
+        "Save a note."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::Mutating
+    }
+
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Value {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        json!({ "saved": true })
+    }
+}
+
+struct NotesHost(Arc<AtomicUsize>);
+
+impl Host for NotesHost {
+    fn system_prompt(&self) -> &str {
+        "You take notes."
+    }
+
+    fn tools(&self, _turn: &TurnContext, _memory: &MemoryTools) -> ToolSet {
+        ToolSet::new().tool_requiring_approval(SaveNote(self.0.clone()))
+    }
+}
+
+#[tokio::test]
+async fn an_answer_reaches_a_card_parked_on_another_replica() {
+    let Some((pool, _guard)) = database().await else {
+        return;
+    };
+    let (_provider, config) = start_mock(vec![
+        sse(&[
+            tool_call_parts(0, Some("c1"), Some("save_note"), "{}"),
+            finish_chunk_with_usage("tool_calls", 100, 5),
+        ]),
+        sse(&[
+            text_chunk("Saved."),
+            finish_chunk_with_usage("stop", 120, 3),
+        ]),
+    ])
+    .await;
+    let saves = Arc::new(AtomicUsize::new(0));
+    let replica = || {
+        Assistant::builder(NotesHost(saves.clone()))
+            .sessions(PostgresSessionStore::new(pool.clone()))
+            .providers(PostgresProviderStore::new(pool.clone()))
+            .memories(PostgresMemoryStore::new(pool.clone()))
+            .usage(PostgresUsage::new(pool.clone()))
+            .relay(PostgresRelay::new(pool.clone()))
+            .env_bootstrap(Some(config.clone()))
+            .build()
+    };
+    let running = replica();
+    let other = replica();
+    // Let both listeners connect.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let alice = Principal::new("alice");
+    let mut stream = running
+        .start_turn(
+            &alice,
+            ChatRequest {
+                message: "save it".to_owned(),
+                ..ChatRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut session_id = String::new();
+    let mut frames = Vec::new();
+    while let Some(frame) = stream.next().await {
+        if let Frame::TurnStart { session_id: id, .. } = &frame {
+            session_id = id.clone();
+        }
+        if let Frame::InteractionRequest { id, .. } = &frame {
+            let outcome = other
+                .answer(
+                    &alice,
+                    &session_id,
+                    id,
+                    InteractionAnswer::Approval { approved: true },
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome, AnswerOutcome::Relayed);
+        }
+        frames.push(frame);
+    }
     assert_eq!(
-        mid.last_message_id,
-        Some(message.clone()),
-        "the checkpoint folds the send identity"
+        frames.last(),
+        Some(&Frame::Finish {
+            reason: drawboy::FinishReason::Stop
+        })
     );
-
-    // Deleting under a live lease is refused.
-    assert_eq!(store.delete(&id).await.unwrap(), DeleteOutcome::Locked);
-
-    // The fenced commit persists and releases in one write; a replay reports false.
-    let turn = CompletedTurn {
-        token,
-        history: json!([{ "role": "user", "content": "hi" }]),
-        context_tokens: Some(42),
-        summary: Some("memo".into()),
-        summary_upto: 0,
-        active_tool_groups: json!(["analysis"]),
-    };
-    assert!(store.complete(&id, turn.clone()).await.unwrap());
-    assert!(
-        !store.complete(&id, turn).await.unwrap(),
-        "idempotent replay"
-    );
-    let done = store.get(&id).await.unwrap().unwrap();
-    assert_eq!(done.turn_token, None);
-    assert_eq!(done.locked_until, None);
-    assert_eq!(done.context_tokens, Some(42));
-    assert_eq!(done.active_tool_groups, json!(["analysis"]));
-
-    // Search finds it by title and by memo; delete now succeeds.
-    let hits = store.search("标题", 10).await.unwrap();
-    assert_eq!(hits.len(), 1);
-    let hits = store.search("memo", 10).await.unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(store.delete(&id).await.unwrap(), DeleteOutcome::Deleted);
-    assert_eq!(store.delete(&id).await.unwrap(), DeleteOutcome::NotFound);
-}
-
-#[tokio::test]
-async fn provider_rows_and_state_follow_the_first_save_convention() {
-    let Some((pool, _gate)) = test_pool().await else {
-        return;
-    };
-    let store = PostgresProviderStore::new(pool);
-
-    assert!(store.state().await.unwrap().is_none(), "fresh install");
-
-    // First save activates.
-    store
-        .put(
-            "deepseek",
-            ProviderUpdate {
-                api_key: Some("k1".into()),
-                model: "deepseek-v4-pro".into(),
-                base_url: String::new(),
-                context_window: None,
-                vision: false,
-            },
-        )
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+    let view = other.session(&alice, &session_id, 0).await.unwrap();
+    assert!(!view.turn_active);
+    assert_eq!(view.length, 4);
+    let (recorded,): (i64,) = sqlx::query_as("SELECT count(*) FROM drawboy_usage")
+        .fetch_one(&pool)
         .await
         .unwrap();
-    let state = store.state().await.unwrap().unwrap();
-    assert!(state.enabled);
-    assert_eq!(state.active_provider.as_deref(), Some("deepseek"));
-
-    // The tri-state key: None keeps, "" clears.
-    store
-        .put(
-            "deepseek",
-            ProviderUpdate {
-                api_key: None,
-                model: "deepseek-v4-pro".into(),
-                base_url: "https://proxy.example".into(),
-                context_window: Some(100_000),
-                vision: true,
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(store.get("deepseek").await.unwrap().unwrap().api_key, "k1");
-    store
-        .put(
-            "deepseek",
-            ProviderUpdate {
-                api_key: Some(String::new()),
-                model: String::new(),
-                base_url: String::new(),
-                context_window: None,
-                vision: false,
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(store.get("deepseek").await.unwrap().unwrap().api_key, "");
-
-    // Deleting the active provider clears the pointer.
-    assert!(store.delete("deepseek").await.unwrap());
-    let state = store.state().await.unwrap().unwrap();
-    assert_eq!(state.active_provider, None);
-    assert!(store.list().await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn memory_inserts_enforce_the_cap_and_for_turn_scopes() {
-    let Some((pool, _gate)) = test_pool().await else {
-        return;
-    };
-    let store = PostgresMemoryStore::new(pool);
-
-    assert!(store.policy().await.unwrap().is_none());
-    let policy = drawboy::MemorySettings::default();
-    store.put_policy(&policy).await.unwrap();
-    assert_eq!(store.policy().await.unwrap(), Some(policy));
-
-    let entry = |scope: &str, key: Option<&str>, content: &str| NewMemory {
-        id: Uuid::new_v4().to_string(),
-        scope: scope.into(),
-        scope_key: key.map(str::to_owned),
-        kind: "fact".into(),
-        content: content.into(),
-        source_session: None,
-    };
-
-    // Cap = 2: the third platform insert is refused with the bucket's occupancy.
-    assert!(matches!(
-        store
-            .insert(entry("platform", None, "一"), 2)
-            .await
-            .unwrap(),
-        InsertOutcome::Inserted(_)
-    ));
-    assert!(matches!(
-        store
-            .insert(entry("platform", None, "二"), 2)
-            .await
-            .unwrap(),
-        InsertOutcome::Inserted(_)
-    ));
-    let refused = store
-        .insert(entry("platform", None, "三"), 2)
-        .await
-        .unwrap();
-    assert!(matches!(
-        refused,
-        InsertOutcome::CapExceeded { count: 2, cap: 2 }
-    ));
-
-    // Scoped buckets count independently.
-    let InsertOutcome::Inserted(scoped) = store
-        .insert(entry("scoped", Some("erp"), "作用域条目"), 2)
-        .await
-        .unwrap()
-    else {
-        panic!("scoped bucket is empty; insert must land");
-    };
-
-    // for_turn: platform always; the scope's entries only for that key; disabled rows never.
-    let erp = store.for_turn(Some("erp")).await.unwrap();
-    assert_eq!(erp.len(), 3);
-    let other = store.for_turn(Some("crm")).await.unwrap();
-    assert_eq!(other.len(), 2);
-    store
-        .update(&scoped.id, "fact", "作用域条目", true)
-        .await
-        .unwrap();
-    let erp = store.for_turn(Some("erp")).await.unwrap();
-    assert_eq!(erp.len(), 2, "disabled entries are never injected");
-
-    assert!(store.delete(&scoped.id).await.unwrap());
-}
-
-#[tokio::test]
-async fn relay_broadcast_reaches_the_listening_broker() {
-    let Some((pool, _gate)) = test_pool().await else {
-        return;
-    };
-    let broker = Arc::new(InteractionBroker::new());
-    RelayListener::new(pool.clone(), broker.clone()).spawn();
-    // Give the LISTEN a moment to establish before notifying.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-
-    // Park a real interaction locally (AskQuestion registers with the broker and emits the
-    // card frame), then answer it "from another replica" via NOTIFY. The frame receiver must
-    // stay alive for the whole park — the closing channel is the tool's disconnect signal.
-    use drawboy::{
-        AskQuestion, ExecutionCursor, Frame, InteractionContext, InteractionPauses, Tool,
-    };
-    let (frames, mut frame_rx) = tokio::sync::mpsc::channel::<Frame>(8);
-    let context = InteractionContext {
-        broker: broker.clone(),
-        frames,
-        pauses: InteractionPauses::new(),
-        cursor: ExecutionCursor::new(),
-    };
-    let ask = AskQuestion::new(context);
-    let receiver = tokio::spawn(async move {
-        ask.call(json!({"questions": [{"question": "在吗？"}]}))
-            .await
-    });
-    let Some(Frame::InteractionRequest { id, .. }) = frame_rx.recv().await else {
-        panic!("expected the question card frame");
-    };
-
-    // An unknown id broadcasts into silence (idempotent double-click behavior)…
-    let relay = PostgresRelay::new(pool);
-    relay
-        .broadcast("no-such-interaction", &json!({"approved": true}))
-        .await
-        .unwrap();
-    // …and the held id resolves the park through LISTEN.
-    relay
-        .broadcast(
-            &id,
-            &json!({"answers": [{"question": "在吗？", "selected": ["在"]}]}),
-        )
-        .await
-        .unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(5), receiver)
-        .await
-        .expect("the relayed answer unparks the tool")
-        .unwrap();
-    assert_eq!(result["answers"][0]["selected"][0], json!("在"));
+    assert_eq!(recorded, 2);
 }

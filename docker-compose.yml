@@ -5,7 +5,8 @@ services:
   postgres:
     image: postgres:18
     ports:
-      - "55435:5432"
+      # Loopback only: a development database never listens on the network.
+      - "127.0.0.1:55435:5432"
     environment:
       POSTGRES_USER: drawboy
       POSTGRES_PASSWORD: drawboy

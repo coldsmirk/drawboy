@@ -1,6 +1,6 @@
 // Client-side image intake: accept png/jpeg/webp/gif, downscale oversized bitmaps on a canvas
-// before base64-encoding (the server's 6 MiB ceiling exists for clients that don't), and split
-// data URLs into the wire attachment shape.
+// before base64-encoding (the server's per-image ceiling, `limits.max_attachment_bytes`, is for
+// clients that don't), and split data URLs into the wire attachment shape.
 
 import type { ChatAttachment } from "@coldsmirk/drawboy-core";
 
@@ -117,4 +117,14 @@ export function splitDataUrl(dataUrl: string): ChatAttachment | null {
   }
 
   return { media_type: match.groups.mime ?? "", data: match.groups.data ?? "" };
+}
+
+/**
+ * The decoded size of a base64 data URL's payload, in bytes.
+ */
+export function dataUrlBytes(dataUrl: string): number {
+  const data = splitDataUrl(dataUrl)?.data ?? "";
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+
+  return Math.floor((data.length * 3) / 4) - padding;
 }

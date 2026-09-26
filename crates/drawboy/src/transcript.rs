@@ -1,0 +1,616 @@
+//! The conversation record: drawboy's own, versioned transcript model.
+//!
+//! A session's transcript is an append-only sequence of [`Entry`] values, persisted one row per
+//! entry as a [`StoredEntry`] (an encoding format number plus the entry's JSON). It is drawboy's
+//! schema — never a provider SDK's — so an upgrade of rig or of a provider changes only the replay
+//! mapping ([`crate::replay`]), never the stored record. Two views derive from it: the
+//! per-request model context ([`crate::context`]) and the display messages
+//! ([`crate::derive_ui_messages`]).
+//!
+//! Shape: a user turn is one [`UserEntry`] followed by its rounds; a round is one
+//! [`AssistantEntry`] (one provider request's output, in stream order) followed by one
+//! [`ToolResultEntry`] per tool call it made, in call order. Every call gets exactly one result
+//! whatever happens to the turn — a call that never ran carries [`ToolOutcome::NotExecuted`], one
+//! cut off mid-execution [`ToolOutcome::Unknown`] — so every transcript prefix that ends on a
+//! round boundary is a valid provider request.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::failure::FailureClass;
+use crate::usage::TokenUsage;
+
+/// The entry encoding written today. Bump it — keeping a decoder for every earlier value — when an
+/// entry's JSON shape changes incompatibly; stored rows carry the number they were written with.
+pub const ENTRY_FORMAT: u16 = 1;
+
+/// One persisted transcript entry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Entry {
+    User(UserEntry),
+    Assistant(AssistantEntry),
+    ToolResult(ToolResultEntry),
+}
+
+/// The user's message that opened a turn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UserEntry {
+    /// The send identity (PROTOCOL.md §7.1): client-minted, echoed for reconciliation.
+    pub message_id: String,
+    pub content: Vec<UserContent>,
+}
+
+/// One part of a user message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UserContent {
+    Text {
+        text: String,
+    },
+    /// An inline image, base64-encoded (no `data:` prefix).
+    Image {
+        media_type: ImageType,
+        data: String,
+    },
+}
+
+/// The image formats every supported vision provider accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageType {
+    Png,
+    Jpeg,
+    Webp,
+    Gif,
+}
+
+impl ImageType {
+    pub const ALL: [ImageType; 4] = [
+        ImageType::Png,
+        ImageType::Jpeg,
+        ImageType::Webp,
+        ImageType::Gif,
+    ];
+
+    /// Parse a MIME type (`image/png`, …), case-insensitively.
+    pub fn from_mime(mime: &str) -> Option<Self> {
+        let mime = mime.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|kind| kind.mime() == mime)
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            ImageType::Png => "image/png",
+            ImageType::Jpeg => "image/jpeg",
+            ImageType::Webp => "image/webp",
+            ImageType::Gif => "image/gif",
+        }
+    }
+
+    /// The format the bytes actually are, judged by their magic number — the check that a
+    /// declared media type is not a lie before the bytes are persisted and replayed to a provider.
+    pub fn sniff(bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+            Some(ImageType::Png)
+        } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            Some(ImageType::Jpeg)
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            Some(ImageType::Gif)
+        } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+            Some(ImageType::Webp)
+        } else {
+            None
+        }
+    }
+}
+
+/// One provider round: the output of one request, in stream order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AssistantEntry {
+    /// The provider and model that produced the round. Replay sends provider-issued identifiers
+    /// and reasoning signatures back only to this origin.
+    pub origin: Origin,
+    pub content: Vec<AssistantContent>,
+    /// How the round ended.
+    pub end: RoundEnd,
+    /// The round's normalized token accounting, when the provider reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TokenUsage>,
+}
+
+impl AssistantEntry {
+    /// The tool calls the round made, in call order.
+    pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCallBlock> {
+        self.content.iter().filter_map(|content| match content {
+            AssistantContent::ToolCall(call) => Some(call),
+            _ => None,
+        })
+    }
+
+    /// Whether the round showed anything: text, readable reasoning, or a tool call. Exactly the
+    /// rounds that opened a step on the live stream — a round of hidden reasoning alone opened
+    /// none, and derives none.
+    pub fn is_visible(&self) -> bool {
+        self.content.iter().any(AssistantContent::is_visible)
+    }
+
+    /// Whether the round was cut short.
+    pub fn interruption(&self) -> Option<&InterruptReason> {
+        match &self.end {
+            RoundEnd::Interrupted { reason } => Some(reason),
+            _ => None,
+        }
+    }
+}
+
+/// Which provider (its `ProviderKind` id) and model produced a round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub provider: String,
+    pub model: String,
+}
+
+/// One piece of a round's output.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AssistantContent {
+    Reasoning(ReasoningBlock),
+    Text { text: String },
+    ToolCall(ToolCallBlock),
+}
+
+impl AssistantContent {
+    /// Whether the piece has a display form (a reasoning item of only redacted or encrypted
+    /// payloads has none).
+    pub fn is_visible(&self) -> bool {
+        match self {
+            AssistantContent::Reasoning(block) => block.pieces.iter().any(|piece| match piece {
+                ReasoningPiece::Text { text, .. } | ReasoningPiece::Summary { text } => {
+                    !text.is_empty()
+                }
+                ReasoningPiece::Encrypted { .. } | ReasoningPiece::Redacted { .. } => false,
+            }),
+            AssistantContent::Text { text } => !text.is_empty(),
+            AssistantContent::ToolCall(_) => true,
+        }
+    }
+}
+
+/// One reasoning item, kept lossless relative to what the provider returned: the display text
+/// alongside the opaque payloads (signatures, encrypted content) a same-model replay needs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReasoningBlock {
+    /// The provider's reasoning item id (OpenAI Responses `rs_…`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub pieces: Vec<ReasoningPiece>,
+}
+
+impl ReasoningBlock {
+    /// The human-readable reasoning: every text and summary piece, in order, joined exactly as
+    /// they streamed (a provider streams consecutive summary parts back to back), so the restored
+    /// view reads what the live one showed.
+    pub fn display_text(&self) -> String {
+        self.pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                ReasoningPiece::Text { text, .. } | ReasoningPiece::Summary { text } => {
+                    Some(text.as_str())
+                }
+                ReasoningPiece::Encrypted { .. } | ReasoningPiece::Redacted { .. } => None,
+            })
+            .collect()
+    }
+}
+
+/// One piece of a reasoning item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ReasoningPiece {
+    /// Reasoning text, with the provider's signature when it signs its thinking (Anthropic).
+    Text {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+    },
+    /// A provider-written summary of the reasoning (OpenAI Responses).
+    Summary { text: String },
+    /// Opaque encrypted reasoning a stateless replay must hand back (OpenAI Responses).
+    Encrypted { data: String },
+    /// Reasoning the provider redacted, kept as its opaque payload (Anthropic).
+    Redacted { data: String },
+}
+
+/// One tool call the model made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolCallBlock {
+    /// drawboy's call id — unique within the session and valid on every provider's wire
+    /// ([`mint_call_id`]). The protocol's `tool_call_id` and the result's correlation key.
+    pub call_id: String,
+    pub name: String,
+    pub input: Value,
+    /// What the provider issued for the call, replayed only to the call's origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_ids: Option<ProviderCallIds>,
+}
+
+/// Provider-issued identifiers of one tool call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCallIds {
+    /// The call id the provider correlates results by (`toolu_…`, `call_…`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    /// The provider's output-item id, where calls are items of their own (OpenAI Responses
+    /// `fc_…`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+}
+
+/// How a round ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RoundEnd {
+    /// The model finished its reply.
+    Stop,
+    /// The model requested tools; their results follow.
+    ToolUse,
+    /// The output reached its token limit.
+    Length,
+    /// The provider's content filter stopped the output.
+    ContentFilter,
+    /// The round — and with it the turn — was cut short.
+    Interrupted { reason: InterruptReason },
+}
+
+/// Why a turn was cut short. Persisted on the interrupted round, so the restored view names the
+/// same cause the live stream did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cause", rename_all = "snake_case")]
+pub enum InterruptReason {
+    /// The client's stream went away mid-turn.
+    ClientGone,
+    /// The user cancelled the turn.
+    Cancelled,
+    /// Another turn claimed the session after missed lease renewals.
+    Superseded,
+    /// A tool overran its runtime budget.
+    ToolTimeout,
+    /// A durable checkpoint could not be written; the turn stopped before its next side effect.
+    AuditUnavailable,
+    /// The turn reached its tool-round limit.
+    MaxRounds,
+    /// The server began shutting down.
+    Shutdown,
+    /// The turn failed unexpectedly inside drawboy or a host tool.
+    Internal,
+    /// The provider request failed.
+    ProviderError { class: FailureClass },
+}
+
+impl InterruptReason {
+    /// The machine-readable code the wire and the UI use (PROTOCOL.md §3.1).
+    pub fn code(self) -> &'static str {
+        match self {
+            InterruptReason::ClientGone => "client_gone",
+            InterruptReason::Cancelled => "cancelled",
+            InterruptReason::Superseded => "superseded",
+            InterruptReason::ToolTimeout => "tool_timeout",
+            InterruptReason::AuditUnavailable => "audit_unavailable",
+            InterruptReason::MaxRounds => "max_rounds",
+            InterruptReason::Shutdown => "shutdown",
+            InterruptReason::Internal => "internal",
+            InterruptReason::ProviderError { .. } => "provider_error",
+        }
+    }
+}
+
+/// The recorded result of one tool call.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolResultEntry {
+    pub call_id: String,
+    pub name: String,
+    /// Whether the tool declared a state-changing effect when the call was made — recorded so the
+    /// transcript alone says which calls changed the world (the compaction ledger reads it), even
+    /// after the tool is renamed or retired.
+    #[serde(default)]
+    pub mutating: bool,
+    pub outcome: ToolOutcome,
+    /// What the model reads back: the tool's own value, or drawboy's explanation for a call that
+    /// did not produce one.
+    pub output: Value,
+    /// Host data parts the tool emitted while it ran, in emission order — display only, never
+    /// sent to the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data: Vec<DataPart>,
+}
+
+/// How a tool call turned out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutcome {
+    /// The tool ran; its output carries no top-level `error` key.
+    Succeeded,
+    /// The tool ran and returned an error value — or its arguments were refused before it could.
+    Failed,
+    /// The user denied the approval card; the tool never ran.
+    Denied,
+    /// The tool began running and its end was never observed: its side effect may or may not have
+    /// happened. The intent checkpoint's verdict, and the verdict of a call cut off mid-execution.
+    Unknown,
+    /// The tool never ran — the turn ended first.
+    NotExecuted,
+}
+
+/// One host extension part (PROTOCOL.md §3.5 `data`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DataPart {
+    pub data_type: String,
+    pub payload: Value,
+}
+
+/// One entry as storage keeps it: the encoding format it was written with and its JSON text.
+/// Opaque to storage adapters — only [`Entry::decode`] interprets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredEntry {
+    pub format: u16,
+    pub body: String,
+}
+
+/// A stored entry drawboy cannot read.
+#[derive(Debug, thiserror::Error)]
+pub enum TranscriptError {
+    #[error("transcript entry format {0} is not supported by this build")]
+    UnsupportedFormat(u16),
+    #[error("transcript entry {position} is malformed: {source}")]
+    Malformed {
+        position: usize,
+        source: serde_json::Error,
+    },
+}
+
+impl Entry {
+    /// Encode for storage in the current [`ENTRY_FORMAT`].
+    pub fn encode(&self) -> StoredEntry {
+        StoredEntry {
+            format: ENTRY_FORMAT,
+            // Every field is a string, number, bool, or `serde_json::Value`: serialization of
+            // these types cannot fail.
+            body: serde_json::to_string(self).expect("transcript entries always serialize"),
+        }
+    }
+
+    /// Decode one stored entry; `position` names it in the error.
+    pub fn decode(stored: &StoredEntry, position: usize) -> Result<Entry, TranscriptError> {
+        match stored.format {
+            1 => serde_json::from_str(&stored.body)
+                .map_err(|source| TranscriptError::Malformed { position, source }),
+            other => Err(TranscriptError::UnsupportedFormat(other)),
+        }
+    }
+}
+
+/// Encode a run of entries for storage.
+pub fn encode_entries(entries: &[Entry]) -> Vec<StoredEntry> {
+    entries.iter().map(Entry::encode).collect()
+}
+
+/// Decode a stored run of entries, all or nothing: a transcript that cannot be read whole must
+/// never be treated as a shorter one (a later write would then erase what could not be read).
+/// `first_position` is the run's offset in the session, for error messages.
+pub fn decode_entries(
+    stored: &[StoredEntry],
+    first_position: usize,
+) -> Result<Vec<Entry>, TranscriptError> {
+    stored
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| Entry::decode(entry, first_position + index))
+        .collect()
+}
+
+/// A session title from a first user message: its first line, at most 30 characters, or the
+/// lexicon's default when there is nothing to take (blank, or image-only).
+pub fn derive_title(text: &str, lexicon: &crate::lexicon::Lexicon) -> String {
+    let title: String = text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(30)
+        .collect();
+    if title.is_empty() {
+        lexicon.default_session_title.clone()
+    } else {
+        title
+    }
+}
+
+/// Mint a tool call id: `call_` plus 32 hex digits — 37 characters of `[A-Za-z0-9_]`, inside every
+/// supported provider's id rules (Anthropic `^[a-zA-Z0-9_-]{1,64}$`, OpenAI Chat's 40-character
+/// ceiling).
+pub fn mint_call_id() -> String {
+    format!("call_{}", Uuid::new_v4().simple())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn sample_round() -> Vec<Entry> {
+        vec![
+            Entry::User(UserEntry {
+                message_id: "m1".into(),
+                content: vec![
+                    UserContent::Image {
+                        media_type: ImageType::Png,
+                        data: "iVBORw0KGgo=".into(),
+                    },
+                    UserContent::Text {
+                        text: "有哪些笔记？".into(),
+                    },
+                ],
+            }),
+            Entry::Assistant(AssistantEntry {
+                origin: Origin {
+                    provider: "anthropic".into(),
+                    model: "claude-sonnet-5".into(),
+                },
+                content: vec![
+                    AssistantContent::Reasoning(ReasoningBlock {
+                        id: None,
+                        pieces: vec![ReasoningPiece::Text {
+                            text: "list them".into(),
+                            signature: Some("sig".into()),
+                        }],
+                    }),
+                    AssistantContent::ToolCall(ToolCallBlock {
+                        call_id: "call_1".into(),
+                        name: "list_notes".into(),
+                        input: json!({}),
+                        provider_ids: Some(ProviderCallIds {
+                            call_id: Some("toolu_1".into()),
+                            item_id: None,
+                        }),
+                    }),
+                ],
+                end: RoundEnd::ToolUse,
+                usage: Some(TokenUsage {
+                    input: 10,
+                    cache_read: 90,
+                    cache_write: 0,
+                    output: 20,
+                    reasoning: 5,
+                }),
+            }),
+            Entry::ToolResult(ToolResultEntry {
+                call_id: "call_1".into(),
+                name: "list_notes".into(),
+                mutating: false,
+                outcome: ToolOutcome::Succeeded,
+                output: json!({"notes": []}),
+                data: vec![DataPart {
+                    data_type: "sources".into(),
+                    payload: json!([]),
+                }],
+            }),
+            Entry::Assistant(AssistantEntry {
+                origin: Origin {
+                    provider: "anthropic".into(),
+                    model: "claude-sonnet-5".into(),
+                },
+                content: vec![AssistantContent::Text {
+                    text: "没有笔记".into(),
+                }],
+                end: RoundEnd::Interrupted {
+                    reason: InterruptReason::ProviderError {
+                        class: FailureClass::Overloaded,
+                    },
+                },
+                usage: None,
+            }),
+        ]
+    }
+
+    #[test]
+    fn entries_round_trip_through_storage() {
+        let entries = sample_round();
+        let stored = encode_entries(&entries);
+        assert!(stored.iter().all(|entry| entry.format == ENTRY_FORMAT));
+        assert_eq!(decode_entries(&stored, 0).unwrap(), entries);
+    }
+
+    #[test]
+    fn the_stored_shape_is_tagged_and_readable() {
+        let stored = sample_round()[3].encode();
+        let value: Value = serde_json::from_str(&stored.body).unwrap();
+        assert_eq!(value["kind"], "assistant");
+        assert_eq!(
+            value["end"],
+            json!({"type": "interrupted", "reason": {"cause": "provider_error", "class": "overloaded"}})
+        );
+        let tool = sample_round()[1].encode();
+        let value: Value = serde_json::from_str(&tool.body).unwrap();
+        assert_eq!(value["content"][1]["type"], "tool_call");
+        assert_eq!(value["content"][1]["provider_ids"]["call_id"], "toolu_1");
+    }
+
+    #[test]
+    fn unreadable_entries_fail_the_whole_run() {
+        let mut stored = encode_entries(&sample_round());
+        stored[2].body = "{\"kind\":\"tool_result\"".into();
+        assert!(matches!(
+            decode_entries(&stored, 40),
+            Err(TranscriptError::Malformed { position: 42, .. })
+        ));
+        stored[2] = StoredEntry {
+            format: 99,
+            body: "{}".into(),
+        };
+        assert!(matches!(
+            decode_entries(&stored, 0),
+            Err(TranscriptError::UnsupportedFormat(99))
+        ));
+    }
+
+    #[test]
+    fn reasoning_display_text_skips_opaque_pieces() {
+        let block = ReasoningBlock {
+            id: Some("rs_1".into()),
+            pieces: vec![
+                ReasoningPiece::Summary {
+                    text: "first".into(),
+                },
+                ReasoningPiece::Encrypted { data: "x".into() },
+                ReasoningPiece::Summary {
+                    text: "second".into(),
+                },
+            ],
+        };
+        assert_eq!(block.display_text(), "firstsecond");
+    }
+
+    #[test]
+    fn images_are_sniffed_by_magic_number() {
+        assert_eq!(
+            ImageType::sniff(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]),
+            Some(ImageType::Png)
+        );
+        assert_eq!(
+            ImageType::sniff(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some(ImageType::Jpeg)
+        );
+        assert_eq!(ImageType::sniff(b"GIF89a..."), Some(ImageType::Gif));
+        assert_eq!(
+            ImageType::sniff(b"RIFF\0\0\0\0WEBPVP8 "),
+            Some(ImageType::Webp)
+        );
+        assert_eq!(ImageType::sniff(b"<svg"), None);
+        assert_eq!(ImageType::from_mime(" Image/JPEG "), Some(ImageType::Jpeg));
+        assert_eq!(ImageType::from_mime("image/svg+xml"), None);
+    }
+
+    #[test]
+    fn titles_come_from_the_first_line() {
+        let lexicon = crate::lexicon::Lexicon::default();
+        assert_eq!(derive_title("  整理笔记\n第二行", &lexicon), "整理笔记");
+        assert_eq!(derive_title(&"很".repeat(40), &lexicon).chars().count(), 30);
+        assert_eq!(derive_title("   ", &lexicon), lexicon.default_session_title);
+    }
+
+    #[test]
+    fn minted_call_ids_fit_every_provider() {
+        let id = mint_call_id();
+        assert_eq!(id.len(), 37);
+        assert!(id.starts_with("call_"));
+        assert!(
+            id.chars()
+                .all(|char| char.is_ascii_alphanumeric() || char == '_')
+        );
+        assert_ne!(id, mint_call_id());
+    }
+}

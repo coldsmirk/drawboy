@@ -1,49 +1,64 @@
-// The assistant client: a framework-free subscription store (hand-rolled listener set — bind it
-// to React with useSyncExternalStore, or to anything else) around the chat protocol, carrying
-// the full send-outcome reconciliation ported from heddle's production console: a transport
-// failure never guesses — it classifies the send against the server by the identity it minted.
+// The assistant client: a framework-free subscription store (bind it to React with
+// useSyncExternalStore, or to anything else) around the chat side of the protocol.
+//
+// A view's turn runs through explicit states — idle → sending (the request is in flight) →
+// streaming (the server started the turn) → idle — and ends in exactly one of three ways: the
+// server's `finish` frame (the frames already carried everything to show), a refusal before the
+// turn existed (the optimistic message rolls back), or a broken stream. A broken stream never
+// guesses: the client reads the session back from the server — bypassing any cache — and shows
+// what the server recorded, attributing the send by the ids it minted (never by text). A turn
+// the server still runs without this view's stream (the stream broke, or the session was opened
+// mid-turn) is `observing`: the client polls until it ends, then shows its record.
 
 import type {
+  AnswerResponse,
   AssistantStatus,
+  CancelResponse,
   ChatAttachment,
+  ChatRequest,
   CompactResponse,
-  ConfigResponse,
   ContextUsage,
+  FailureClass,
   Frame,
+  InteractionAnswer,
   PendingInteraction,
+  SessionContext,
   SessionDetail,
-  SessionSummary,
+  SessionList,
+  ToolState,
   UiMessage
 } from "./protocol";
 import type { TurnReduction } from "./reducer";
+import type { Transport, TransportInit } from "./transport";
 
 import { nanoid } from "nanoid";
 
-import { parseFrame } from "./protocol";
+import { parseFrame, PROTOCOL_HEADER, PROTOCOL_VERSION } from "./protocol";
 import {
-  appendClientPart,
+  appendNotice,
   applyFrame,
-  finalizeTurn,
-  insertCompactionSeam,
+  settleInterrupted,
   startTurn,
   userMessage
 } from "./reducer";
 import { SseDataParser } from "./sse";
+import { request, TransportError } from "./transport";
 
 /**
- * What the host wires the client to. Only `transport` is mandatory — it owns the base URL and
- * auth (attach headers, handle cookies); everything else degrades gracefully when absent.
+ * What the host wires the client to. Only `transport` is required. Every callback is isolated:
+ * one that throws is reported (`reportError`) and the client carries on.
  */
 export interface AssistantClientAdapters {
   /**
-   * Perform one HTTP request against the assistant mount. `path` is mount-relative
-   * (`/chat`, `/sessions/{id}`, …); the adapter prepends its base URL and returns the raw
-   * `Response` (the chat stream is consumed from `response.body`).
+   * One request against the chat mount (`/chat`, `/sessions/{id}`, …): the adapter prepends
+   * its base URL and carries the host's authentication.
    */
-  transport: (path: string, init: TransportInit) => Promise<Response>;
+  transport: Transport;
   /**
-   * Session-detail caching seam (a TanStack Query host wires its client here). Absent = fetch
-   * through `transport` with no cache.
+   * A session-detail cache (a TanStack Query host wires its query client here). Opening a
+   * session reads through it; reads that must see the server's word — reconciling a broken
+   * turn, watching a running one — bypass it. The client invalidates a session whenever its
+   * turn, compaction, or deletion changes it.
    */
   sessionCache?: {
     fetchSession: (id: string) => Promise<SessionDetail>;
@@ -51,45 +66,84 @@ export interface AssistantClientAdapters {
     invalidateSessions: () => void;
   };
   /**
-   * Surface a user-facing notice (toast). Codes, not prose — the host localizes.
+   * Every user-facing notice, besides the state's `notice` (a host toasting its own way sets
+   * the panel's default rendering aside).
    */
   notify?: (notice: AssistantNotice) => void;
   /**
-   * Called with every failed request error; return `true` when the host consumed it as an
-   * auth expiry (the client then skips its own notice for that failure).
+   * Every `401` any request meets: the host's authentication expired. The client raises no
+   * notice of its own for it.
    */
-  onUnauthorized?: (error: unknown) => boolean;
+  onUnauthorized?: (error: TransportError) => void;
   /**
-   * Called after every settled tool (name + terminal state) — the host's query-invalidation
-   * seam, replacing heddle's WRITE_TOOL_STALE_ROOTS table: map tool names to whatever caches
-   * they stale.
+   * Every settled tool call — the host's cache-invalidation seam (the input names what the call
+   * touched).
    */
-  onToolResult?: (result: { name: string; state: "output_available" | "output_error" | "output_denied" }) => void;
+  onToolResult?: (result: ToolResult) => void;
   /**
-   * Called for every host `data` extension frame, alongside its part in the transcript.
+   * Every `data` part a tool emits, besides its place in the transcript.
    */
-  onData?: (dataType: string, payload: unknown) => void;
-}
-
-export interface TransportInit {
-  method: "GET" | "POST" | "PUT" | "DELETE";
-  body?: unknown;
-  signal?: AbortSignal;
+  onData?: (data: { toolCallId: string; dataType: string; payload: unknown }) => void;
 }
 
 /**
- * A user-facing notice, by code — the host's locale renders it.
+ * One settled tool call, as `onToolResult` reports it.
  */
-export interface AssistantNotice {
-  code:
-    | "send_rejected"
+export interface ToolResult {
+  toolCallId: string;
+  name: string;
+  input: unknown;
+  state: ToolState;
+  summary: string;
+}
+
+/**
+ * Why a request of the client's failed, or what it concluded — by code; the UI localizes.
+ */
+export type AssistantNoticeCode
+  = | "send_rejected"
     | "send_never_landed"
     | "session_load_failed"
     | "interaction_failed"
+    | "cancel_failed"
     | "compact_failed"
-    | "compact_noop";
+    | "compact_noop"
+    | "delete_failed"
+    | "protocol_mismatch";
+
+/**
+ * A user-facing notice. `error` is what failed (a {@link TransportError} carries the server's
+ * code and message).
+ */
+export interface AssistantNotice {
+  code: AssistantNoticeCode;
   error?: unknown;
 }
+
+/**
+ * A provider hiccup the running turn is waiting out.
+ */
+export interface RetryState {
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  code: FailureClass;
+}
+
+/**
+ * A message waiting for the running turn to end.
+ */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  options: SendOptions;
+}
+
+/**
+ * The view's turn: none; a send in flight; a turn streaming into the view; or a turn the server
+ * runs that the view watches without a stream.
+ */
+export type TurnStatus = "idle" | "sending" | "streaming" | "observing";
 
 /**
  * The client's whole observable state — one immutable snapshot per change.
@@ -97,46 +151,119 @@ export interface AssistantNotice {
 export interface AssistantClientState {
   sessionId: string | null;
   messages: UiMessage[];
-  status: "idle" | "streaming";
+  status: TurnStatus;
   usage: ContextUsage | null;
   /**
-   * The streaming turn's auto-compaction indicator (view-scoped, resets with the view).
+   * The running turn is folding its context.
    */
   compacting: boolean;
   /**
-   * The id of the session whose MANUAL compaction request is in flight, or null. Keyed to the
-   * session — never the view — because the request holds that session's server-side turn lease
-   * for its whole round trip: the gate must survive view switches, and only the request's own
-   * settlement releases it. Manual compaction is single-flight.
+   * The session whose manual compaction is in flight (it holds that session's lease).
    */
   compactingSession: string | null;
   /**
-   * Whether a stored session is being loaded into the panel. Sends are refused while this is
-   * up: the panel still shows (and `sessionId` still names) the PREVIOUS session, so a send
-   * would target it — and the arriving load would then overwrite the streaming turn.
+   * A stored session is loading into the view (sends wait: the view still shows the previous
+   * one).
    */
   loadingSession: boolean;
   pendingInteraction: PendingInteraction | null;
+  /**
+   * An answer to the pending card is on its way: the card stays (inert) until it lands, and
+   * stays answerable if it does not.
+   */
+  answering: boolean;
+  retry: RetryState | null;
+  /**
+   * A cancel was requested for the running turn.
+   */
+  cancelling: boolean;
+  /**
+   * Messages sent while a turn ran, in order; each goes out when the turn before it ends.
+   */
+  queue: QueuedMessage[];
+  /**
+   * The latest notice, until dismissed or the view changes.
+   */
+  notice: AssistantNotice | null;
+  /**
+   * The server's latest status report ({@link AssistantClient.refreshStatus}).
+   */
+  assistant: AssistantStatus | null;
 }
 
 /**
- * What a send resolves to — see {@link AssistantClient.send}.
+ * What a send resolved to. `"rolled_back"`: the turn provably does not exist server-side and
+ * its message left the view — restore the draft. `"queued"`: it waits for the running turn.
+ * `"refused"`: the client could not send now (an empty message, a loading view, a compaction
+ * holding the session).
  */
-export type SendResolution = "completed" | "rolled_back" | "refused";
+export type SendResolution = "completed" | "rolled_back" | "queued" | "refused";
 
 export interface SendOptions {
-  /**
-   * Inline image attachments (the host gates on the status probe's `vision`).
-   */
   attachments?: ChatAttachment[];
   /**
-   * Data URLs for the optimistic transcript rendering of the attachments, in order.
+   * Data URLs rendering the attachments in the optimistic message, in order.
    */
   attachmentPreviews?: string[];
   /**
-   * The opaque host context payload for this turn.
+   * The opaque host context for this turn.
    */
   context?: unknown;
+}
+
+export interface AssistantClientOptions {
+  /**
+   * The pause before each read-back of a broken or watched turn (the server needs a moment to
+   * notice a broken stream and commit the turn); a watch doubles it up to eight seconds.
+   */
+  reconcilePauseMs?: number;
+}
+
+export interface AssistantClient {
+  getState: () => AssistantClientState;
+  subscribe: (listener: () => void) => () => void;
+  /**
+   * Send a message: run a turn now, or queue it behind the running one.
+   */
+  send: (text: string, options?: SendOptions) => Promise<SendResolution>;
+  /**
+   * Remove a queued message.
+   */
+  dequeue: (id: string) => void;
+  /**
+   * Stop the running turn, wherever it runs (the server records it as cancelled). Resolves to
+   * the queued messages it withdrew, for the UI to hand back to the user.
+   */
+  cancel: () => Promise<QueuedMessage[]>;
+  /**
+   * An empty view for a new conversation.
+   */
+  newSession: () => void;
+  /**
+   * Load a stored conversation (the one the view already streams stays as it is).
+   */
+  openSession: (id: string) => Promise<void>;
+  /**
+   * Answer the waiting card.
+   */
+  answerInteraction: (answer: InteractionAnswer) => Promise<void>;
+  /**
+   * Fold the open conversation's context now.
+   */
+  compactSession: () => Promise<void>;
+  /**
+   * Delete a stored conversation; resolves whether it was deleted (a failure raises a notice).
+   */
+  deleteSession: (id: string) => Promise<boolean>;
+  /**
+   * Read the server's status into the state; `null` when it could not be read.
+   */
+  refreshStatus: () => Promise<AssistantStatus | null>;
+  /**
+   * One page of the user's conversations, most recently active first. Rejects on failure.
+   */
+  fetchSessions: (cursor?: string, limit?: number) => Promise<SessionList>;
+  dismissNotice: () => void;
 }
 
 const INITIAL_STATE: AssistantClientState = {
@@ -147,191 +274,209 @@ const INITIAL_STATE: AssistantClientState = {
   compacting: false,
   compactingSession: null,
   loadingSession: false,
-  pendingInteraction: null
+  pendingInteraction: null,
+  answering: false,
+  retry: null,
+  cancelling: false,
+  queue: [],
+  notice: null,
+  assistant: null
 };
 
 /**
- * After a transport failure with no server verdict, classify the send against the server by
- * the identity it minted (`client_message_id`, echoed back by the session detail — text
- * matching cannot tell repeated or image-only sends apart, and would misattribute another
- * tab's turn or a manual compaction's lease to this send): "active" — the RUNNING turn is this
- * send's; "delivered" — this send's id has durably committed into the transcript; "absent" —
- * the server answered and attributes neither to this send, so it provably never landed — safe
- * to roll back; "unknown" — the server stayed unreachable. The interrupted commit follows the
- * server NOTICING the disconnect, hence the pause before each probe.
+ * Read-backs of a broken turn before its outcome is declared unknown.
  */
-async function classifySendOutcome(
-  fetchDetail: () => Promise<SessionDetail>,
-  messageId: string,
-  pauseMs: number
-): Promise<"delivered" | "active" | "absent" | "unknown"> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await new Promise(resolve => {
-      setTimeout(resolve, pauseMs);
-    });
+const RECONCILE_ATTEMPTS = 3;
 
-    try {
-      const detail = await fetchDetail();
+/**
+ * The longest pause between a watch's reads.
+ */
+const MAX_WATCH_PAUSE_MS = 8000;
 
-      if (detail.turn_active && detail.turn_message_id === messageId) {
-        return "active";
+/**
+ * The running turn's handle.
+ */
+interface RunningTurn {
+  controller: AbortController;
+  sessionId: string;
+  /**
+   * The server started the turn (`turn_start` arrived).
+   */
+  started: boolean;
+  /**
+   * The user cancelled the send before the server started it.
+   */
+  cancelled: boolean;
+}
+
+/**
+ * How a turn's exchange ended for the view: shown as the server has it, rolled back, or still
+ * running server-side (the view watches it).
+ */
+type Verdict = "settled" | "rolled_back" | "running";
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, ms);
+  });
+}
+
+// Run a host callback; one that throws is reported — through the platform's error reporting
+// where there is one (every browser), else by an asynchronous rethrow — and the client carries on.
+function isolate(callback: () => void): void {
+  try {
+    callback();
+  } catch (error) {
+    const { reportError: platform } = globalThis as { reportError?: (error: unknown) => void };
+
+    if (platform) {
+      platform(error);
+    } else {
+      queueMicrotask(() => {
+        throw error;
+      });
+    }
+  }
+}
+
+function sessionPath(id: string): string {
+  return `/sessions/${encodeURIComponent(id)}`;
+}
+
+function usageOf(context: SessionContext): ContextUsage | null {
+  const {
+    tokens,
+    window,
+    source
+  } = context;
+
+  return tokens !== null && window !== null
+    ? {
+        used: tokens,
+        max: window,
+        source: source ?? "estimated"
       }
+    : null;
+}
 
-      if (detail.last_message_id === messageId) {
-        return "delivered";
+// The tool part a settled call's frame addresses, searched from the newest message back.
+function toolPartOf(messages: UiMessage[], toolCallId: string): { input: unknown } | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+
+    if (message?.role === "assistant") {
+      const part = message.parts.findLast(candidate => candidate.type === "tool" && candidate.tool_call_id === toolCallId);
+
+      if (part) {
+        return part as { input: unknown };
       }
-
-      return "absent";
-    } catch {
-      // Still unreachable (or the session vanished): probe again within the budget.
     }
   }
 
-  return "unknown";
-}
-
-/**
- * A non-2xx response, carrying the status for the host's auth handling.
- */
-export class TransportError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = "TransportError";
-    this.status = status;
-  }
-}
-
-async function requestJson<T>(
-  adapters: AssistantClientAdapters,
-  path: string,
-  init: TransportInit
-): Promise<T> {
-  const response = await adapters.transport(path, init);
-
-  if (!response.ok) {
-    const body = await response.text().catch(() => "");
-
-    throw new TransportError(response.status, body || `request failed with ${response.status}`);
-  }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  return await response.json() as T;
-}
-
-export interface AssistantClient {
-  getState: () => AssistantClientState;
-  // Subscribe to state changes; returns the unsubscribe. Listener sets are hand-rolled — no
-  // store library — so the client stays dependency-free.
-  subscribe: (listener: () => void) => () => void;
-
-  /**
-   * Run one chat turn. Resolves `"rolled_back"` only when the turn provably does not exist
-   * server-side — the server refused it before the stream began, or a transport failure was
-   * reconciled against the server and the message is confirmed absent — AND the originating
-   * view is still open: then the optimistic messages were rolled back and the caller should
-   * restore the draft. `"refused"` = the client itself refused to start (already streaming,
-   * loading, compaction lease held, empty message). Every other outcome resolves `"completed"`
-   * and restores nothing — a failed send must never leak into another session's view or
-   * composer.
-   */
-  send: (text: string, options?: SendOptions) => Promise<SendResolution>;
-  /**
-   * Cancel the in-flight turn (the server keeps completed rounds).
-   */
-  cancel: () => void;
-  /**
-   * Start a fresh conversation (cancels a streaming turn first).
-   */
-  newSession: () => void;
-  /**
-   * Load a stored conversation into the panel (cancels a streaming turn first).
-   */
-  openSession: (id: string) => Promise<void>;
-  /**
-   * Answer the pending interaction card (approval verdict or question answers). Clears the
-   * card synchronously — double submission must be impossible; a delivery failure restores it.
-   */
-  answerInteraction: (response: Record<string, unknown>) => void;
-  /**
-   * Manually compact the active conversation (single-flight, session-keyed).
-   */
-  compactSession: () => Promise<void>;
-
-  /**
-   * `GET /status` — the feature/vision probe.
-   */
-  fetchStatus: () => Promise<AssistantStatus>;
-  /**
-   * `GET /sessions` — the lean listing.
-   */
-  fetchSessions: () => Promise<SessionSummary[]>;
-  /**
-   * `DELETE /sessions/{id}`; resets the view when it was the open session.
-   */
-  deleteSession: (id: string) => Promise<void>;
-  /**
-   * `GET /config` — the provider-configuration read (the model switcher's data).
-   */
-  fetchConfig: () => Promise<ConfigResponse>;
-  /**
-   * `PUT /config/state` with `{active}` — the one-click provider switch.
-   */
-  setActiveProvider: (provider: string) => Promise<ConfigResponse>;
-}
-
-/**
- * How long reconciliation waits before each probe (exposed for tests).
- */
-export interface AssistantClientOptions {
-  reconcileProbePauseMs?: number;
+  return undefined;
 }
 
 export function createAssistantClient(
   adapters: AssistantClientAdapters,
   options: AssistantClientOptions = {}
 ): AssistantClient {
-  const probePause = options.reconcileProbePauseMs ?? 800;
+  const reconcilePause = options.reconcilePauseMs ?? 800;
   let state = INITIAL_STATE;
   const listeners = new Set<() => void>();
-  let abortController: AbortController | null = null;
-  // Generation fence for openSession/newSession: a slow session load (or reconciliation probe)
-  // resolving after a newer selection must not touch the new view.
-  let openGeneration = 0;
+  let running: RunningTurn | null = null;
+  let warnedProtocol = false;
+  // The view's generation: bumped by every view change, so late async results can tell they
+  // belong to a view that is gone.
+  let view = 0;
 
   function setState(patch: Partial<AssistantClientState>): void {
     state = { ...state, ...patch };
 
     for (const listener of listeners) {
-      listener();
+      isolate(listener);
     }
   }
 
-  function fetchDetail(id: string): Promise<SessionDetail> {
-    return adapters.sessionCache
-      ? adapters.sessionCache.fetchSession(id)
-      : requestJson<SessionDetail>(adapters, `/sessions/${encodeURIComponent(id)}`, { method: "GET" });
+  // A fresh view, keeping what outlives views.
+  function viewReset(): AssistantClientState {
+    return {
+      ...INITIAL_STATE,
+      compactingSession: state.compactingSession,
+      assistant: state.assistant
+    };
   }
 
-  function invalidateSession(id: string): void {
+  function raise(notice: AssistantNotice): void {
+    setState({ notice });
+
+    const { notify } = adapters;
+
+    if (notify) {
+      isolate(() => notify(notice));
+    }
+  }
+
+  function unauthorized(error: unknown): void {
+    const handler = adapters.onUnauthorized;
+
+    if (handler && error instanceof TransportError && error.status === 401) {
+      isolate(() => handler(error));
+    }
+  }
+
+  function fail(code: AssistantNoticeCode, error: unknown): void {
+    // An expired authentication is the host's to handle (onUnauthorized saw it).
+    if (adapters.onUnauthorized && error instanceof TransportError && error.status === 401) {
+      return;
+    }
+
+    raise({ code, error });
+  }
+
+  function checkProtocol(response: Response): void {
+    const header = response.headers.get(PROTOCOL_HEADER);
+
+    if (!warnedProtocol && header !== null && Number(header) !== PROTOCOL_VERSION) {
+      warnedProtocol = true;
+      raise({ code: "protocol_mismatch" });
+    }
+  }
+
+  // One request's JSON answer; a 401 reaches the host first.
+  async function call<T>(path: string, init: TransportInit): Promise<T> {
+    const response = await adapters.transport(path, init);
+
+    checkProtocol(response);
+
+    try {
+      return await request<T>(response);
+    } catch (error) {
+      unauthorized(error);
+      throw error;
+    }
+  }
+
+  // A session read that bypasses every cache (reconciliation needs the server's word).
+  async function readSession(id: string): Promise<SessionDetail> {
+    return await call<SessionDetail>(sessionPath(id), { method: "GET" });
+  }
+
+  function invalidate(id: string): void {
     adapters.sessionCache?.invalidateSession(id);
-  }
-
-  function invalidateSessions(): void {
     adapters.sessionCache?.invalidateSessions();
   }
 
-  /**
-   * Apply one streamed frame to the client state (the reducer handles message content).
-   */
-  function applyStreamFrame(reduction: TurnReduction, frame: Frame): TurnReduction {
+  // One frame's effect on the client state besides the messages.
+  function observe(frame: Frame): void {
     switch (frame.type) {
       case "turn_start": {
-        setState({ sessionId: frame.session_id });
+        if (running) {
+          // The server's word on which session the turn runs in.
+          running.started = true;
+          running.sessionId = frame.session_id;
+        }
+
+        setState({ status: "streaming", sessionId: frame.session_id });
         break;
       }
 
@@ -352,14 +497,25 @@ export function createAssistantClient(
       }
 
       case "compaction_end": {
-        if (frame.failed) {
-          setState({ compacting: false });
-        } else {
-          const next = { ...reduction, messages: insertCompactionSeam(reduction.messages) };
+        setState({ compacting: false });
+        break;
+      }
 
-          setState({ compacting: false, messages: next.messages });
+      case "retry": {
+        setState({
+          retry: {
+            attempt: frame.attempt,
+            maxAttempts: frame.max_attempts,
+            delayMs: frame.delay_ms,
+            code: frame.code
+          }
+        });
+        break;
+      }
 
-          return next;
+      case "step_start": {
+        if (state.retry) {
+          setState({ retry: null });
         }
 
         break;
@@ -373,37 +529,63 @@ export function createAssistantClient(
             kind: frame.kind,
             name: frame.name,
             payload: frame.payload
-          }
+          },
+          answering: false
         });
         break;
       }
 
       case "interaction_resolved": {
-        // Resolved on any replica (this tab answered, or another did): the card clears.
         if (state.pendingInteraction?.id === frame.id) {
-          setState({ pendingInteraction: null });
+          setState({ pendingInteraction: null, answering: false });
         }
 
         break;
       }
 
+      case "data": {
+        const { onData } = adapters;
+
+        if (onData) {
+          isolate(() => onData({
+            toolCallId: frame.tool_call_id,
+            dataType: frame.data_type,
+            payload: frame.payload
+          }));
+        }
+
+        break;
+      }
+
+      default: {
+        break;
+      }
+    }
+  }
+
+  // A settled call, reported to the host with the input it ran on.
+  function reportToolResult(frame: Frame, messages: UiMessage[]): void {
+    const { onToolResult } = adapters;
+    let settled: ToolState | null = null;
+
+    switch (frame.type) {
       case "tool_output_available": {
-        adapters.onToolResult?.({ name: frame.name, state: "output_available" });
+        settled = "output_available";
         break;
       }
 
       case "tool_output_error": {
-        adapters.onToolResult?.({ name: frame.name, state: "output_error" });
+        settled = "output_error";
         break;
       }
 
       case "tool_output_denied": {
-        adapters.onToolResult?.({ name: frame.name, state: "output_denied" });
+        settled = "output_denied";
         break;
       }
 
-      case "data": {
-        adapters.onData?.(frame.data_type, frame.payload);
+      case "tool_output_interrupted": {
+        settled = "interrupted";
         break;
       }
 
@@ -412,61 +594,336 @@ export function createAssistantClient(
       }
     }
 
-    const next = applyFrame(reduction, frame);
-
-    if (next.messages !== reduction.messages) {
-      setState({ messages: next.messages });
+    if (!onToolResult || settled === null || !("summary" in frame)) {
+      return;
     }
 
-    return next;
+    const result: ToolResult = {
+      toolCallId: frame.id,
+      name: frame.name,
+      input: toolPartOf(messages, frame.id)?.input ?? null,
+      state: settled,
+      summary: frame.summary
+    };
+
+    isolate(() => onToolResult(result));
   }
 
-  async function streamTurn(
-    body: unknown,
+  // Read a turn's stream to its end, reporting each new reduction to `track`. Resolves whether
+  // the server's `finish` arrived.
+  async function stream(
+    response: Response,
     reduction: TurnReduction,
-    onAccepted: () => void
-  ): Promise<void> {
-    const response = await adapters.transport("/chat", {
-      method: "POST",
-      body,
-      signal: abortController?.signal
-    });
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-
-      throw new TransportError(response.status, text || `chat failed with ${response.status}`);
-    }
-
-    onAccepted();
-
+    generation: number,
+    track: (reduction: TurnReduction) => void
+  ): Promise<boolean> {
     const reader = response.body?.getReader();
 
     if (!reader) {
-      throw new Error("streaming responses are not supported in this environment");
+      throw new Error("this environment cannot read streaming responses");
     }
 
     const decoder = new TextDecoder();
     const parser = new SseDataParser();
     let current = reduction;
+    let finished = false;
 
-    for (;;) {
-      const { done, value } = await reader.read();
+    try {
+      while (!finished) {
+        const { done, value } = await reader.read();
 
-      if (done) {
-        break;
-      }
+        if (done) {
+          break;
+        }
 
-      const payloads = parser.push(decoder.decode(value, { stream: true }));
+        const payloads = parser.push(decoder.decode(value, { stream: true }));
 
-      for (const payload of payloads) {
-        const frame = parseFrame(payload);
+        for (const payload of payloads) {
+          const frame = parseFrame(payload);
 
-        if (frame) {
-          current = applyStreamFrame(current, frame);
+          if (frame !== null && generation === view && !finished) {
+            observe(frame);
+            current = applyFrame(current, frame);
+            track(current);
+            setState({ messages: current.messages });
+            reportToolResult(frame, current.messages);
+            finished = frame.type === "finish";
+          }
         }
       }
+    } finally {
+      // Whatever ended the read, release the connection.
+      await reader.cancel().catch(() => undefined);
     }
+
+    return finished;
+  }
+
+  // Whether a send whose request got no answer landed: `null` when the server cannot say.
+  async function landedOf(sessionId: string, messageId: string): Promise<boolean | null> {
+    try {
+      const detail = await readSession(sessionId);
+
+      return detail.last_message_id === messageId || detail.turn_message_id === messageId;
+    } catch (error) {
+      return error instanceof TransportError && error.status === 404 ? false : null;
+    }
+  }
+
+  // The stream broke before `finish`: show what the server recorded — or, while a turn still
+  // runs there, leave the view to watch it.
+  async function reconcile(
+    sessionId: string,
+    messageId: string,
+    reduction: TurnReduction,
+    generation: number
+  ): Promise<Verdict> {
+    for (let attempt = 0; attempt < RECONCILE_ATTEMPTS; attempt += 1) {
+      await sleep(reconcilePause);
+
+      if (generation !== view) {
+        return "settled";
+      }
+
+      try {
+        const detail = await readSession(sessionId);
+
+        if (generation !== view) {
+          return "settled";
+        }
+
+        if (!(detail.turn_active && detail.turn_message_id === messageId)) {
+          // This turn is recorded (another may run by now: the watch shows it when it ends).
+          setState({ messages: detail.messages, usage: usageOf(detail.context) ?? state.usage });
+        }
+
+        return detail.turn_active ? "running" : "settled";
+      } catch {
+        // Unreachable still: read again within the budget.
+      }
+    }
+
+    if (generation === view) {
+      setState({ messages: appendNotice(settleInterrupted(reduction), "outcome_unknown").messages });
+    }
+
+    return "settled";
+  }
+
+  // A turn runs server-side without this view's stream: read the session back until it ends,
+  // then show its record.
+  async function watch(sessionId: string, generation: number): Promise<void> {
+    let pause = reconcilePause;
+
+    for (;;) {
+      await sleep(pause);
+
+      if (generation !== view) {
+        return;
+      }
+
+      try {
+        const detail = await readSession(sessionId);
+
+        if (generation !== view) {
+          return;
+        }
+
+        if (!detail.turn_active) {
+          setState({
+            status: "idle",
+            cancelling: false,
+            messages: detail.messages,
+            usage: usageOf(detail.context) ?? state.usage
+          });
+
+          return;
+        }
+      } catch (error) {
+        if (error instanceof TransportError && [401, 403, 404].includes(error.status)) {
+          // Gone, or no longer the caller's to read: nothing left to watch.
+          if (generation === view) {
+            setState({ status: "idle", cancelling: false });
+          }
+
+          return;
+        }
+      }
+
+      pause = Math.min(pause * 2, MAX_WATCH_PAUSE_MS);
+    }
+  }
+
+  async function runTurn(text: string, sendOptions: SendOptions): Promise<SendResolution> {
+    const generation = view;
+    const messageId = nanoid();
+    // A new conversation's id is minted here, so a send whose response is lost stays
+    // reconcilable by reading the session.
+    const sessionId = state.sessionId ?? nanoid();
+    const isNew = state.sessionId === null;
+    const attachments = sendOptions.attachments ?? [];
+    const reduction = startTurn(state.messages, userMessage(text, sendOptions.attachmentPreviews ?? []));
+    const turn: RunningTurn = {
+      controller: new AbortController(),
+      sessionId,
+      started: false,
+      cancelled: false
+    };
+    // The turn as streamed so far — what a broken stream's notice attaches to.
+    let latest = reduction;
+
+    running = turn;
+    setState({
+      status: "sending",
+      sessionId,
+      messages: reduction.messages,
+      retry: null,
+      cancelling: false,
+      notice: null
+    });
+
+    function rollBack(): void {
+      setState({
+        messages: reduction.messages.slice(0, reduction.userIndex),
+        sessionId: isNew ? null : sessionId
+      });
+    }
+
+    // No answer said whether the send landed (a network failure, a gateway's error, a cancel
+    // before the server started the turn): only the server's record can.
+    async function settleUnanswered(error: unknown): Promise<Verdict> {
+      await sleep(reconcilePause);
+
+      if (generation !== view) {
+        return "settled";
+      }
+
+      const landed = await landedOf(sessionId, messageId);
+
+      if (generation !== view) {
+        return "settled";
+      }
+
+      if (landed === false) {
+        rollBack();
+
+        if (!turn.cancelled) {
+          fail("send_never_landed", error);
+        }
+
+        return "rolled_back";
+      }
+
+      if (turn.cancelled) {
+        // The cancel dropped a request the server had in fact started: deliver it now, so the
+        // turn stops as cancelled rather than whenever it notices the dropped connection.
+        await call<CancelResponse>(`${sessionPath(sessionId)}/cancel`, { method: "POST" }).catch(() => undefined);
+      }
+
+      return await reconcile(sessionId, messageId, reduction, generation);
+    }
+
+    async function exchange(): Promise<Verdict> {
+      const body: ChatRequest = {
+        session_id: sessionId,
+        message_id: messageId,
+        message: text,
+        ...(attachments.length > 0) && { attachments },
+        ...sendOptions.context !== undefined && { context: sendOptions.context }
+      };
+      let response: Response;
+
+      try {
+        response = await adapters.transport("/chat", {
+          method: "POST",
+          body,
+          signal: turn.controller.signal
+        });
+      } catch (error) {
+        return generation === view ? await settleUnanswered(error) : "settled";
+      }
+
+      checkProtocol(response);
+
+      if (!response.ok) {
+        const refusal: unknown = await request<never>(response).catch((error: unknown) => error);
+
+        unauthorized(refusal);
+
+        // A client error, or drawboy's own refusal (it carries the protocol header — a 500
+        // included: drawboy answers before the turn records anything): the turn was never
+        // started. A gateway's 5xx says nothing about the server behind it.
+        if (response.status >= 500 && !response.headers.has(PROTOCOL_HEADER)) {
+          return generation === view ? await settleUnanswered(refusal) : "settled";
+        }
+
+        if (generation === view) {
+          rollBack();
+          fail("send_rejected", refusal);
+        }
+
+        return "rolled_back";
+      }
+
+      try {
+        const finished = await stream(response, reduction, generation, next => {
+          latest = next;
+        });
+
+        return finished || generation !== view ? "settled" : await reconcile(turn.sessionId, messageId, latest, generation);
+      } catch {
+        return generation === view ? await reconcile(turn.sessionId, messageId, latest, generation) : "settled";
+      }
+    }
+
+    let verdict: Verdict = "settled";
+
+    try {
+      verdict = await exchange();
+    } finally {
+      if (running === turn) {
+        running = null;
+      }
+
+      // A view that moved on manages its own state.
+      if (generation === view) {
+        setState({
+          status: verdict === "running" ? "observing" : "idle",
+          compacting: false,
+          retry: null,
+          cancelling: verdict === "running" && state.cancelling,
+          pendingInteraction: null,
+          answering: false
+        });
+      }
+
+      invalidate(turn.sessionId);
+    }
+
+    if (verdict === "running" && generation === view) {
+      await watch(turn.sessionId, generation);
+    }
+
+    return verdict === "rolled_back" ? "rolled_back" : "completed";
+  }
+
+  // Send the next queued message, if the view is idle.
+  function drainQueue(): void {
+    const [next, ...rest] = state.queue;
+
+    if (!next || state.status !== "idle" || state.loadingSession) {
+      return;
+    }
+
+    setState({ queue: rest });
+    void runTurn(next.text, next.options).then(drainQueue);
+  }
+
+  // Tear down the running turn for a view change: the server commits what it had.
+  function leaveView(): void {
+    view += 1;
+    running?.controller.abort();
+    running = null;
   }
 
   return {
@@ -480,336 +937,264 @@ export function createAssistantClient(
       };
     },
 
-    send: async (text, options = {}) => {
+    send: async (text, sendOptions = {}) => {
       const trimmed = text.trim();
-      const attachments = options.attachments ?? [];
-      // The session-keyed gate: THIS session's manual compaction holds its server turn lease —
-      // a send would 409 after the draft was already cleared.
-      const compactionHoldsLease
-        = state.compactingSession !== null && state.compactingSession === state.sessionId;
+      const compactionHoldsLease = state.compactingSession !== null && state.compactingSession === state.sessionId;
 
-      if (
-        state.status === "streaming"
-        || state.loadingSession
-        || state.compacting
-        || compactionHoldsLease
-        || (trimmed === "" && attachments.length === 0)
-      ) {
+      if ((trimmed === "" && (sendOptions.attachments ?? []).length === 0) || state.loadingSession || compactionHoldsLease) {
         return "refused";
       }
 
-      const { sessionId } = state;
-      // This send's identity: persisted server-side with the turn and echoed by the session
-      // detail, so a transport failure reconciles against exactly this send (never text).
-      const messageId = nanoid();
-      // View fence for the async reconciliation below: the probe spans seconds, and the user
-      // can open another session meanwhile — every state mutation after an await must first
-      // check the view generation, or A's rollback/notes would edit B's transcript.
-      const generation = openGeneration;
-
-      abortController = new AbortController();
-      const reduction = startTurn(
-        state.messages,
-        userMessage(trimmed, options.attachmentPreviews ?? [])
-      );
-
-      setState({ status: "streaming", messages: reduction.messages });
-
-      // Classification state for a pre-stream failure. Only a definite server verdict (a
-      // non-2xx) proves the turn was refused; an accepted request (2xx headers) or a raw
-      // transport failure is NOT proof — the POST may have landed, in which case the server
-      // persists the turn as interrupted, and assuming refusal would resend into a duplicate.
-      let accepted = false;
-      let rolledBack = false;
-
-      const rollback = () => {
-        rolledBack = true;
-        setState({ messages: state.messages.slice(0, -2) });
-      };
-
-      try {
-        const body = {
-          session_id: sessionId ?? undefined,
-          client_message_id: messageId,
-          message: trimmed,
-          attachments: attachments.length > 0 ? attachments : undefined,
-          context: options.context
-        };
-
-        await streamTurn(body, reduction, () => {
-          accepted = true;
-        });
-      } catch (error) {
-        if (abortController?.signal.aborted) {
-          // Deliberate cancel: the partial turn stays (the server commits it as interrupted).
-        } else if (error instanceof TransportError) {
-          // The server itself refused before the stream began (a 409 from a still-held lease,
-          // an auth failure, a validation error): nothing of the turn exists anywhere, so the
-          // optimistic messages roll back and the caller restores the draft.
-          rollback();
-
-          if (!adapters.onUnauthorized?.(error)) {
-            adapters.notify?.({ code: "send_rejected", error });
-          }
-        } else if (accepted) {
-          // 2xx received, stream died mid-way: the turn exists, and the server commits it as
-          // interrupted once it notices the disconnect. The optimistic pair stays (it matches
-          // what the transcript will show) and the stored view refreshes.
-          if (openGeneration === generation) {
-            setState({
-              messages: appendClientPart(state.messages, {
-                type: "notice",
-                code: "delivered_interrupted"
-              })
-            });
-          }
-
-          if (sessionId !== null) {
-            invalidateSession(sessionId);
-          }
-        } else {
-          // Raw transport failure before any response: result unknown. For a known session,
-          // ask the server; only a provably-absent verdict may roll back — anything else keeps
-          // the pair with an honest note. A fresh session has no id to probe (its turn_start
-          // never arrived), so it stays at "unknown"; the finally-block's session-list refresh
-          // surfaces the orphan if the server did create one.
-          const verdict = sessionId === null
-            ? "unknown"
-            : await classifySendOutcome(() => fetchDetail(sessionId), messageId, probePause);
-
-          if (openGeneration !== generation) {
-            // The viewer moved on while the probe ran: the optimistic pair died with the old
-            // view, so there is nothing to roll back or annotate here — mutating now would
-            // edit the NEW view's transcript. Refresh the probed session's cache so reopening
-            // it shows the server truth.
-            if (sessionId !== null) {
-              invalidateSession(sessionId);
-            }
-          } else if (verdict === "absent") {
-            rollback();
-            adapters.notify?.({ code: "send_never_landed", error });
-          } else {
-            setState({
-              messages: appendClientPart(state.messages, {
-                type: "notice",
-                code: verdict === "active" ? "turn_still_running" : "outcome_unknown"
-              })
-            });
-
-            if (sessionId !== null) {
-              invalidateSession(sessionId);
-            }
-          }
-        }
-      } finally {
-        // The turn is over: settle spinners, and drop a card the turn tore out from under (the
-        // parked tool has already resolved as interrupted server-side). The spinner settlement
-        // is unconditional — the composer must never stay locked — but the transcript
-        // finalization applies only while the originating view is still up.
+      if (state.status !== "idle") {
         setState({
-          status: "idle",
-          compacting: false,
-          pendingInteraction: null,
-          messages: openGeneration === generation ? finalizeTurn(state.messages) : state.messages
+          queue: [
+            ...state.queue,
+            {
+              id: nanoid(),
+              text: trimmed,
+              options: sendOptions
+            }
+          ]
         });
-        // Sends are single-flight (`status === "streaming"` refuses re-entry), so this clear
-        // cannot race another send's controller.
-        // eslint-disable-next-line require-atomic-updates -- single-flight by the status gate
-        abortController = null;
-        // The turn changed the session list (a new session, or a bumped updated_at).
-        invalidateSessions();
+
+        return "queued";
       }
 
-      return rolledBack ? "rolled_back" : "completed";
+      const resolution = await runTurn(trimmed, sendOptions);
+
+      drainQueue();
+
+      return resolution;
     },
 
-    cancel: () => {
-      abortController?.abort();
+    dequeue: id => {
+      setState({ queue: state.queue.filter(message => message.id !== id) });
+    },
+
+    cancel: async () => {
+      if (state.status === "idle" || state.cancelling) {
+        return [];
+      }
+
+      const withdrawn = state.queue;
+      const turn = running;
+
+      setState({ cancelling: true, queue: [] });
+
+      if (turn && !turn.started) {
+        // The server has not started the turn (or its start is lost in flight): dropping the
+        // request is the whole cancel; whether it landed is read back.
+        turn.cancelled = true;
+        turn.controller.abort();
+
+        return withdrawn;
+      }
+
+      const sessionId = turn?.sessionId ?? state.sessionId;
+
+      if (sessionId === null) {
+        return withdrawn;
+      }
+
+      try {
+        await call<CancelResponse>(`${sessionPath(sessionId)}/cancel`, { method: "POST" });
+      } catch (error) {
+        fail("cancel_failed", error);
+
+        if (turn) {
+          // Dropping the stream still ends the turn server-side.
+          turn.controller.abort();
+        } else if (state.sessionId === sessionId) {
+          setState({ cancelling: false });
+        }
+      }
+
+      return withdrawn;
     },
 
     newSession: () => {
-      abortController?.abort();
-      openGeneration += 1;
-      setState({
-        sessionId: null,
-        messages: [],
-        usage: null,
-        compacting: false,
-        loadingSession: false,
-        pendingInteraction: null
-      });
+      leaveView();
+      setState(viewReset());
     },
 
     openSession: async id => {
-      abortController?.abort();
-      openGeneration += 1;
-      const generation = openGeneration;
-
-      // The gate goes up synchronously: until the load lands, `sessionId` still names the
-      // previous session and the composer must not send. The stream-owned `compacting` display
-      // flag resets with its view; `compactingSession` deliberately does NOT — its owner is a
-      // session, not a view.
-      setState({ loadingSession: true, compacting: false });
-
-      try {
-        const detail = await fetchDetail(id);
-
-        if (generation !== openGeneration) {
-          // Superseded by a newer selection or a reset — which owns the gate now.
-          return;
-        }
-
-        setState({
-          sessionId: detail.id,
-          messages: detail.messages,
-          usage: detail.context.tokens !== null && detail.context.window !== null
-            ? {
-                used: detail.context.tokens,
-                max: detail.context.window,
-                source: "reported"
-              }
-            : null,
-          compacting: false,
-          loadingSession: false,
-          pendingInteraction: null
-        });
-      } catch (error) {
-        const expired = adapters.onUnauthorized?.(error) ?? false;
-
-        if (generation === openGeneration) {
-          setState({ loadingSession: false });
-
-          if (!expired) {
-            adapters.notify?.({ code: "session_load_failed", error });
-          }
-        }
-      }
-    },
-
-    answerInteraction: response => {
-      const pending = state.pendingInteraction;
-
-      if (!pending) {
+      if (id === state.sessionId && state.status !== "idle") {
+        // The view already shows this session live.
         return;
       }
 
-      const sessionAtSend = state.sessionId;
+      leaveView();
 
-      // Clear synchronously — the card must not accept a second click while the POST runs.
-      setState({ pendingInteraction: null });
-      requestJson(adapters, `/interactions/${encodeURIComponent(pending.id)}`, {
-        method: "POST",
-        body: response
-      }).catch((error: unknown) => {
-        if (!adapters.onUnauthorized?.(error)) {
-          adapters.notify?.({ code: "interaction_failed", error });
-        }
+      const generation = view;
 
-        // No failure means "card consumed": the server resolves a parked interaction locally
-        // or relays an unknown/stale id into silence — it never 4xxes a genuinely answered
-        // card. So EVERY failure here means the answer did not reach a broker and the server
-        // tool is still parked: restore the card for a retry, unless the conversation moved on
-        // (another card, another session) meanwhile. Should a lost-but-delivered response ever
-        // produce a second answer, the relay's idempotence swallows it.
-        if (state.pendingInteraction === null && state.sessionId === sessionAtSend) {
-          setState({ pendingInteraction: pending });
-        }
+      setState({
+        ...viewReset(),
+        sessionId: state.sessionId,
+        messages: state.messages,
+        loadingSession: true
       });
+
+      let detail: SessionDetail;
+
+      try {
+        detail = adapters.sessionCache
+          ? await adapters.sessionCache.fetchSession(id)
+          : await readSession(id);
+      } catch (error) {
+        if (generation === view) {
+          setState({ loadingSession: false });
+          fail("session_load_failed", error);
+        }
+
+        return;
+      }
+
+      if (generation !== view) {
+        return;
+      }
+
+      setState({
+        sessionId: detail.id,
+        messages: detail.messages,
+        usage: usageOf(detail.context),
+        loadingSession: false,
+        status: detail.turn_active ? "observing" : "idle"
+      });
+
+      if (detail.turn_active) {
+        await watch(detail.id, generation);
+        drainQueue();
+      }
+    },
+
+    answerInteraction: async answer => {
+      const pending = state.pendingInteraction;
+      const { sessionId } = state;
+
+      if (!pending || sessionId === null || state.answering) {
+        return;
+      }
+
+      // The card stays, inert, while the answer travels — a second answer cannot start.
+      setState({ answering: true });
+
+      try {
+        await call<AnswerResponse>(
+          `${sessionPath(sessionId)}/interactions/${encodeURIComponent(pending.id)}`,
+          { method: "POST", body: answer }
+        );
+
+        if (state.pendingInteraction?.id === pending.id) {
+          setState({ pendingInteraction: null, answering: false });
+        }
+      } catch (error) {
+        // A card that no longer waits (409) is gone for good; otherwise the answer never
+        // arrived and the tool still waits: the card stays for another try, drafts intact.
+        const stale = error instanceof TransportError && error.status === 409;
+
+        if (state.pendingInteraction?.id === pending.id) {
+          setState(stale ? { pendingInteraction: null, answering: false } : { answering: false });
+        }
+
+        fail("interaction_failed", error);
+      }
     },
 
     compactSession: async () => {
       const { sessionId } = state;
 
-      // `loadingSession` blocks too: mid-switch, `sessionId` still names the outgoing session —
-      // compacting it would race the incoming view exactly like a send would. Manual compaction
-      // is single-flight (`compactingSession !== null`), which keeps the session-keyed release
-      // below exact.
-      if (
-        sessionId === null
-        || state.status === "streaming"
-        || state.compacting
-        || state.compactingSession !== null
-        || state.loadingSession
-      ) {
+      if (sessionId === null || state.status !== "idle" || state.compactingSession !== null || state.loadingSession) {
         return;
       }
 
-      // Compaction is a summarizer LLM call — seconds, plenty of time to switch sessions. The
-      // RESULT belongs to the SESSION, exactly like the gate: it applies whenever the viewer is
-      // back on that session; applying to a different session is what the sessionId fence
-      // prevents — in that case the session's cached detail is invalidated instead.
       setState({ compactingSession: sessionId });
 
       try {
-        const result = await requestJson<CompactResponse>(
-          adapters,
-          `/sessions/${encodeURIComponent(sessionId)}/compact`,
-          { method: "POST" }
-        );
+        const result = await call<CompactResponse>(`${sessionPath(sessionId)}/compact`, { method: "POST" });
+
+        invalidate(sessionId);
 
         if (state.sessionId !== sessionId) {
-          invalidateSession(sessionId);
-
           return;
         }
 
-        if (result.compacted && result.messages && result.context) {
+        if (result.compacted && result.mode !== null) {
+          const seam: UiMessage = result.memo === null
+            ? { role: "compaction", mode: result.mode }
+            : {
+                role: "compaction",
+                mode: result.mode,
+                memo: result.memo
+              };
+
           setState({
-            messages: result.messages,
-            usage: {
-              used: result.context.tokens,
-              max: result.context.window,
-              source: result.context.source
-            }
+            messages: [...state.messages, seam],
+            usage: usageOf(result.context) ?? state.usage
           });
         } else {
-          adapters.notify?.({ code: "compact_noop" });
+          raise({ code: "compact_noop" });
         }
       } catch (error) {
-        if (!adapters.onUnauthorized?.(error) && state.sessionId === sessionId) {
-          adapters.notify?.({ code: "compact_failed", error });
+        if (state.sessionId === sessionId) {
+          fail("compact_failed", error);
         }
       } finally {
-        // Session-keyed release: only this request's own settlement frees the gate (single-
-        // flight makes the equality exact) — regardless of which view is open by now, because
-        // the server lease it mirrors is released exactly here too.
         if (state.compactingSession === sessionId) {
           setState({ compactingSession: null });
         }
       }
     },
 
-    fetchStatus: () => requestJson<AssistantStatus>(adapters, "/status", { method: "GET" }),
-
-    fetchSessions: async () => {
-      const body = await requestJson<{ sessions: SessionSummary[] }>(adapters, "/sessions", {
-        method: "GET"
-      });
-
-      return body.sessions;
-    },
-
-    fetchConfig: () => requestJson<ConfigResponse>(adapters, "/config", { method: "GET" }),
-
-    setActiveProvider: provider => requestJson<ConfigResponse>(adapters, "/config/state", {
-      method: "PUT",
-      body: { active: provider }
-    }),
-
     deleteSession: async id => {
-      await requestJson<void>(adapters, `/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
-      invalidateSessions();
+      try {
+        await call<undefined>(sessionPath(id), { method: "DELETE" });
+      } catch (error) {
+        fail("delete_failed", error);
+
+        return false;
+      }
+
+      invalidate(id);
 
       if (state.sessionId === id) {
-        openGeneration += 1;
-        setState({
-          sessionId: null,
-          messages: [],
-          usage: null,
-          compacting: false,
-          loadingSession: false,
-          pendingInteraction: null
-        });
+        leaveView();
+        setState(viewReset());
+      }
+
+      return true;
+    },
+
+    refreshStatus: async () => {
+      try {
+        const report = await call<AssistantStatus>("/status", { method: "GET" });
+
+        setState({ assistant: report });
+
+        return report;
+      } catch {
+        return null;
+      }
+    },
+
+    fetchSessions: async (cursor, limit) => {
+      const query = new URLSearchParams();
+
+      if (cursor !== undefined) {
+        query.set("cursor", cursor);
+      }
+
+      if (limit !== undefined) {
+        query.set("limit", String(limit));
+      }
+
+      const suffix = query.size > 0 ? `?${query.toString()}` : "";
+
+      return await call<SessionList>(`/sessions${suffix}`, { method: "GET" });
+    },
+
+    dismissNotice: () => {
+      if (state.notice !== null) {
+        setState({ notice: null });
       }
     }
   };

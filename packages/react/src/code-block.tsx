@@ -10,6 +10,11 @@ import { useEffect, useState } from "react";
 
 import { useAssistantLocale } from "./context";
 
+/**
+ * The language every highlighter treats as plain text (shiki, highlight.js, Prism).
+ */
+const PLAIN = "text";
+
 export interface CodeBlockProps {
   code: string;
   language?: string;
@@ -21,7 +26,8 @@ export interface CodeBlockProps {
   /**
    * Marks code inside a still-streaming message: it stays expanded while the user watches it
    * grow, then folds on its own once the message settles (the reasoning disclosure's
-   * convention). Manual toggling works at any time — the effect only acts on transitions.
+   * convention) — and it is highlighted once, when it settles, rather than on every token.
+   * Manual toggling works at any time — the effect only acts on transitions.
    */
   live?: boolean;
   /**
@@ -60,7 +66,7 @@ export function CodeBlock({
       data-language={labeled && language ? language : undefined}
       expandCodeLabel={locale.codeExpand}
       expanded={expanded}
-      language={language}
+      language={live ? PLAIN : language}
       maxCollapsedHeight={maxHeight}
       withExpandButton={collapsible}
       onExpandedChange={setExpanded}

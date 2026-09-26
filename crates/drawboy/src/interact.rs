@@ -1,177 +1,130 @@
-//! The interaction bridge: tools that park mid-turn on a user decision.
+//! Interactions: a turn parked on a human decision.
 //!
-//! Two tools speak it — [`AskQuestion`] (the model asks clarifying questions on a card) and
-//! [`RequiresApproval`] (a mutating tool waits for the user's confirmation before executing).
-//! The tool's `call` future registers a oneshot with the [`InteractionBroker`], emits a
-//! [`Frame::InteractionRequest`] over the turn's frame stream, and awaits the answer — rig's
-//! multi-turn stream is simply parked on the pending tool future, so the turn stays alive and
-//! continues in place once the user responds.
-//!
-//! The wait is unbounded (a human decision has no legitimate deadline); the escapes are the user
-//! resolving the card, or the turn's frame channel closing (SSE disconnect — the turn's one
-//! cancellation signal). The answer arrives through the host kit's interactions endpoint,
-//! relayed across replicas by the host's `InteractionRelay` (the broker itself is
-//! process-local).
+//! Two decisions exist (PROTOCOL.md §5): an **approval** — a tool registered as needing approval
+//! waits for the user's yes/no before it runs (the turn engine parks it) — and a **question** —
+//! the model, or a host tool, asks clarifying questions on a card ([`AskQuestion`],
+//! [`crate::ToolContext::ask`]). A park registers with the process-local [`InteractionBroker`],
+//! announces itself with an `interaction_request` frame, and waits — unbounded, because a human
+//! decision has no legitimate deadline; the escapes are an answer, the client's stream going
+//! away, or the turn being cancelled. Answers arrive over REST on whichever replica the load
+//! balancer picks; the host kit resolves them here or relays them to the replica holding the park.
 
-use std::collections::{HashMap, VecDeque};
-use std::future::Future;
-use std::pin::Pin;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::frame::{Frame, InteractionKind};
-use crate::tool::Tool;
+use crate::sink::{FrameSink, TurnCancel};
+use crate::tool::{Tool, ToolContext, ToolEffect};
+use crate::transcript::InterruptReason;
 
-/// Re-arms this turn's session lease and answers whether the turn is still current — injected
-/// by the host, which owns the store. [`RequiresApproval`] calls it the moment an approval
-/// arrives, before the wrapped tool executes: an approval card can be answered long after the
-/// turn's lease lapsed, and a turn that was superseded must not execute a mutation whose
-/// transcript record would be discarded by the successor's fence (the mutation would happen
-/// invisibly). The probe is a fenced *renewal*, not a read — a bare check would leave the
-/// mutation's whole runtime open to a successor's claim; re-leasing closes that window. Same
-/// semantics as the commit fence: expiry alone is fine — only a *successor's claim* revokes
-/// the turn.
-pub type LeaseProbe = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
-
-/// A probe for hosts without a lease concept (tests, single-shot embeddings): always current.
-pub fn always_current_lease() -> LeaseProbe {
-    Arc::new(|| Box::pin(async { true }))
+/// One clarifying question (PROTOCOL.md §5.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub question: String,
+    /// Concrete candidate answers; empty for free text only (the card always adds a free-text
+    /// choice of its own).
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
 }
 
-/// The marker key a denied approval's error value carries alongside `error`, so the turn loop
-/// (and the stored-transcript derivation) can classify the result as *denied* rather than a
-/// generic tool failure — never a substring scan over the message.
-pub(crate) const DENIED_KEY: &str = "denied";
-
-/// Wall-clock accounting of the time a turn spends parked on a human decision (an approval or
-/// question card). One per turn, shared between the interaction tools — which hold an
-/// [`InteractionPause`] guard across each park — and the turn loop, which extends the pending
-/// tool poll's allowance by [`Self::total`]: a human decision has no legitimate deadline (the
-/// park already self-cancels on disconnect), so charging the wait against the executing tool's
-/// budget would abort legitimately slow approvals — and record a false "may have executed"
-/// verdict for a mutation whose approval never arrived.
-#[derive(Clone, Default)]
-pub struct InteractionPauses {
-    inner: Arc<Mutex<PauseClock>>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
-#[derive(Default)]
-struct PauseClock {
-    /// Folded time of completed parks.
-    total: Duration,
-    /// Live parks (tools run sequentially, so >1 is theoretical; the count keeps the arithmetic
-    /// exact regardless).
-    depth: usize,
-    /// When the outermost live park began.
-    since: Option<Instant>,
+/// The user's answer to one question.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub question: String,
+    pub selected: Vec<String>,
 }
 
-impl InteractionPauses {
-    pub fn new() -> Self {
-        Self::default()
-    }
+/// A user's answer to a parked interaction, as the answer endpoint received it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InteractionAnswer {
+    Approval { approved: bool },
+    Question { answers: Vec<Answer> },
+}
 
-    /// Total parked time so far, INCLUDING a live park — monotone within a turn, which is what
-    /// lets the turn loop's allowance (`budget + total()`) grow in lockstep while the user is
-    /// still deciding.
-    pub fn total(&self) -> Duration {
-        let clock = self.inner.lock().expect("interaction pause clock poisoned");
-        clock.total + clock.since.map(|since| since.elapsed()).unwrap_or_default()
-    }
-
-    /// Whether a park is live right now — the turn loop coarsens its wakeups while one is.
-    pub fn active(&self) -> bool {
-        self.inner
-            .lock()
-            .expect("interaction pause clock poisoned")
-            .depth
-            > 0
-    }
-
-    /// Begin a park; the time is uncharged until the guard drops.
-    fn begin_pause(&self) -> InteractionPause {
-        let mut clock = self.inner.lock().expect("interaction pause clock poisoned");
-        clock.depth += 1;
-        if clock.since.is_none() {
-            clock.since = Some(Instant::now());
+impl InteractionAnswer {
+    pub fn kind(&self) -> InteractionKind {
+        match self {
+            InteractionAnswer::Approval { .. } => InteractionKind::Approval,
+            InteractionAnswer::Question { .. } => InteractionKind::Question,
         }
-        InteractionPause {
-            pauses: self.clone(),
+    }
+
+    /// The answer's wire form — exactly what [`Self::parse`] accepts.
+    pub fn to_value(&self) -> Value {
+        match self {
+            InteractionAnswer::Approval { approved } => json!({ "approved": approved }),
+            InteractionAnswer::Question { answers } => json!({ "answers": answers }),
+        }
+    }
+
+    /// Parse an answer body strictly: exactly `{"approved": <bool>}` or exactly
+    /// `{"answers": [{"question": <string>, "selected": [<string>…]}…]}`. Anything else is refused
+    /// (a stringly `"true"` must never be read as a denial, nor a typo as an answer).
+    pub fn parse(body: &Value) -> Result<Self, String> {
+        let Some(object) = body.as_object() else {
+            return Err("the answer must be a JSON object".into());
+        };
+        match (object.get("approved"), object.get("answers"), object.len()) {
+            (Some(Value::Bool(approved)), None, 1) => Ok(InteractionAnswer::Approval {
+                approved: *approved,
+            }),
+            (Some(_), None, 1) => Err("'approved' must be a boolean".into()),
+            (None, Some(answers), 1) => serde_json::from_value::<Vec<Answer>>(answers.clone())
+                .map(|answers| InteractionAnswer::Question { answers })
+                .map_err(|error| format!("'answers' is malformed: {error}")),
+            _ => Err(
+                "the answer must be exactly {\"approved\": bool} or {\"answers\": [...]}".into(),
+            ),
         }
     }
 }
 
-/// A live park: folds its parked time into the clock on drop — any exit (answer, disconnect,
-/// cancellation of the whole park) ends the pause.
-struct InteractionPause {
-    pauses: InteractionPauses,
+/// What resolving an answer found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// The parked interaction on this replica received the answer.
+    Delivered,
+    /// No interaction with that id is parked here for that session — it is parked on another
+    /// replica, already resolved, or gone.
+    NotHere,
+    /// The interaction is parked here, but the answer is for the other kind of card.
+    KindMismatch,
 }
 
-impl Drop for InteractionPause {
-    fn drop(&mut self) {
-        let mut clock = self
-            .pauses
-            .inner
-            .lock()
-            .expect("interaction pause clock poisoned");
-        clock.depth -= 1;
-        if clock.depth == 0
-            && let Some(since) = clock.since.take()
-        {
-            clock.total += since.elapsed();
-        }
-    }
+/// One interaction parked on this replica.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingInteraction {
+    pub id: String,
+    pub session_id: String,
+    pub kind: InteractionKind,
 }
 
-/// The queue of announced-but-unsettled tool call ids, in announcement order. rig executes a
-/// round's calls sequentially in that order inside the stream poll, so the queue **front** is
-/// the currently-executing call — which is how a parked interaction tool learns its own call id
-/// (rig's dyn tool interface hands a tool only its arguments). The turn loop pushes on
-/// announcement and pops on result; outside a turn (unit tests, bare tool calls) the queue is
-/// empty and the binding degrades to `None`.
-#[derive(Clone, Default)]
-pub struct ExecutionCursor(Arc<Mutex<VecDeque<String>>>);
-
-impl ExecutionCursor {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn announce(&self, call_id: String) {
-        self.0
-            .lock()
-            .expect("execution cursor poisoned")
-            .push_back(call_id);
-    }
-
-    pub(crate) fn settle(&self, call_id: &str) {
-        let mut queue = self.0.lock().expect("execution cursor poisoned");
-        if let Some(position) = queue.iter().position(|id| id == call_id) {
-            queue.remove(position);
-        }
-    }
-
-    /// The call executing right now, when determinate.
-    pub fn current(&self) -> Option<String> {
-        self.0
-            .lock()
-            .expect("execution cursor poisoned")
-            .front()
-            .cloned()
-    }
+struct Parked {
+    session_id: String,
+    kind: InteractionKind,
+    sender: oneshot::Sender<InteractionAnswer>,
 }
 
-/// The process-local registry of parked interactions. One per process, shared across sessions —
-/// ids are process-unique opaque strings (the broker mints UUID-formatted ones), so there is
-/// nothing to scope.
+/// The process-local registry of parked interactions.
 #[derive(Default)]
 pub struct InteractionBroker {
-    pending: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    parked: Mutex<HashMap<String, Parked>>,
 }
 
 impl InteractionBroker {
@@ -179,140 +132,196 @@ impl InteractionBroker {
         Self::default()
     }
 
-    /// Register a new pending interaction; the tool awaits the receiver.
-    fn begin(&self) -> (String, oneshot::Receiver<Value>) {
-        let (sender, receiver) = oneshot::channel();
-        let id = Uuid::new_v4().to_string();
-        self.pending
-            .lock()
-            .expect("interaction broker lock poisoned")
-            .insert(id.clone(), sender);
-        (id, receiver)
-    }
-
-    /// Resolve a pending interaction with the user's response. `false` when the id is unknown
-    /// here — already resolved, abandoned, or parked on another replica.
-    pub fn resolve(&self, id: &str, response: Value) -> bool {
-        let sender = self
-            .pending
-            .lock()
-            .expect("interaction broker lock poisoned")
-            .remove(id);
-        match sender {
-            Some(sender) => sender.send(response).is_ok(),
-            None => false,
+    /// Hand `answer` to the interaction `id` parked for `session_id`. An interaction parked for a
+    /// different session reads as [`Resolution::NotHere`] — an id is not a capability.
+    pub fn resolve(&self, session_id: &str, id: &str, answer: InteractionAnswer) -> Resolution {
+        let mut parked = self.parked.lock().expect("interaction broker poisoned");
+        let Some(entry) = parked.get(id) else {
+            return Resolution::NotHere;
+        };
+        if entry.session_id != session_id {
+            return Resolution::NotHere;
+        }
+        if entry.kind != answer.kind() {
+            return Resolution::KindMismatch;
+        }
+        let entry = parked.remove(id).expect("entry checked above");
+        match entry.sender.send(answer) {
+            Ok(()) => Resolution::Delivered,
+            // The waiter is being torn down right now; the answer arrived too late.
+            Err(_) => Resolution::NotHere,
         }
     }
 
-    /// Drop a pending interaction (the waiting tool gave up); a late answer then reads as
-    /// unknown.
-    fn abandon(&self, id: &str) {
-        self.pending
+    /// Every interaction parked here — what a relay listener rescans for after reconnecting.
+    pub fn pending(&self) -> Vec<PendingInteraction> {
+        self.parked
             .lock()
-            .expect("interaction broker lock poisoned")
+            .expect("interaction broker poisoned")
+            .iter()
+            .map(|(id, entry)| PendingInteraction {
+                id: id.clone(),
+                session_id: entry.session_id.clone(),
+                kind: entry.kind,
+            })
+            .collect()
+    }
+
+    fn register(
+        &self,
+        session_id: &str,
+        kind: InteractionKind,
+    ) -> (String, oneshot::Receiver<InteractionAnswer>) {
+        let (sender, receiver) = oneshot::channel();
+        let id = Uuid::new_v4().to_string();
+        self.parked
+            .lock()
+            .expect("interaction broker poisoned")
+            .insert(
+                id.clone(),
+                Parked {
+                    session_id: session_id.to_owned(),
+                    kind,
+                    sender,
+                },
+            );
+        (id, receiver)
+    }
+
+    fn withdraw(&self, id: &str) {
+        self.parked
+            .lock()
+            .expect("interaction broker poisoned")
             .remove(id);
     }
-
-    #[cfg(test)]
-    fn pending_count(&self) -> usize {
-        self.pending
-            .lock()
-            .expect("interaction broker lock poisoned")
-            .len()
-    }
 }
 
-/// The turn-scoped collaborators every interaction tool shares: the broker its parks register
-/// with, the frame stream its cards ride, the pause clock that keeps parked time uncharged,
-/// and the cursor that names the executing call. One per turn; the host clones it into each
-/// interaction tool it constructs.
-#[derive(Clone)]
-pub struct InteractionContext {
-    pub broker: Arc<InteractionBroker>,
-    pub frames: mpsc::Sender<Frame>,
-    pub pauses: InteractionPauses,
-    pub cursor: ExecutionCursor,
-}
-
-/// Deregisters the pending entry on drop — the single owner of broker cleanup for one park.
-/// A park can end without ever reaching an explicit exit path: the whole tool future is
-/// cancelled when the turn aborts at a poll boundary, and a dropped receiver must take its
-/// sender entry with it, or the broker map grows forever (and a late answer "resolves" into
-/// nowhere). After a normal resolution the entry is already gone and the drop is a no-op.
-struct Deregister<'a> {
+/// Withdraws a registration on drop — the single owner of broker cleanup for one park, whatever
+/// ends it (an answer, a disconnect, the whole call future being dropped).
+struct Registration<'a> {
     broker: &'a InteractionBroker,
     id: String,
 }
 
-impl Drop for Deregister<'_> {
+impl Drop for Registration<'_> {
     fn drop(&mut self) {
-        self.broker.abandon(&self.id);
+        self.broker.withdraw(&self.id);
     }
 }
 
-/// Park until the user resolves the interaction (the receiver) or the turn's frame channel
-/// closes (SSE disconnect). The error string is model-facing. The park holds an
-/// [`InteractionPause`], so the turn loop's tool budget stops charging while the human decides;
-/// broker cleanup on every exit belongs to the caller's [`Deregister`] guard.
-async fn await_user(
-    context: &InteractionContext,
-    receiver: oneshot::Receiver<Value>,
-) -> Result<Value, &'static str> {
-    let _pause = context.pauses.begin_pause();
-    tokio::select! {
-        response = receiver => response.map_err(|_| "the interaction was cancelled"),
-        _ = context.frames.closed() => Err("the user's client disconnected before responding"),
+/// Wall-clock accounting of the time one tool call spends parked on the user. The engine extends
+/// the call's runtime budget by it: a human decision has no deadline, so charging the wait
+/// against the tool would abort slow approvals — and record a false "may have executed" verdict
+/// for a tool whose approval never came.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ParkClock(Arc<Mutex<ClockState>>);
+
+#[derive(Debug, Default)]
+struct ClockState {
+    total: Duration,
+    since: Option<Instant>,
+}
+
+impl ParkClock {
+    /// Parked time so far, including a park in progress.
+    pub(crate) fn parked(&self) -> Duration {
+        let state = self.0.lock().expect("park clock poisoned");
+        state.total + state.since.map(|since| since.elapsed()).unwrap_or_default()
+    }
+
+    /// Whether a park is in progress.
+    pub(crate) fn parking(&self) -> bool {
+        self.0.lock().expect("park clock poisoned").since.is_some()
+    }
+
+    fn begin(&self) -> ParkSpan {
+        self.0.lock().expect("park clock poisoned").since = Some(Instant::now());
+        ParkSpan(self.clone())
     }
 }
 
-/// Emit the interaction request; a send failure means the client is already gone. Returns the
-/// executing call id the request was bound to (reused by the resolved frame).
-async fn request_interaction(
-    context: &InteractionContext,
-    id: &str,
+/// A park in progress; folds its time into the clock on drop.
+struct ParkSpan(ParkClock);
+
+impl Drop for ParkSpan {
+    fn drop(&mut self) {
+        let mut state = (self.0).0.lock().expect("park clock poisoned");
+        if let Some(since) = state.since.take() {
+            state.total += since.elapsed();
+        }
+    }
+}
+
+/// Why a park ended without an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InteractionError {
+    #[error("the user's client disconnected before answering")]
+    ClientGone,
+    #[error("the turn ended before the user answered")]
+    TurnEnded(InterruptReason),
+}
+
+/// Everything one park needs from its turn.
+pub(crate) struct ParkSite<'a> {
+    pub(crate) broker: &'a InteractionBroker,
+    pub(crate) frames: &'a FrameSink,
+    pub(crate) cancel: &'a TurnCancel,
+    pub(crate) clock: &'a ParkClock,
+    pub(crate) session_id: &'a str,
+    pub(crate) tool_call_id: &'a str,
+}
+
+/// Park until the user answers: register, announce the card, wait (uncharged against the call's
+/// budget), and announce the resolution. The broker registration is withdrawn on every exit.
+pub(crate) async fn park(
+    site: ParkSite<'_>,
     kind: InteractionKind,
     name: &str,
     payload: Value,
-) -> Result<Option<String>, ()> {
-    let tool_call_id = context.cursor.current();
-    context
-        .frames
+) -> Result<InteractionAnswer, InteractionError> {
+    let (id, receiver) = site.broker.register(site.session_id, kind);
+    let _registration = Registration {
+        broker: site.broker,
+        id: id.clone(),
+    };
+    site.frames
         .send(Frame::InteractionRequest {
-            id: id.to_owned(),
-            tool_call_id: tool_call_id.clone(),
+            id: id.clone(),
+            tool_call_id: site.tool_call_id.to_owned(),
             kind,
             name: name.to_owned(),
             payload,
         })
         .await
-        .map(|()| tool_call_id)
-        .map_err(|_| ())
-}
-
-/// Announce that the park settled (an answer arrived) — clears the card in every view before
-/// the tool's outcome frame lands. Best-effort: a gone client has no card to clear.
-async fn announce_resolved(context: &InteractionContext, id: &str, tool_call_id: Option<String>) {
-    let _ = context
+        .map_err(|_| InteractionError::ClientGone)?;
+    let answer = {
+        let _span = site.clock.begin();
+        tokio::select! {
+            answer = receiver => answer.map_err(|_| InteractionError::ClientGone)?,
+            _ = site.frames.closed() => return Err(InteractionError::ClientGone),
+            _ = site.cancel.cancelled() => {
+                let reason = site.cancel.reason().map(InterruptReason::from).unwrap_or(InterruptReason::Cancelled);
+                return Err(InteractionError::TurnEnded(reason));
+            }
+        }
+    };
+    // Best-effort: a gone client has no card to clear.
+    let _ = site
         .frames
         .send(Frame::InteractionResolved {
-            id: id.to_owned(),
-            tool_call_id,
+            id,
+            tool_call_id: site.tool_call_id.to_owned(),
         })
         .await;
+    Ok(answer)
 }
 
-/// The `ask_question` tool: clarifying questions rendered as an interactive card. The answers
-/// come back as the tool result, so the model reads them exactly where it asked.
-pub struct AskQuestion {
-    context: InteractionContext,
-}
+/// The `ask_question` tool: clarifying questions on an interactive card. The answers come back as
+/// the tool's output, so the model reads them exactly where it asked.
+pub struct AskQuestion;
 
 impl AskQuestion {
     pub const NAME: &'static str = "ask_question";
-
-    pub fn new(context: InteractionContext) -> Self {
-        Self { context }
-    }
 }
 
 #[async_trait]
@@ -343,6 +352,7 @@ impl Tool for AskQuestion {
                         "properties": {
                             "question": {
                                 "type": "string",
+                                "minLength": 1,
                                 "description": "Question text (in the user's language), shown to the user verbatim.",
                             },
                             "options": {
@@ -351,7 +361,7 @@ impl Tool for AskQuestion {
                                 "items": {
                                     "type": "object",
                                     "properties": {
-                                        "label": { "type": "string", "description": "Option text shown to the user." },
+                                        "label": { "type": "string", "minLength": 1, "description": "Option text shown to the user." },
                                         "description": { "type": "string", "description": "Optional secondary note shown under the label." },
                                     },
                                     "required": ["label"],
@@ -374,219 +384,50 @@ impl Tool for AskQuestion {
         })
     }
 
-    async fn call(&self, input: Value) -> Value {
-        let questions = match normalize_questions(&input) {
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::ReadOnly
+    }
+
+    /// The shapes models habitually emit instead of the schema's: `multiSelect`, options as bare
+    /// strings, and whitespace around labels. All lossless.
+    fn prepare_arguments(&self, mut input: Value) -> Value {
+        let Some(questions) = input.get_mut("questions").and_then(Value::as_array_mut) else {
+            return input;
+        };
+        for question in questions.iter_mut().filter_map(Value::as_object_mut) {
+            if let Some(multi) = question.remove("multiSelect") {
+                question.entry("multi_select").or_insert(multi);
+            }
+            if let Some(Value::String(text)) = question.get_mut("question") {
+                *text = text.trim().to_owned();
+            }
+            if let Some(options) = question.get_mut("options").and_then(Value::as_array_mut) {
+                for option in options.iter_mut() {
+                    match option {
+                        Value::String(label) => *option = json!({ "label": label.trim() }),
+                        Value::Object(fields) => {
+                            if let Some(Value::String(label)) = fields.get_mut("label") {
+                                *label = label.trim().to_owned();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        input
+    }
+
+    async fn call(&self, input: Value, context: &ToolContext) -> Value {
+        // The engine validated the input against the schema before calling.
+        let questions: Vec<Question> = match serde_json::from_value(input["questions"].clone()) {
             Ok(questions) => questions,
-            Err(message) => return json!({ "error": message }),
+            Err(error) => return json!({ "error": format!("invalid questions: {error}") }),
         };
-        let (id, receiver) = self.context.broker.begin();
-        let _deregister = Deregister {
-            broker: &self.context.broker,
-            id: id.clone(),
-        };
-        let Ok(tool_call_id) = request_interaction(
-            &self.context,
-            &id,
-            InteractionKind::Question,
-            Self::NAME,
-            json!({ "questions": questions }),
-        )
-        .await
-        else {
-            return json!({ "error": "the user's client disconnected before the question could be shown" });
-        };
-        match await_user(&self.context, receiver).await {
-            // The card answers with {"answers": [{question, selected: [...]}]} in question order.
-            Ok(response) => {
-                announce_resolved(&self.context, &id, tool_call_id).await;
-                response
-            }
-            Err(message) => json!({ "error": message }),
+        match context.ask(questions).await {
+            Ok(answers) => json!({ "answers": answers }),
+            Err(error) => json!({ "error": error.to_string() }),
         }
-    }
-}
-
-/// Wrap a mutating tool so its execution waits for the user's explicit approval. The card shows
-/// the pending action (tool name + arguments); denial returns an error result the model is told
-/// to treat as final, marked `denied` so the wire classifies it distinctly.
-pub struct RequiresApproval {
-    inner: Box<dyn Tool>,
-    /// The inner description plus the approval notice, composed once (the trait hands out
-    /// `&str`).
-    description: String,
-    context: InteractionContext,
-    /// See [`LeaseProbe`]: consulted after approval, before execution.
-    lease: LeaseProbe,
-}
-
-impl RequiresApproval {
-    pub fn new(inner: Box<dyn Tool>, context: InteractionContext, lease: LeaseProbe) -> Self {
-        let description = format!(
-            "{} This tool has real side effects: a confirmation card is shown to the user \
-             automatically and execution waits for their approval — you never need to ask for \
-             permission in chat first.",
-            inner.description()
-        );
-        Self {
-            inner,
-            description,
-            context,
-            lease,
-        }
-    }
-}
-
-#[async_trait]
-impl Tool for RequiresApproval {
-    fn name(&self) -> &str {
-        self.inner.name()
-    }
-
-    fn description(&self) -> &str {
-        &self.description
-    }
-
-    fn input_schema(&self) -> Value {
-        self.inner.input_schema()
-    }
-
-    fn mutating(&self) -> bool {
-        // The wrapper exists because the inner tool has real side effects — the same fact that
-        // makes the turn loop checkpoint an intent before execution (see `Tool::mutating`).
-        true
-    }
-
-    async fn call(&self, input: Value) -> Value {
-        let (id, receiver) = self.context.broker.begin();
-        let _deregister = Deregister {
-            broker: &self.context.broker,
-            id: id.clone(),
-        };
-        let Ok(tool_call_id) = request_interaction(
-            &self.context,
-            &id,
-            InteractionKind::Approval,
-            self.inner.name(),
-            input.clone(),
-        )
-        .await
-        else {
-            return json!({ "error": "the user's client disconnected; the action was NOT executed" });
-        };
-        match await_user(&self.context, receiver).await {
-            Ok(response) if response.get("approved").and_then(Value::as_bool) == Some(true) => {
-                announce_resolved(&self.context, &id, tool_call_id).await;
-                // The approval may arrive long after this turn's lease lapsed. If a successor
-                // has claimed the session since, this turn's transcript will be discarded — so
-                // the mutation must not run either: an invisible side effect is worse than a
-                // declined one. When the turn IS still current, the probe re-arms the lease,
-                // so the mutation runs under a live lease rather than in a claimable window.
-                if !(self.lease)().await {
-                    return json!({
-                        "error": "this conversation turn was superseded by a newer one before the approval arrived; the action was NOT executed — ask again in the current conversation if it is still wanted",
-                    });
-                }
-                self.inner.call(input).await
-            }
-            Ok(_) => {
-                announce_resolved(&self.context, &id, tool_call_id).await;
-                json!({
-                    "error": "The user declined this operation on the confirmation card. Do not retry it; ask the user in chat if a different approach is needed.",
-                    DENIED_KEY: true,
-                })
-            }
-            Err(message) => {
-                json!({ "error": format!("{message}; the action was NOT executed") })
-            }
-        }
-    }
-}
-
-/// Coerce the model's questions into the canonical card shape, or explain precisely what is
-/// wrong (the error becomes the tool result, so the model can self-correct in one round).
-fn normalize_questions(input: &Value) -> Result<Vec<Value>, String> {
-    let questions = input
-        .get("questions")
-        .and_then(Value::as_array)
-        .filter(|questions| !questions.is_empty())
-        .ok_or("ask_question requires a non-empty 'questions' array")?;
-
-    questions
-        .iter()
-        .enumerate()
-        .map(|(index, question)| {
-            let text = question
-                .get("question")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .ok_or(format!(
-                    "questions[{index}].question must be a non-empty string"
-                ))?;
-            let options = match question.get("options") {
-                None | Some(Value::Null) => Vec::new(),
-                Some(Value::Array(options)) => options
-                    .iter()
-                    .enumerate()
-                    .map(|(option_index, option)| {
-                        normalize_option(option).ok_or(format!(
-                            "questions[{index}].options[{option_index}] must be a string or an object with a 'label' string"
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-                Some(_) => {
-                    return Err(format!("questions[{index}].options must be an array"));
-                }
-            };
-            // Accept the snake_case schema name and the camelCase the models habitually emit.
-            let multi_select = question
-                .get("multi_select")
-                .or_else(|| question.get("multiSelect"))
-                .and_then(coerce_bool)
-                .unwrap_or(false);
-            Ok(json!({
-                "question": text,
-                "options": options,
-                "multi_select": multi_select,
-            }))
-        })
-        .collect()
-}
-
-/// One option: a plain string or `{label, description?}`.
-fn normalize_option(option: &Value) -> Option<Value> {
-    match option {
-        Value::String(label) if !label.trim().is_empty() => Some(json!({ "label": label.trim() })),
-        Value::Object(_) => {
-            let label = option
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|label| !label.is_empty())?;
-            let description = option
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|description| !description.is_empty());
-            match description {
-                Some(description) => Some(json!({ "label": label, "description": description })),
-                None => Some(json!({ "label": label })),
-            }
-        }
-        _ => None,
-    }
-}
-
-/// Booleans, plus the stringly booleans models emit.
-fn coerce_bool(value: &Value) -> Option<bool> {
-    match value {
-        Value::Bool(flag) => Some(*flag),
-        Value::String(text) => match text.trim() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        },
-        _ => None,
     }
 }
 
@@ -594,222 +435,171 @@ fn coerce_bool(value: &Value) -> Option<bool> {
 mod tests {
     use super::*;
 
-    fn context(frames: mpsc::Sender<Frame>) -> InteractionContext {
-        InteractionContext {
-            broker: Arc::new(InteractionBroker::new()),
-            frames,
-            pauses: InteractionPauses::new(),
-            cursor: ExecutionCursor::new(),
-        }
-    }
-
-    #[tokio::test]
-    async fn broker_resolves_pending_and_refuses_unknown() {
-        let broker = InteractionBroker::new();
-        let (id, receiver) = broker.begin();
-        assert!(broker.resolve(&id, json!({"approved": true})));
-        assert_eq!(receiver.await.unwrap(), json!({"approved": true}));
-        // Second resolve (and any unknown id) refuses.
-        assert!(!broker.resolve(&id, json!({})));
-        assert!(!broker.resolve("no-such-id", json!({})));
-    }
-
     #[test]
-    fn questions_normalize_and_coerce_model_variants() {
-        let normalized = normalize_questions(&json!({
-            "questions": [
-                { "question": " 用哪个应用？ ", "options": ["erp", {"label": "crm", "description": "客服系统"}], "multiSelect": "true" },
-                { "question": "自由输入？" },
-            ]
-        }))
-        .unwrap();
-        assert_eq!(normalized[0]["question"], json!("用哪个应用？"));
-        assert_eq!(normalized[0]["options"][0], json!({"label": "erp"}));
+    fn answers_parse_strictly() {
         assert_eq!(
-            normalized[0]["options"][1],
-            json!({"label": "crm", "description": "客服系统"})
+            InteractionAnswer::parse(&json!({"approved": true})),
+            Ok(InteractionAnswer::Approval { approved: true })
         );
-        assert_eq!(normalized[0]["multi_select"], json!(true));
-        assert_eq!(normalized[1]["options"], json!([]));
-        assert_eq!(normalized[1]["multi_select"], json!(false));
-
-        assert!(normalize_questions(&json!({})).is_err());
-        assert!(normalize_questions(&json!({"questions": []})).is_err());
-        assert!(
-            normalize_questions(&json!({"questions": [{"question": ""}]}))
-                .unwrap_err()
-                .contains("questions[0].question")
+        assert!(InteractionAnswer::parse(&json!({"approved": "true"})).is_err());
+        assert!(InteractionAnswer::parse(&json!({"approved": true, "extra": 1})).is_err());
+        assert!(InteractionAnswer::parse(&json!([])).is_err());
+        assert_eq!(
+            InteractionAnswer::parse(
+                &json!({"answers": [{"question": "Which?", "selected": ["erp"]}]})
+            ),
+            Ok(InteractionAnswer::Question {
+                answers: vec![Answer {
+                    question: "Which?".into(),
+                    selected: vec!["erp".into()],
+                }],
+            })
         );
+        assert!(InteractionAnswer::parse(&json!({"answers": [{"question": "Which?"}]})).is_err());
+        for answer in [
+            InteractionAnswer::Approval { approved: false },
+            InteractionAnswer::Question {
+                answers: vec![Answer {
+                    question: "Which?".into(),
+                    selected: vec!["erp".into()],
+                }],
+            },
+        ] {
+            assert_eq!(InteractionAnswer::parse(&answer.to_value()), Ok(answer));
+        }
     }
 
     #[test]
-    fn cursor_front_names_the_executing_call() {
-        let cursor = ExecutionCursor::new();
-        assert_eq!(cursor.current(), None);
-        cursor.announce("call_1".into());
-        cursor.announce("call_2".into());
-        assert_eq!(cursor.current().as_deref(), Some("call_1"));
-        cursor.settle("call_1");
-        assert_eq!(cursor.current().as_deref(), Some("call_2"));
-        cursor.settle("call_2");
-        assert_eq!(cursor.current(), None);
-    }
-
-    struct Marker;
-
-    #[async_trait]
-    impl Tool for Marker {
-        fn name(&self) -> &str {
-            "put_marker"
-        }
-        fn description(&self) -> &str {
-            "Write a marker."
-        }
-        fn input_schema(&self) -> Value {
-            json!({"type": "object"})
-        }
-        async fn call(&self, input: Value) -> Value {
-            json!({ "wrote": input })
-        }
+    fn the_broker_scopes_ids_to_their_session_and_kind() {
+        let broker = InteractionBroker::new();
+        let (id, mut receiver) = broker.register("s1", InteractionKind::Approval);
+        assert_eq!(
+            broker.resolve("s2", &id, InteractionAnswer::Approval { approved: true }),
+            Resolution::NotHere
+        );
+        assert_eq!(
+            broker.resolve("s1", &id, InteractionAnswer::Question { answers: vec![] }),
+            Resolution::KindMismatch
+        );
+        assert_eq!(broker.pending().len(), 1);
+        assert_eq!(
+            broker.resolve("s1", &id, InteractionAnswer::Approval { approved: false }),
+            Resolution::Delivered
+        );
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            InteractionAnswer::Approval { approved: false }
+        );
+        assert_eq!(
+            broker.resolve("s1", &id, InteractionAnswer::Approval { approved: true }),
+            Resolution::NotHere
+        );
+        assert!(broker.pending().is_empty());
     }
 
     #[tokio::test]
-    async fn approval_gates_execution_on_the_user_decision() {
-        let (frames, mut receiver) = mpsc::channel::<Frame>(8);
-        let ctx = context(frames);
-        let broker = ctx.broker.clone();
-        let tool = RequiresApproval::new(Box::new(Marker), ctx, always_current_lease());
-        assert_eq!(tool.name(), "put_marker");
-        assert!(tool.description().contains("confirmation card"));
-
-        // Approve → the inner tool runs; a resolved frame precedes the return.
-        let user = tokio::spawn(async move {
+    async fn a_park_is_answered_and_withdrawn_and_its_time_is_accounted() {
+        let broker = InteractionBroker::new();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+        let frames = FrameSink::new(sender, Duration::from_secs(5));
+        let cancel = TurnCancel::new();
+        let clock = ParkClock::default();
+        let parked = park(
+            ParkSite {
+                broker: &broker,
+                frames: &frames,
+                cancel: &cancel,
+                clock: &clock,
+                session_id: "s1",
+                tool_call_id: "call_1",
+            },
+            InteractionKind::Approval,
+            "save_note",
+            json!({"title": "x"}),
+        );
+        let answer = async {
             let Some(Frame::InteractionRequest {
-                id,
-                kind,
-                name,
-                payload,
-                ..
+                id, tool_call_id, ..
             }) = receiver.recv().await
             else {
                 panic!("expected an interaction request");
             };
-            assert_eq!(kind, InteractionKind::Approval);
-            assert_eq!(name, "put_marker");
-            assert_eq!(payload, json!({"value": 1}));
-            assert!(broker.resolve(&id, json!({"approved": true})));
-            let Some(Frame::InteractionResolved { id: resolved, .. }) = receiver.recv().await
-            else {
-                panic!("expected an interaction_resolved frame");
-            };
-            assert_eq!(resolved, id);
-
-            // Second round: deny.
-            let Some(Frame::InteractionRequest { id, .. }) = receiver.recv().await else {
-                panic!("expected a second interaction request");
-            };
-            assert!(broker.resolve(&id, json!({"approved": false})));
-            receiver
-        });
-
-        let approved = tool.call(json!({"value": 1})).await;
-        assert_eq!(approved, json!({"wrote": {"value": 1}}));
-
-        let denied = tool.call(json!({"value": 2})).await;
-        assert!(
-            denied["error"]
-                .as_str()
-                .unwrap()
-                .contains("declined this operation")
-        );
-        assert_eq!(denied[DENIED_KEY], json!(true), "denials carry the marker");
-        drop(user.await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn a_superseded_turn_refuses_an_arrived_approval() {
-        let (frames, mut receiver) = mpsc::channel::<Frame>(8);
-        let ctx = context(frames);
-        let broker = ctx.broker.clone();
-        // A probe reporting "another turn claimed the session": approval must not execute.
-        let stale: LeaseProbe = Arc::new(|| Box::pin(async { false }));
-        let tool = RequiresApproval::new(Box::new(Marker), ctx, stale);
-
-        let user = tokio::spawn(async move {
-            let Some(Frame::InteractionRequest { id, .. }) = receiver.recv().await else {
-                panic!("expected an interaction request");
-            };
-            assert!(broker.resolve(&id, json!({"approved": true})));
-            receiver
-        });
-
-        let outcome = tool.call(json!({"value": 3})).await;
-        assert!(
-            outcome["error"].as_str().unwrap().contains("NOT executed"),
-            "an approval arriving after supersession must not run the tool: {outcome}"
-        );
-        drop(user.await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn a_gone_client_unparks_the_wait() {
-        let (frames, receiver) = mpsc::channel::<Frame>(8);
-        let ctx = context(frames);
-        let broker = ctx.broker.clone();
-        let tool = AskQuestion::new(ctx);
-        drop(receiver);
-        let result = tool
-            .call(json!({"questions": [{"question": "在吗？"}]}))
-            .await;
-        assert!(result["error"].as_str().unwrap().contains("disconnected"));
-        assert_eq!(broker.pending_count(), 0, "the failed park deregistered");
-    }
-
-    #[tokio::test]
-    async fn a_cancelled_park_deregisters_its_broker_entry() {
-        // The turn can abort at a poll boundary and drop the whole parked tool future — the
-        // exact path a ToolTimeout break takes. The Deregister guard must remove the sender:
-        // leaked entries would grow the map forever and swallow late answers silently.
-        let (frames, receiver) = mpsc::channel::<Frame>(8);
-        let ctx = context(frames);
-        let broker = ctx.broker.clone();
-        let tool = AskQuestion::new(ctx);
-        {
-            let call = tool.call(json!({"questions": [{"question": "在吗？"}]}));
-            tokio::pin!(call);
-            // Poll long enough to register and park, then drop the future (scope exit).
-            assert!(
-                tokio::time::timeout(Duration::from_millis(50), call.as_mut())
-                    .await
-                    .is_err(),
-                "the park must still be waiting"
+            assert_eq!(tool_call_id, "call_1");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert!(clock.parking());
+            assert_eq!(
+                broker.resolve("s1", &id, InteractionAnswer::Approval { approved: true }),
+                Resolution::Delivered
             );
-            assert_eq!(broker.pending_count(), 1, "the park is registered");
-        }
+        };
+        let (result, ()) = tokio::join!(parked, answer);
+        assert_eq!(result, Ok(InteractionAnswer::Approval { approved: true }));
+        assert!(matches!(
+            receiver.recv().await,
+            Some(Frame::InteractionResolved { .. })
+        ));
+        assert!(broker.pending().is_empty());
+        assert!(!clock.parking());
+        assert!(clock.parked() >= Duration::from_millis(25));
+    }
+
+    #[tokio::test]
+    async fn a_park_ends_on_disconnect_or_cancellation_and_withdraws() {
+        let broker = InteractionBroker::new();
+        let (sender, receiver) = tokio::sync::mpsc::channel(8);
+        let frames = FrameSink::new(sender, Duration::from_secs(5));
+        let cancel = TurnCancel::new();
+        let clock = ParkClock::default();
+        let site = || ParkSite {
+            broker: &broker,
+            frames: &frames,
+            cancel: &cancel,
+            clock: &clock,
+            session_id: "s1",
+            tool_call_id: "call_1",
+        };
+        cancel.cancel(crate::sink::CancelReason::Cancelled);
         assert_eq!(
-            broker.pending_count(),
-            0,
-            "dropping the parked future must deregister its entry"
+            park(site(), InteractionKind::Question, "ask_question", json!({})).await,
+            Err(InteractionError::TurnEnded(InterruptReason::Cancelled))
         );
+        assert!(broker.pending().is_empty());
+
+        let cancel = TurnCancel::new();
         drop(receiver);
+        let site = ParkSite {
+            broker: &broker,
+            frames: &frames,
+            cancel: &cancel,
+            clock: &clock,
+            session_id: "s1",
+            tool_call_id: "call_1",
+        };
+        assert_eq!(
+            park(site, InteractionKind::Question, "ask_question", json!({})).await,
+            Err(InteractionError::ClientGone)
+        );
+        assert!(broker.pending().is_empty());
     }
 
     #[test]
-    fn the_pause_clock_folds_parked_time_and_reports_liveness() {
-        let pauses = InteractionPauses::new();
-        assert!(!pauses.active());
-        assert_eq!(pauses.total(), Duration::ZERO);
-        let guard = pauses.begin_pause();
-        assert!(pauses.active());
-        std::thread::sleep(Duration::from_millis(15));
-        assert!(
-            pauses.total() >= Duration::from_millis(10),
-            "a live park accrues"
+    fn ask_question_prepares_the_shapes_models_emit() {
+        let prepared = AskQuestion.prepare_arguments(json!({
+            "questions": [{
+                "question": "  Which?  ",
+                "multiSelect": true,
+                "options": ["  erp ", {"label": " crm ", "description": "the CRM"}],
+            }]
+        }));
+        assert_eq!(
+            prepared,
+            json!({
+                "questions": [{
+                    "question": "Which?",
+                    "multi_select": true,
+                    "options": [{"label": "erp"}, {"label": "crm", "description": "the CRM"}],
+                }]
+            })
         );
-        drop(guard);
-        assert!(!pauses.active());
-        let frozen = pauses.total();
-        std::thread::sleep(Duration::from_millis(15));
-        assert_eq!(pauses.total(), frozen, "time stops accruing after the park");
     }
 }

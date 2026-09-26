@@ -1,35 +1,48 @@
-// Assistant prose as rendered markdown: react-markdown + GFM built in, fences through the
-// pluggable CodeBlock, ```mermaid fences as themed diagrams (the library lazy-loads on first
-// encounter), $…$ / $$…$$ math through KaTeX, wide tables panned inside a ScrollArea. Hosts
-// can still extend the pipeline through `remarkPlugins` / `rehypePlugins` / `components`.
+// Assistant prose as rendered markdown: react-markdown + GFM, fenced code through the fence
+// registry (```mermaid diagrams and ```html previews by default, anything else through
+// CodeBlock), math between $$ delimiters through KaTeX — loaded on the first formula — and wide
+// tables panned inside a ScrollArea. Model output is untrusted, so the rendering carries a URL
+// policy: links open in a new tab without the opener or the referrer, and an image loads only
+// where the host allows it (a remote image in model prose is a zero-click exfiltration channel);
+// the rest render as links the user may choose to open. Single-dollar math is off: `$5 to $10`
+// is currency, not a formula.
 //
 // Streaming is handled in two layers (streamdown's architecture, on react-markdown): the text
 // is self-healed with remend while live (no naked `**` mid-bold, no half-typed links), then
 // split into top-level blocks so only the growing tail block re-enters the remark pipeline
 // per token tick — settled blocks are memoized subtrees.
 
-import type { ReactNode } from "react";
-import type { Components, Options } from "react-markdown";
+import type { ComponentProps, ReactNode } from "react";
+import type { Components, ExtraProps } from "react-markdown";
 import type { RemendHandler, RemendOptions } from "remend";
 
-import { ScrollArea, Typography } from "@mantine/core";
-import { createContext, isValidElement, memo, use, useDeferredValue, useMemo } from "react";
+import type { FenceProps, FenceRenderer, PluggableList } from "./context";
+
+import { Anchor, ScrollArea, Typography } from "@mantine/core";
+import {
+  createContext,
+  isValidElement,
+  memo,
+  use,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useState
+} from "react";
 import ReactMarkdown from "react-markdown";
-import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remend, { isWithinCodeBlock } from "remend";
 
+import { RenderBoundary } from "./boundary";
 import { CodeBlock } from "./code-block";
+import { useAssistantLocale, useAssistantUi } from "./context";
+import { HtmlBlock } from "./html-block";
+import { IconPhotoOff } from "./icons";
 import { splitMarkdownBlocks } from "./markdown-blocks";
 import { MermaidBlock } from "./mermaid-block";
 
-import "katex/dist/katex.min.css";
-
-/**
- * react-markdown's own plugin-list type, re-derived so this package adds no unified dep.
- */
-type PluggableList = NonNullable<Options["remarkPlugins"]>;
+type Pluggable = PluggableList[number];
 
 /**
  * Marks fences inside a still-streaming message — module-level so the component overrides map
@@ -38,19 +51,48 @@ type PluggableList = NonNullable<Options["remarkPlugins"]>;
 const MarkdownLiveContext = createContext(false);
 MarkdownLiveContext.displayName = "MarkdownLiveContext";
 
+/**
+ * The fences the kit renders itself; a host's `fenceRenderers` entry replaces one (`null`
+ * turns it off).
+ */
+const DEFAULT_FENCES: Record<string, FenceRenderer> = {
+  mermaid: fence => <MermaidBlock live={fence.live} source={fence.code} />,
+  html: fence => <HtmlBlock code={fence.code} live={fence.live} />,
+  // Display math before KaTeX has loaded (once it has, a formula never reaches a fence).
+  math: fence => <pre className="drawboy-math-source">{fence.code}</pre>
+};
+
+// A registered renderer, called as a component so a throw lands in the boundary around it.
+function Fence({ render, ...fence }: FenceProps & { render: FenceRenderer }) {
+  return render(fence);
+}
+
 function FencedCode({ children }: { children?: ReactNode }) {
   const live = use(MarkdownLiveContext);
+  const { fenceRenderers } = useAssistantUi();
   const child = isValidElement(children)
     ? (children as { props: { className?: string; children?: unknown } })
     : null;
   const language = /language-(?<lang>\S+)/.exec(child?.props.className ?? "")?.groups?.lang?.toLowerCase();
   const code = String(child?.props.children ?? "").replace(/\n$/, "");
+  const block = <CodeBlock labeled code={code} language={language} live={live} />;
 
-  if (language === "mermaid") {
-    return <MermaidBlock live={live} source={code} />;
+  if (language === undefined) {
+    return block;
   }
 
-  return <CodeBlock labeled code={code} language={language} live={live} />;
+  const render = Object.hasOwn(fenceRenderers, language) ? fenceRenderers[language] : DEFAULT_FENCES[language];
+
+  if (!render) {
+    return block;
+  }
+
+  // A renderer that throws falls back to the plain code block.
+  return (
+    <RenderBoundary fallback={block} resetKey={code}>
+      <Fence code={code} language={language} live={live} render={render} />
+    </RenderBoundary>
+  );
 }
 
 function MarkdownTable({ children }: { children?: ReactNode }) {
@@ -61,17 +103,208 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
   );
 }
 
+/**
+ * The wrapper the display-math plugin puts around a formula.
+ */
+const DISPLAY_MATH = "drawboy-math-display";
+
+function MarkdownDiv({
+  node: _node,
+  className,
+  children,
+  ...attributes
+}: ComponentProps<"div"> & ExtraProps) {
+  // A wide formula pans inside a ScrollArea instead of bursting a narrow panel.
+  return className === DISPLAY_MATH
+    ? (
+        <ScrollArea className={DISPLAY_MATH} scrollbars="x">
+          {children}
+        </ScrollArea>
+      )
+    : <div className={className} {...attributes}>{children}</div>;
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url, document.baseURI).host;
+  } catch {
+    return url;
+  }
+}
+
+function MarkdownImage({
+  src,
+  alt,
+  title
+}: ComponentProps<"img">) {
+  const locale = useAssistantLocale();
+  const { markdown } = useAssistantUi();
+  const url = typeof src === "string" ? src : "";
+
+  // An empty source is one the URL transform refused (an unsafe protocol).
+  if (url === "") {
+    return alt === undefined || alt === "" ? null : <span>{alt}</span>;
+  }
+
+  if (markdown.allowImage?.(url) === true) {
+    return <img alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" src={url} title={title} />;
+  }
+
+  return (
+    <Anchor
+      className="drawboy-image-link"
+      href={url}
+      rel="noopener noreferrer nofollow"
+      size="sm"
+      target="_blank"
+      title={url}
+    >
+      <IconPhotoOff size={14} />
+      {alt === undefined || alt === "" ? locale.imageBlocked(hostOf(url)) : alt}
+    </Anchor>
+  );
+}
+
+/**
+ * The hast shape the link policy walks.
+ */
+interface HastNode {
+  type: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+}
+
+function openLinksOutside(node: HastNode): void {
+  if (node.type === "element" && node.tagName === "a") {
+    const href = node.properties?.href;
+
+    if (typeof href === "string" && !href.startsWith("#")) {
+      node.properties = {
+        ...node.properties,
+        target: "_blank",
+        rel: ["noopener", "noreferrer", "nofollow"]
+      };
+    }
+  }
+
+  const children = node.children ?? [];
+
+  for (const child of children) {
+    openLinksOutside(child);
+  }
+}
+
+/**
+ * A rehype plugin: links leave the panel — a new tab, without the opener or the referrer.
+ * In-document anchors (footnotes) stay where they are.
+ */
+function rehypeLinksOutside() {
+  return openLinksOutside;
+}
+
+function isDisplayMath(node: HastNode): boolean {
+  const className = node.properties?.className;
+
+  return node.tagName === "span" && Array.isArray(className) && className.includes("katex-display");
+}
+
+function wrapDisplayMath(node: HastNode): void {
+  if (!node.children) {
+    return;
+  }
+
+  node.children = node.children.map(child => {
+    if (isDisplayMath(child)) {
+      return {
+        type: "element",
+        tagName: "div",
+        properties: { className: DISPLAY_MATH },
+        children: [child]
+      };
+    }
+
+    wrapDisplayMath(child);
+
+    return child;
+  });
+}
+
+/**
+ * A rehype plugin, after KaTeX: each display formula in a wrapper the `div` override scrolls.
+ */
+function rehypeScrollDisplayMath() {
+  return wrapDisplayMath;
+}
+
+// KaTeX (and its renderer) load on the first formula: prose without math never pays for them.
+let katexLoad: Promise<Pluggable> | null = null;
+let katexPlugin: Pluggable | null = null;
+
+function loadKatex(): Promise<Pluggable> {
+  katexLoad ??= import("rehype-katex").then(
+    module => {
+      katexPlugin = module.default;
+
+      return module.default;
+    },
+    (error: unknown) => {
+      // A failed download may succeed later: do not cache the failure.
+      katexLoad = null;
+      throw error;
+    }
+  );
+
+  return katexLoad;
+}
+
+function useKatex(needed: boolean): Pluggable | null {
+  // Both the initial value and the update wrap the plugin: it is a function, which React would
+  // otherwise call as an initializer or an updater.
+  const [plugin, setPlugin] = useState<Pluggable | null>(() => katexPlugin);
+
+  useEffect(() => {
+    if (!needed || plugin !== null) {
+      return;
+    }
+
+    let current = true;
+
+    loadKatex().then(
+      loaded => {
+        if (current) {
+          setPlugin(() => loaded);
+        }
+      },
+      () => {
+        // The formulas stay as their source.
+      }
+    );
+
+    return () => {
+      current = false;
+    };
+  }, [needed, plugin]);
+
+  return plugin;
+}
+
+/**
+ * Math the pipeline renders: `$$…$$` (inline or display) and ```math fences.
+ */
+const MATH = /\$\$|^ {0,3}(?:`{3,}|~{3,})\s*math\b/m;
+
 export interface MarkdownProps {
   text: string;
   /**
    * Marks the streaming tail: renders the growing-edge caret.
    */
   live?: boolean;
+  /**
+   * Plugins and component overrides for this instance, over the provider's `markdown` options.
+   */
   remarkPlugins?: PluggableList;
   rehypePlugins?: PluggableList;
-  /**
-   * Extra component overrides merged over the defaults (e.g. a mermaid fence handler).
-   */
   components?: Components;
 }
 
@@ -137,7 +370,9 @@ export const Markdown = memo(({
   rehypePlugins = NO_PLUGINS,
   components
 }: MarkdownProps) => {
+  const { markdown } = useAssistantUi();
   const deferredText = useDeferredValue(text);
+  const katex = useKatex(MATH.test(deferredText));
 
   // Self-heal the streaming tail: complete unterminated bold/italic/strikethrough/inline
   // code, hide half-typed links. Settled text is complete — remend would be a no-op tax.
@@ -148,15 +383,35 @@ export const Markdown = memo(({
   const blocks = useMemo(() => splitMarkdownBlocks(repaired), [repaired]);
 
   // Referentially stable pipeline props — MarkdownBlock's memo depends on it.
-  const remark = useMemo(() => [remarkGfm, remarkMath, ...remarkPlugins], [remarkPlugins]);
-  const rehype = useMemo(() => [rehypeKatex, ...rehypePlugins], [rehypePlugins]);
+  const remark = useMemo(
+    () => [
+      remarkGfm,
+      [remarkMath, { singleDollarTextMath: false }],
+      ...markdown.remarkPlugins ?? NO_PLUGINS,
+      ...remarkPlugins
+    ] satisfies PluggableList,
+    [markdown.remarkPlugins, remarkPlugins]
+  );
+  const rehype = useMemo(
+    () => [
+      ...katex === null ? [] : [katex, rehypeScrollDisplayMath],
+      ...markdown.rehypePlugins ?? NO_PLUGINS,
+      ...rehypePlugins,
+      // Last, so links other plugins produce leave the panel too.
+      rehypeLinksOutside
+    ] satisfies PluggableList,
+    [katex, markdown.rehypePlugins, rehypePlugins]
+  );
   const merged = useMemo(() => {
     return {
       pre: FencedCode,
       table: MarkdownTable,
+      img: MarkdownImage,
+      div: MarkdownDiv,
+      ...markdown.components,
       ...components
     };
-  }, [components]);
+  }, [markdown.components, components]);
 
   return (
     <Typography className="drawboy-markdown" data-live={live || undefined}>

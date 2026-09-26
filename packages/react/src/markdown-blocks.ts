@@ -18,7 +18,8 @@ function countDoubleDollars(text: string): number {
 /**
  * Top-level markdown blocks whose concatenation reproduces `markdown`. Each block parses
  * correctly in isolation: display math that marked (which knows no math) split at a blank
- * line is reunited, and documents with footnotes stay whole.
+ * line is reunited, and documents with footnotes or link reference definitions — both resolve
+ * document-wide — stay whole.
  */
 export function splitMarkdownBlocks(markdown: string): string[] {
   if (FOOTNOTE.test(markdown)) {
@@ -31,6 +32,11 @@ export function splitMarkdownBlocks(markdown: string): string[] {
   const lastTypes: string[] = [];
 
   const tokens = Lexer.lex(markdown, { gfm: true });
+
+  // `[text][ref]` resolves against a definition anywhere in the document.
+  if (tokens.some(token => token.type === "def")) {
+    return [markdown];
+  }
 
   for (const token of tokens) {
     const at = blocks.length - 1;

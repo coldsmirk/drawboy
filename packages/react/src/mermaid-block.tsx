@@ -1,6 +1,8 @@
 // Mermaid diagrams in assistant prose (```mermaid fences). The library (~1MB) loads lazily on
-// the first diagram; rendering is debounced because a streaming fence is incomplete most of the
-// time — failures keep the source visible and simply retry as the content stabilizes. Theme
+// the first diagram that scrolls into view — a long conversation opened from history renders
+// only what the reader reaches; rendering is debounced because a streaming fence is incomplete
+// most of the time — failures keep the source visible and retry as the content stabilizes, and
+// a fence that settles unrenderable shows its source, never a stale earlier diagram. Theme
 // colors resolve from the panel's own tokens (`--drawboy-*` with Mantine fallbacks) at the
 // component's DOM node, so container-scoped host retheming reaches the diagrams too.
 
@@ -19,10 +21,19 @@ import { MermaidPreview } from "./mermaid-preview";
 let mermaidModule: Promise<{ default: typeof mermaidDefault }> | null = null;
 
 function loadMermaid() {
-  mermaidModule ??= import("mermaid");
+  mermaidModule ??= import("mermaid").catch((error: unknown) => {
+    // A failed download may succeed later: do not cache the failure.
+    mermaidModule = null;
+    throw error;
+  });
 
   return mermaidModule;
 }
+
+/**
+ * How far ahead of the viewport a diagram starts rendering.
+ */
+const VIEWPORT_MARGIN = "240px";
 
 /**
  * The first non-empty custom property from `names`, resolved to a concrete value — mermaid's
@@ -59,7 +70,7 @@ function themeVariables(node: HTMLElement, scheme: "light" | "dark") {
     primaryBorderColor: token(style, ["--drawboy-accent", "--mantine-primary-color-filled"]),
     secondaryColor: token(style, ["--drawboy-surface-hover", "--mantine-color-default-hover"]),
     tertiaryColor: surface,
-    lineColor: token(style, ["--mantine-color-dimmed"]),
+    lineColor: token(style, ["--drawboy-muted", "--mantine-color-dimmed"]),
     textColor: text,
     edgeLabelBackground: surface,
     fontFamily: style.fontFamily,
@@ -80,6 +91,7 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
   const [failed, setFailed] = useState(false);
   const [enlarged, setEnlarged] = useState(false);
   const [showSource, setShowSource] = useState(false);
+  const [visible, setVisible] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   // Monotonic render sequence: only the newest attempt may publish (renders are async, and an
   // older, slower attempt must not overwrite a newer result).
@@ -87,7 +99,30 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
   // useId's separator characters are invalid in the CSS selectors mermaid builds internally.
   const elementId = `drawboy-mmd-${useId().replaceAll(/[^\w-]/g, "")}`;
 
+  // Nothing loads or renders until the diagram nears the viewport.
   useEffect(() => {
+    const node = rootRef.current;
+
+    if (visible || !node) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisible(true);
+      }
+    }, { rootMargin: VIEWPORT_MARGIN });
+
+    observer.observe(node);
+
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) {
+      return;
+    }
+
     const attempt = ++sequence.current;
     const timer = setTimeout(() => {
       void (async () => {
@@ -120,13 +155,19 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
 
           if (attempt === sequence.current) {
             setFailed(true);
+
+            // Mid-stream, the last good diagram stands in for a half-written source; a
+            // settled source that fails shows itself.
+            if (!live) {
+              setSvg(null);
+            }
           }
         }
       })();
     }, RENDER_DEBOUNCE_MS);
 
     return () => clearTimeout(timer);
-  }, [source, scheme, elementId]);
+  }, [visible, source, scheme, elementId, live]);
 
   if (svg === null) {
     return (

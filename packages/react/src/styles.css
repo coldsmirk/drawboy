@@ -3,7 +3,12 @@
  * no Tailwind requirement on hosts. Every property has a Mantine-token fallback, so the panel
  * looks native inside any Mantine theme out of the box; hosts retheme by setting the
  * `--drawboy-*` variables on a container, never by fighting selectors.
+ *
+ * KaTeX's stylesheet comes along (its version is the renderer's; its fonts load only when a
+ * formula renders).
  */
+
+@import url("katex/dist/katex.min.css");
 
 .drawboy-panel {
   display: flex;
@@ -82,7 +87,9 @@
   padding: var(--drawboy-pad, 12px);
 
   /* Inert except in panels too short for even the floors below — then the foot scrolls rather
-     than clipping the composer off the bottom edge. */
+     than clipping the composer off the bottom edge. The one native scroll in the kit, by
+     necessity: a ScrollArea here would scroll the whole foot where a parked question card must
+     shrink first (its own ScrollArea keeps the title and the submit row in view). */
   overflow-y: auto;
   border-top: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
 }
@@ -90,6 +97,11 @@
 /* Only a parked question card may shrink (it scrolls internally); the composer never does. */
 .drawboy-panel-foot > * {
   flex-shrink: 0;
+}
+
+.drawboy-panel-foot > .drawboy-card-frame-question {
+  flex-shrink: 1;
+  min-height: 0;
 }
 
 /* ---- messages ---------------------------------------------------------------------------- */
@@ -170,21 +182,44 @@
 }
 
 .drawboy-markdown li::marker {
-  color: var(--mantine-color-dimmed);
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
 }
 
-/* KaTeX block formulas pan horizontally in narrow panels instead of bursting the column. */
+/* KaTeX block formulas pan horizontally (in their ScrollArea) in narrow panels instead of
+   bursting the column. */
+.drawboy-markdown .drawboy-math-display {
+  margin: 0.5em 0;
+}
+
 .drawboy-markdown .katex-display {
   padding: 0.2em 0;
+  margin: 0;
+}
+
+/* A formula's source, until KaTeX has loaded. */
+.drawboy-math-source {
   margin: 0.5em 0;
-  overflow: auto hidden;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
+  white-space: pre-wrap;
+}
+
+/* An image the markdown policy kept from loading: a link the user may choose to open. */
+.drawboy-image-link {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px dashed var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: var(--mantine-radius-sm);
 }
 
 .drawboy-markdown blockquote {
   padding: 0.1em 0.9em;
   margin: 0.6em 0;
   font-size: inherit;
-  color: var(--mantine-color-dimmed);
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
   background: none;
   border-inline-start: 2px solid var(--drawboy-line, var(--mantine-color-default-border));
 }
@@ -256,13 +291,13 @@
 
 .drawboy-waiting-label,
 .drawboy-reasoning-live-label {
-  color: var(--mantine-color-dimmed);
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
   background:
     linear-gradient(
       90deg,
-      var(--mantine-color-dimmed) 40%,
+      var(--drawboy-muted, var(--mantine-color-dimmed)) 40%,
       var(--drawboy-accent, var(--mantine-primary-color-filled)) 50%,
-      var(--mantine-color-dimmed) 60%
+      var(--drawboy-muted, var(--mantine-color-dimmed)) 60%
     );
   background-clip: text;
   background-size: 200% 100%;
@@ -313,7 +348,7 @@
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  color: var(--mantine-color-dimmed);
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
 }
 
 /* Normalize whatever icon the host registered — any icon set, any authored size. */
@@ -348,7 +383,7 @@
 }
 
 .drawboy-tone-muted {
-  color: var(--mantine-color-dimmed);
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
 }
 
 /* ---- interaction cards ------------------------------------------------------------------- */
@@ -407,6 +442,20 @@
   background: color-mix(in srgb, var(--drawboy-accent, var(--mantine-primary-color-filled)) 8%, transparent);
 }
 
+/* The frame a card sits in takes focus when the card appears; the card's own border shows it. */
+.drawboy-card-frame {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  outline: none;
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
+}
+
+.drawboy-card-frame:focus-visible {
+  outline: 2px solid var(--drawboy-accent, var(--mantine-primary-color-filled));
+  outline-offset: 2px;
+}
+
 /* ---- compaction seam / sources / actions -------------------------------------------------- */
 
 .drawboy-compaction {
@@ -443,6 +492,12 @@
   margin-top: -4px;
 }
 
+/* ---- notices ------------------------------------------------------------------------------ */
+
+.drawboy-notice {
+  flex-shrink: 0;
+}
+
 /* ---- composer ----------------------------------------------------------------------------- */
 
 .drawboy-composer-zone {
@@ -472,6 +527,23 @@
 
 .drawboy-composer-frame:focus-within {
   border-color: var(--drawboy-accent, var(--mantine-primary-color-filled));
+}
+
+/* Messages waiting for the running reply, each removable. */
+.drawboy-queue {
+  padding: 8px 10px 0;
+}
+
+.drawboy-queued {
+  min-width: 0;
+}
+
+.drawboy-queued-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .drawboy-composer-chips {
@@ -514,6 +586,10 @@
   min-width: 0;
 }
 
+.drawboy-composer-hint {
+  padding-inline: 4px;
+}
+
 /* ---- gauge / model chip / sessions --------------------------------------------------------- */
 
 .drawboy-gauge[aria-disabled="true"] {
@@ -542,12 +618,12 @@
   align-items: center;
   min-width: 0;
   padding: 2px 4px;
-  color: var(--mantine-color-dimmed);
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
   border-radius: var(--mantine-radius-sm);
   transition: background-color 120ms ease;
 }
 
-.drawboy-model-chip:hover {
+.drawboy-model-chip:not(.drawboy-model-chip-static):hover {
   background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
 }
 
@@ -608,7 +684,8 @@
   }
 
   .drawboy-session-row:hover .drawboy-session-delete,
-  .drawboy-session-row:focus-within .drawboy-session-delete {
+  .drawboy-session-row:focus-within .drawboy-session-delete,
+  .drawboy-session-delete[data-armed] {
     opacity: 1;
   }
 }
@@ -655,7 +732,7 @@
   padding: 0 12px;
   font-family: var(--mantine-font-family-monospace);
   font-size: var(--mantine-font-size-xs);
-  color: var(--mantine-color-dimmed);
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
   content: attr(data-language);
   border-bottom: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
 }
@@ -693,6 +770,28 @@
 .drawboy-mermaid-diagram svg {
   max-width: 100%;
   height: auto;
+}
+
+/* The sandboxed HTML preview: a fixed-height frame (a cross-origin document cannot size its
+   host), with the source toggle over its corner. */
+.drawboy-html-preview {
+  position: relative;
+  margin: 0.45em 0;
+}
+
+.drawboy-html-frame {
+  display: block;
+  width: 100%;
+  height: var(--drawboy-html-preview-height, 360px);
+  background: #ffffff;
+  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
+}
+
+.drawboy-html-source-toggle {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
 }
 
 /* The enlarged preview: a full-bleed pan/zoom canvas. The dot grid signals a pannable surface
@@ -819,15 +918,36 @@
 
 /* ---- drawer ------------------------------------------------------------------------------- */
 
-.drawboy-drawer-body {
+/* A non-modal side panel docked at the window's edge: the page beside it stays usable. */
+.drawboy-drawer {
+  position: fixed;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: var(--drawboy-drawer-z, 200);
   display: flex;
-  flex: 1;
   flex-direction: column;
-  min-height: 0;
-  padding: 0;
+  max-width: 100vw;
+  background: var(--drawboy-surface, var(--mantine-color-body));
+  border-inline-start: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+  box-shadow: var(--mantine-shadow-md);
 }
 
-.drawboy-drawer-content {
-  display: flex;
-  flex-direction: column;
+/* ---- reduced motion ----------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .drawboy-markdown[data-live="true"] > :last-child::after,
+  .drawboy-waiting-icon,
+  .drawboy-waiting-label,
+  .drawboy-reasoning-live-label {
+    animation: none;
+  }
+
+  .drawboy-chevron,
+  .drawboy-option,
+  .drawboy-composer-frame,
+  .drawboy-model-chip,
+  .drawboy-provider-row,
+  .drawboy-session-delete {
+    transition: none;
+  }
 }

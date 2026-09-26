@@ -1,23 +1,41 @@
-import { fireEvent, screen } from "@testing-library/react";
+import type { PendingInteraction } from "@coldsmirk/drawboy-core";
+
+import { act, fireEvent, screen } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
 
 import { describe, expect, it } from "vitest";
 
 import { InteractionCard } from "./interaction-cards";
-import { fakeClient, renderWithAssistant } from "./testing";
+import { fakeClient, renderWithAssistant, STATUS } from "./testing";
+
+const approval: PendingInteraction = {
+  id: "i1",
+  toolCallId: "c1",
+  kind: "approval",
+  name: "save_note",
+  payload: { title: "hi" }
+};
+
+const question: PendingInteraction = {
+  id: "i2",
+  toolCallId: "c2",
+  kind: "question",
+  name: "ask_question",
+  payload: {
+    questions: [
+      {
+        question: "覆盖还是新建？",
+        options: [{ label: "覆盖" }, { label: "新建", description: "保留原件" }],
+        multi_select: false
+      }
+    ]
+  }
+};
 
 describe("ApprovalCard", () => {
   it("answers the approval verdicts through the client", () => {
-    const client = fakeClient({
-      pendingInteraction: {
-        id: "i1",
-        toolCallId: "c1",
-        kind: "approval",
-        name: "save_note",
-        payload: { title: "hi" }
-      }
-    });
+    const client = fakeClient({ pendingInteraction: approval });
 
     renderWithAssistant(<InteractionCard />, client, { tools: { save_note: { label: "保存笔记" } } });
     expect(screen.getByText(/保存笔记/)).toBeInTheDocument();
@@ -25,27 +43,23 @@ describe("ApprovalCard", () => {
     fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
     expect(client.answered).toEqual([{ approved: true }]);
   });
+
+  it("goes inert while its answer travels, and takes focus when it appears", () => {
+    const client = fakeClient({ pendingInteraction: approval, answering: true });
+
+    renderWithAssistant(<InteractionCard />, client);
+
+    const region = screen.getByRole("region", { name: "Approval required" });
+
+    expect(region).toHaveFocus();
+    expect(screen.getByRole("button", { name: /Approve/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Deny/ })).toBeDisabled();
+  });
 });
 
 describe("QuestionCard", () => {
-  const pending = {
-    id: "i2",
-    toolCallId: "c2",
-    kind: "question" as const,
-    name: "ask_question",
-    payload: {
-      questions: [
-        {
-          question: "覆盖还是新建？",
-          options: [{ label: "覆盖" }, { label: "新建", description: "保留原件" }],
-          multi_select: false
-        }
-      ]
-    }
-  };
-
   it("gates submission until every question has a real answer", () => {
-    const client = fakeClient({ pendingInteraction: pending });
+    const client = fakeClient({ pendingInteraction: question });
 
     renderWithAssistant(<InteractionCard />, client);
 
@@ -61,7 +75,7 @@ describe("QuestionCard", () => {
   });
 
   it("requires text for the built-in free-text choice and sends it as the answer", () => {
-    const client = fakeClient({ pendingInteraction: pending });
+    const client = fakeClient({ pendingInteraction: question });
 
     renderWithAssistant(<InteractionCard />, client);
 
@@ -79,15 +93,63 @@ describe("QuestionCard", () => {
     expect(client.answered).toEqual([{ answers: [{ question: "覆盖还是新建？", selected: ["都不要"] }] }]);
   });
 
-  it("routes through a host interactionRenderer when registered", () => {
-    const client = fakeClient({ pendingInteraction: pending });
+  it("holds an answer to the server's size limit", async () => {
+    const client = fakeClient({ pendingInteraction: question }, {
+      ...STATUS,
+      limits: { ...STATUS.limits, max_answer_bytes: 120 }
+    });
+
+    renderWithAssistant(<InteractionCard />, client);
+    fireEvent.click(screen.getByRole("radio", { name: /Other/ }));
+    fireEvent.change(screen.getByPlaceholderText(/Type your answer/), {
+      target: { value: "很长的回答".repeat(20) }
+    });
+
+    expect(await screen.findByText(/The answers are too long/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Submit answers/ })).toBeDisabled();
+  });
+
+  it("keeps its drafts when an answer does not go through", () => {
+    const client = fakeClient({ pendingInteraction: question });
+
+    renderWithAssistant(<InteractionCard />, client);
+    fireEvent.click(screen.getByRole("radio", { name: /新建/ }));
+
+    // The answer travels, then fails: the card never left, so the choice stands.
+    act(() => client.setState({ answering: true }));
+    act(() => client.setState({ answering: false }));
+
+    expect(screen.getByRole("radio", { name: /新建/ })).toBeChecked();
+  });
+
+  it("routes through the host's card for the kind", () => {
+    const client = fakeClient({ pendingInteraction: question });
 
     renderWithAssistant(<InteractionCard />, client, {
       interactionRenderers: {
-        question: card => <div data-testid="custom-card">{card.name}</div>
+        question: card => <div data-testid="kind-card">{card.name}</div>
+      }
+    });
+    expect(screen.getByTestId("kind-card")).toHaveTextContent("ask_question");
+  });
+
+  it("prefers the tool's own card, and falls back to the default when a host card throws", () => {
+    const client = fakeClient({ pendingInteraction: approval });
+
+    renderWithAssistant(<InteractionCard />, client, {
+      tools: {
+        save_note: {
+          interaction: () => {
+            throw new Error("host bug");
+          }
+        }
+      },
+      interactionRenderers: {
+        approval: () => <div data-testid="kind-card" />
       }
     });
 
-    expect(screen.getByTestId("custom-card")).toHaveTextContent("ask_question");
+    expect(screen.queryByTestId("kind-card")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Approve/ })).toBeInTheDocument();
   });
 });

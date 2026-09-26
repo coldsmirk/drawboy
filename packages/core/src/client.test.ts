@@ -1,311 +1,608 @@
-import type { AssistantClientAdapters, AssistantNotice } from "./client";
-import type { Frame, SessionDetail } from "./protocol";
+// The client against the server's recorded payloads: turns from protocol/fixtures/turns and REST
+// answers from protocol/fixtures/rest, served through a fake transport — a renamed or reshaped
+// field on the server side fails here.
 
-import { describe, expect, it } from "vitest";
+import type { AssistantClientAdapters, AssistantNotice, ToolResult } from "./client";
+import type { Frame, SessionDetail, UiMessage } from "./protocol";
+import type { TransportInit } from "./transport";
 
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import answerFixture from "../../../protocol/fixtures/rest/answer.json";
+import cancelFixture from "../../../protocol/fixtures/rest/cancel.json";
+import compactionFixture from "../../../protocol/fixtures/rest/compaction.json";
+import errorFixture from "../../../protocol/fixtures/rest/error.json";
+import sessionFixture from "../../../protocol/fixtures/rest/session.json";
+import sessionsFixture from "../../../protocol/fixtures/rest/sessions.json";
+import statusFixture from "../../../protocol/fixtures/rest/status.json";
+import toolRounds from "../../../protocol/fixtures/turns/tool_rounds.json";
 import { createAssistantClient } from "./client";
-
-function sseBody(frames: Frame[]): string {
-  return frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join("");
-}
-
-function streamResponse(frames: Frame[]): Response {
-  return new Response(sseBody(frames), {
-    status: 200,
-    headers: { "content-type": "text/event-stream" }
-  });
-}
-
-const SESSION = "11111111-1111-1111-1111-111111111111";
-
-function happyFrames(messageId: string): Frame[] {
-  return [
-    {
-      type: "turn_start",
-      session_id: SESSION,
-      message_id: messageId
-    },
-    { type: "step_start" },
-    { type: "text_start", id: "b1" },
-    {
-      type: "text_delta",
-      id: "b1",
-      delta: "你"
-    },
-    {
-      type: "text_delta",
-      id: "b1",
-      delta: "好"
-    },
-    { type: "text_end", id: "b1" },
-    { type: "step_end" },
-    {
-      type: "usage",
-      used: 120,
-      max: 131_072,
-      source: "reported"
-    },
-    { type: "finish" }
-  ];
-}
+import { TransportError } from "./transport";
 
 interface Call {
   path: string;
-  body: unknown;
+  init: TransportInit;
 }
 
-function adapters(
-  respond: (path: string, body: unknown) => Response | Promise<Response>,
-  notices: AssistantNotice[] = []
-): { adapters: AssistantClientAdapters; calls: Call[] } {
+type Responder = (path: string, init: TransportInit) => Response | Promise<Response>;
+
+const PROTOCOL = { "x-drawboy-protocol": "2" };
+
+function json(body: unknown, status = 200, headers: Record<string, string> = PROTOCOL): Response {
+  return Response.json(body, {
+    status,
+    headers: { "content-type": "application/json", ...headers }
+  });
+}
+
+function sse(frames: unknown[], headers: Record<string, string> = {}): Response {
+  return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(""), {
+    status: 200,
+    headers: {
+      "content-type": "text/event-stream",
+      ...PROTOCOL,
+      ...headers
+    }
+  });
+}
+
+function wire(respond: Responder, extra: Partial<AssistantClientAdapters> = {}): {
+  adapters: AssistantClientAdapters;
+  calls: Call[];
+  notices: AssistantNotice[];
+} {
   const calls: Call[] = [];
+  const notices: AssistantNotice[] = [];
 
   return {
     calls,
+    notices,
     adapters: {
       transport: async (path, init) => {
-        calls.push({ path, body: init.body });
+        calls.push({ path, init });
 
-        return await respond(path, init.body);
+        return await respond(path, init);
       },
       notify: notice => {
         notices.push(notice);
-      }
+      },
+      ...extra
     }
   };
 }
 
-describe("createAssistantClient", () => {
-  it("streams a turn into state and reports completion", async () => {
-    const { adapters: wired, calls } = adapters((path, body) => {
-      if (path === "/chat") {
-        const request = body as { client_message_id: string };
+const recordedTurn = toolRounds as unknown as { frames: Frame[]; messages: UiMessage[] };
+const storedSession = sessionFixture as unknown as SessionDetail;
 
-        return streamResponse(happyFrames(request.client_message_id));
-      }
-
-      throw new Error(`unexpected ${path}`);
-    });
-    const client = createAssistantClient(wired, { reconcileProbePauseMs: 1 });
-
-    const seen: string[] = [];
-    const unsubscribe = client.subscribe(() => {
-      seen.push(client.getState().status);
-    });
-
-    const resolution = await client.send("你好呀");
-
-    expect(resolution).toBe("completed");
-    const state = client.getState();
-
-    expect(state.status).toBe("idle");
-    expect(state.sessionId).toBe(SESSION);
-    expect(state.usage).toEqual({
-      used: 120,
-      max: 131_072,
-      source: "reported"
-    });
-    expect(state.messages).toEqual([
-      { role: "user", parts: [{ type: "text", text: "你好呀" }] },
-      {
-        role: "assistant",
-        parts: [{ type: "step_start" }, { type: "text", text: "你好" }]
-      }
-    ]);
-    // The turn carried the minted send identity.
-    const request = calls[0]?.body as { client_message_id: string; message: string };
-
-    expect(request.message).toBe("你好呀");
-    // An opaque client-minted id (PROTOCOL.md §2): the shipped client mints nanoid.
-    expect(request.client_message_id).toMatch(/^[\w-]{21}$/);
-    expect(seen.length).toBeGreaterThan(0);
-    unsubscribe();
+/**
+ * A chat response whose frames the test pushes one by one.
+ */
+function controlledStream(): { response: Response; push: (...frames: unknown[]) => void; close: () => void } {
+  let sink: ReadableStreamDefaultController<Uint8Array> | null = null;
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start: controller => {
+      sink = controller;
+    }
   });
 
-  it("rolls back on a definite server refusal", async () => {
-    const notices: AssistantNotice[] = [];
-    const { adapters: wired } = adapters(
-      () => new Response("{\"error\":\"a turn is already running\"}", { status: 409 }),
-      notices
-    );
-    const client = createAssistantClient(wired, { reconcileProbePauseMs: 1 });
+  return {
+    response: new Response(body, { status: 200, headers: { "content-type": "text/event-stream", ...PROTOCOL } }),
+    push: (...frames) => {
+      for (const frame of frames) {
+        sink?.enqueue(encoder.encode(`data: ${JSON.stringify(frame)}\n\n`));
+      }
+    },
+    close: () => {
+      sink?.close();
+    }
+  };
+}
 
-    const resolution = await client.send("hi");
+/**
+ * A request that never answers until its signal aborts.
+ */
+function hanging(init: TransportInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    init.signal?.addEventListener("abort", () => {
+      reject(new DOMException("aborted", "AbortError"));
+    });
+  });
+}
+
+async function until(condition: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 200 && !condition(); attempt += 1) {
+    await new Promise(resolve => {
+      setTimeout(resolve, 5);
+    });
+  }
+
+  expect(condition()).toBe(true);
+}
+
+function messageIdOf(call: Call | undefined): string {
+  return (call?.init.body as { message_id: string }).message_id;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("createAssistantClient", () => {
+  it("streams a recorded turn into exactly the server's messages", async () => {
+    const { adapters, calls } = wire(() => sse(recordedTurn.frames));
+    const client = createAssistantClient(adapters);
+    const user = recordedTurn.messages[0] as { parts: Array<{ text: string }> };
+    const resolution = await client.send(user.parts[0]?.text ?? "");
+
+    expect(resolution).toBe("completed");
+
+    const state = client.getState();
+
+    expect(state.messages).toStrictEqual(recordedTurn.messages);
+    expect(state.status).toBe("idle");
+    expect(state.sessionId).toBe("11111111-1111-1111-1111-111111111111");
+    expect(state.usage?.source).toBe("reported");
+
+    // A new conversation's id and the message's id are the client's own.
+    const body = calls[0]?.init.body as { session_id: string; message_id: string };
+
+    expect(body.session_id).toBeTypeOf("string");
+    expect(body.message_id).toBeTypeOf("string");
+  });
+
+  it("reads sessions, status, and a stored session as the server writes them", async () => {
+    const { adapters, calls } = wire(path => json(path.startsWith("/sessions?") || path === "/sessions"
+      ? sessionsFixture
+      : path === "/status" ? statusFixture : sessionFixture));
+    const client = createAssistantClient(adapters);
+    const page = await client.fetchSessions("cursor-1", 20);
+
+    expect(calls[0]?.path).toBe("/sessions?cursor=cursor-1&limit=20");
+    expect(page.sessions[0]?.title).toBe(sessionsFixture.sessions[0]?.title);
+    expect(page.next_cursor).toBeNull();
+
+    const status = await client.refreshStatus();
+
+    expect(status?.limits.max_answer_bytes).toBe(statusFixture.limits.max_answer_bytes);
+    expect(client.getState().assistant).toEqual(statusFixture);
+
+    await client.openSession("session-1");
+
+    const state = client.getState();
+
+    expect(state.sessionId).toBe("session-1");
+    expect(state.messages).toStrictEqual(storedSession.messages);
+    expect(state.usage).toEqual({
+      used: sessionFixture.context.tokens,
+      max: sessionFixture.context.window,
+      source: sessionFixture.context.source
+    });
+    expect(state.loadingSession).toBe(false);
+    expect(state.status).toBe("idle");
+  });
+
+  it("appends a manual compaction's seam and its estimate", async () => {
+    const { adapters } = wire(path => json(path.endsWith("/compact") ? compactionFixture : sessionFixture));
+    const client = createAssistantClient(adapters);
+
+    await client.openSession("session-1");
+    await client.compactSession();
+
+    const state = client.getState();
+
+    expect(state.messages.at(-1)).toEqual({
+      role: "compaction",
+      mode: compactionFixture.mode,
+      memo: compactionFixture.memo
+    });
+    expect(state.usage?.source).toBe("estimated");
+    expect(state.compactingSession).toBeNull();
+  });
+
+  it("rolls a refused send back and keeps the refusal as the notice", async () => {
+    const { adapters, notices } = wire(() => json(errorFixture, 404));
+    const client = createAssistantClient(adapters);
+    const resolution = await client.send("hello");
 
     expect(resolution).toBe("rolled_back");
     expect(client.getState().messages).toEqual([]);
-    expect(client.getState().status).toBe("idle");
+    expect(client.getState().sessionId).toBeNull();
     expect(notices[0]?.code).toBe("send_rejected");
+    expect(client.getState().notice).toBe(notices[0]);
+
+    const error = notices[0]?.error;
+
+    expect(error).toBeInstanceOf(TransportError);
+    expect((error as TransportError).code).toBe(errorFixture.error.code);
+
+    client.dismissNotice();
+    expect(client.getState().notice).toBeNull();
   });
 
-  it("reconciles a raw transport failure by send identity, not text", async () => {
-    // First: the server confirms this send NEVER landed (neither id matches) → roll back.
-    let detail: SessionDetail = {
-      id: SESSION,
-      title: "t",
-      created_at: "",
-      updated_at: "",
-      turn_active: false,
-      turn_message_id: null,
-      last_message_id: null,
-      messages: [],
-      context: { tokens: null, window: null }
-    };
-    let sentMessageId = "";
-    const notices: AssistantNotice[] = [];
-    const { adapters: wired } = adapters((path, body) => {
+  it("rolls back drawboy's own 5xx refusal", async () => {
+    const {
+      adapters,
+      calls,
+      notices
+    } = wire(() => json({ error: { code: "storage_unavailable", message: "down" } }, 503));
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+
+    expect(await client.send("hello")).toBe("rolled_back");
+    expect(calls).toHaveLength(1);
+    expect(notices.map(notice => notice.code)).toEqual(["send_rejected"]);
+  });
+
+  it("reads a gateway's 5xx back instead of trusting it", async () => {
+    const { adapters, calls } = wire(path => {
       if (path === "/chat") {
-        sentMessageId = (body as { client_message_id: string }).client_message_id;
+        return new Response("bad gateway", { status: 502 });
+      }
+
+      // The send landed behind the gateway: the server recorded it.
+      return json({ ...sessionFixture, last_message_id: messageIdOf(calls[0]) });
+    });
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+
+    expect(await client.send("hello")).toBe("completed");
+    expect(calls.map(call => call.init.method)).toEqual(["POST", "GET", "GET"]);
+    expect(client.getState().messages).toStrictEqual(storedSession.messages);
+  });
+
+  it("shows what the server recorded when the stream breaks mid-turn", async () => {
+    const started = recordedTurn.frames.slice(0, 5);
+    const { adapters, calls } = wire(path => path === "/chat" ? sse(started) : json(sessionFixture));
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+
+    await client.send("hello");
+
+    expect(calls.at(-1)?.path).toBe("/sessions/11111111-1111-1111-1111-111111111111");
+    expect(client.getState().messages).toStrictEqual(storedSession.messages);
+    expect(client.getState().status).toBe("idle");
+  });
+
+  it("watches a turn that runs on after its stream broke", async () => {
+    const started = recordedTurn.frames.slice(0, 5);
+    let active = true;
+    const { adapters, calls } = wire(path => {
+      if (path === "/chat") {
+        return sse(started);
+      }
+
+      return json({
+        ...sessionFixture,
+        turn_active: active,
+        turn_message_id: active ? messageIdOf(calls[0]) : null
+      });
+    });
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+    const sending = client.send("hello");
+
+    await until(() => client.getState().status === "observing");
+    // While the server runs it, the view keeps what it streamed.
+    expect(client.getState().messages.length).toBeGreaterThan(1);
+    active = false;
+    expect(await sending).toBe("completed");
+    expect(client.getState().status).toBe("idle");
+    expect(client.getState().messages).toStrictEqual(storedSession.messages);
+  });
+
+  it("rolls back a send the server never received", async () => {
+    const { adapters, notices } = wire(path => {
+      if (path === "/chat") {
         throw new TypeError("network down");
       }
 
-      if (path === `/sessions/${SESSION}`) {
-        return Response.json(detail, { status: 200 });
-      }
+      return json(errorFixture, 404);
+    });
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
 
-      throw new Error(`unexpected ${path}`);
-    }, notices);
-    const client = createAssistantClient(wired, { reconcileProbePauseMs: 1 });
-
-    // Give the client an existing session so the probe has an id to ask about.
-    await client.openSession(SESSION);
-    expect(client.getState().sessionId).toBe(SESSION);
-
-    const rolledBack = await client.send("重要消息");
-
-    expect(rolledBack).toBe("rolled_back");
-    expect(client.getState().messages).toEqual([]);
-    expect(notices.at(-1)?.code).toBe("send_never_landed");
-
-    // Second: the server says the RUNNING turn is this send's → keep the pair, annotate.
-    detail = {
-      ...detail,
-      turn_active: true,
-      turn_message_id: "PENDING"
-    };
-    const detailProxy = detail;
-
-    // Rewire the probe to answer with the send's own id once we know it.
-    const kept = await (async () => {
-      const promise = client.send("再来一次");
-
-      // The transport captured the minted id synchronously on the first (failed) POST.
-      detailProxy.turn_message_id = sentMessageId;
-
-      return await promise;
-    })();
-
-    expect(kept).toBe("completed");
-    const last = client.getState().messages.at(-1);
-
-    if (last?.role !== "assistant") {
-      throw new Error("expected assistant tail");
-    }
-
-    expect(last.parts.at(-1)).toEqual({ type: "notice", code: "turn_still_running" });
+    expect(await client.send("hello")).toBe("rolled_back");
+    expect(notices.map(notice => notice.code)).toContain("send_never_landed");
   });
 
-  it("clears the interaction card synchronously and restores it on delivery failure", async () => {
-    // A hand-controlled stream: the card frames arrive, then the turn stays OPEN while the
-    // user decides — the real mid-turn park shape, not a stream that already ended.
-    let close: (() => void) | undefined;
-    const encoder = new TextEncoder();
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(encoder.encode(sseBody([
-          {
-            type: "turn_start",
-            session_id: SESSION,
-            message_id: "m"
-          },
-          { type: "step_start" },
-          {
-            type: "tool_input_available",
-            id: "call_1",
-            name: "save_note",
-            input: {}
-          },
-          {
-            type: "interaction_request",
-            id: "i1",
-            tool_call_id: "call_1",
-            kind: "approval",
-            name: "save_note",
-            payload: {}
-          }
-        ])));
-
-        close = () => {
-          controller.enqueue(encoder.encode(sseBody([{ type: "finish" }])));
-          controller.close();
-        };
+  it("queues a message sent during a turn and sends it after", async () => {
+    const { promise: gate, resolve: release } = Promise.withResolvers<undefined>();
+    const { adapters, calls } = wire(async () => {
+      if (calls.length === 1) {
+        await gate;
       }
+
+      return sse(recordedTurn.frames);
     });
-    let failAnswer = true;
-    const { adapters: wired } = adapters(path => {
-      if (path.startsWith("/interactions/")) {
-        if (failAnswer) {
-          throw new TypeError("network down");
-        }
+    const client = createAssistantClient(adapters);
+    const first = client.send("one");
 
-        return new Response("{\"delivered\":true}", { status: 200 });
+    expect(await client.send("two")).toBe("queued");
+    expect(client.getState().queue.map(message => message.text)).toEqual(["two"]);
+    release(undefined);
+    await first;
+    await until(() => calls.filter(call => call.path === "/chat").length === 2 && client.getState().status === "idle");
+
+    expect(client.getState().queue).toEqual([]);
+  });
+
+  it("cancels a started turn through the server", async () => {
+    const live = controlledStream();
+    const { adapters, calls } = wire(path => {
+      if (path.endsWith("/cancel")) {
+        live.push({ type: "abort", reason: "cancelled" }, { type: "finish", reason: "aborted" });
+        live.close();
+
+        return json(cancelFixture);
       }
 
+      return live.response;
+    });
+    const client = createAssistantClient(adapters);
+    const sending = client.send("hello");
+
+    live.push(recordedTurn.frames[0]);
+    await until(() => client.getState().status === "streaming");
+    expect(await client.send("later")).toBe("queued");
+
+    const withdrawn = await client.cancel();
+
+    await sending;
+
+    // The queued follow-up comes back to the caller rather than going out.
+    expect(withdrawn.map(message => message.text)).toEqual(["later"]);
+    expect(calls.map(call => call.path)).toEqual([
+      "/chat",
+      "/sessions/11111111-1111-1111-1111-111111111111/cancel"
+    ]);
+    expect(client.getState().messages.at(-1)).toEqual({ role: "assistant", parts: [{ type: "notice", code: "cancelled" }] });
+    expect(client.getState().status).toBe("idle");
+  });
+
+  it("rolls back a send cancelled before the server started it, quietly", async () => {
+    const { adapters, notices } = wire((path, init) => path === "/chat" ? hanging(init) : json(errorFixture, 404));
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+    const sending = client.send("hello");
+
+    await until(() => client.getState().status === "sending");
+    await client.cancel();
+
+    expect(await sending).toBe("rolled_back");
+    expect(client.getState().messages).toEqual([]);
+    expect(notices).toEqual([]);
+  });
+
+  it("delivers an early cancel once the read-back finds the turn running after all", async () => {
+    let active = true;
+    const { adapters, calls } = wire((path, init) => {
       if (path === "/chat") {
-        return new Response(body, {
-          status: 200,
-          headers: { "content-type": "text/event-stream" }
-        });
+        return hanging(init);
       }
 
-      throw new Error(`unexpected ${path}`);
-    });
-    const client = createAssistantClient(wired, { reconcileProbePauseMs: 1 });
+      if (path.endsWith("/cancel")) {
+        active = false;
 
-    // Present the card mid-stream…
-    const pending = new Promise<void>(resolve => {
-      const unsubscribe = client.subscribe(() => {
-        if (!client.getState().pendingInteraction) {
-          return;
-        }
+        return json(cancelFixture);
+      }
 
-        unsubscribe();
-        resolve();
+      // The request had reached the server before the cancel dropped it.
+      return json({
+        ...sessionFixture,
+        turn_active: active,
+        turn_message_id: active ? messageIdOf(calls[0]) : null
       });
     });
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+    const sending = client.send("hello");
 
-    const turn = client.send("保存");
+    await until(() => client.getState().status === "sending");
+    await client.cancel();
+    await sending;
 
-    await pending;
-    const card = client.getState().pendingInteraction;
-
-    expect(card?.id).toBe("i1");
-
-    // …answer it: the card clears synchronously, then restores when delivery fails.
-    client.answerInteraction({ approved: true });
-    expect(client.getState().pendingInteraction).toBeNull();
-    await new Promise(resolve => {
-      setTimeout(resolve, 5);
-    });
-    expect(client.getState().pendingInteraction?.id).toBe("i1");
-
-    // A retry that reaches the server consumes the card for good.
-    failAnswer = false;
-    client.answerInteraction({ approved: true });
-    expect(client.getState().pendingInteraction).toBeNull();
-    await new Promise(resolve => {
-      setTimeout(resolve, 5);
-    });
-    expect(client.getState().pendingInteraction).toBeNull();
-
-    close?.();
-    await turn;
+    expect(calls.some(call => call.path.endsWith("/cancel") && call.init.method === "POST")).toBe(true);
+    expect(client.getState().status).toBe("idle");
+    expect(client.getState().cancelling).toBe(false);
+    expect(client.getState().messages).toStrictEqual(storedSession.messages);
   });
 
-  it("refuses sends while streaming, loading, or under a compaction lease", async () => {
-    const { adapters: wired } = adapters(() => streamResponse(happyFrames("m")));
-    const client = createAssistantClient(wired, { reconcileProbePauseMs: 1 });
+  it("watches a session opened mid-turn, holding sends until the turn ends", async () => {
+    let active = true;
+    const { adapters, calls } = wire(path => path === "/chat"
+      ? sse(recordedTurn.frames)
+      : json({
+          ...sessionFixture,
+          turn_active: active,
+          turn_message_id: active ? "elsewhere" : null
+        }));
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+    const opening = client.openSession("session-1");
 
-    expect(await client.send(" ".repeat(3))).toBe("refused");
+    await until(() => client.getState().status === "observing");
+    expect(await client.send("after it")).toBe("queued");
+    expect(calls.some(call => call.path === "/chat")).toBe(false);
+    active = false;
+    await opening;
+    await until(() => calls.some(call => call.path === "/chat") && client.getState().status === "idle");
+  });
+
+  it("leaves the session the view streams as it is when it is opened again", async () => {
+    const live = controlledStream();
+    const { adapters, calls } = wire(() => live.response);
+    const client = createAssistantClient(adapters);
+
+    void client.send("hello");
+    live.push(recordedTurn.frames[0]);
+    await until(() => client.getState().status === "streaming");
+    await client.openSession("11111111-1111-1111-1111-111111111111");
+
+    expect(client.getState().status).toBe("streaming");
+    expect(calls).toHaveLength(1);
+    live.push({ type: "finish", reason: "stop" });
+    live.close();
+  });
+
+  it("keeps a card while its answer travels, and for another try when it does not land", async () => {
+    const live = controlledStream();
+    let answerStatus = 500;
+    const { promise: answerGate, resolve: openAnswer } = Promise.withResolvers<undefined>();
+    const { adapters, notices } = wire(async path => {
+      if (path.includes("/interactions/")) {
+        await answerGate;
+
+        if (answerStatus !== 200) {
+          return json({ error: { code: "storage_unavailable", message: "down" } }, answerStatus);
+        }
+
+        live.push({
+          type: "interaction_resolved",
+          id: "i1",
+          tool_call_id: "c1"
+        }, { type: "finish", reason: "stop" });
+        live.close();
+
+        return json(answerFixture);
+      }
+
+      return live.response;
+    });
+    const client = createAssistantClient(adapters);
+    const sending = client.send("save it");
+
+    live.push(recordedTurn.frames[0], {
+      type: "interaction_request",
+      id: "i1",
+      tool_call_id: "c1",
+      kind: "approval",
+      name: "save_note",
+      payload: {}
+    });
+    await until(() => client.getState().pendingInteraction !== null);
+
+    const answering = client.answerInteraction({ approved: true });
+
+    expect(client.getState().answering).toBe(true);
+    expect(client.getState().pendingInteraction?.id).toBe("i1");
+    openAnswer(undefined);
+    await answering;
+    expect(client.getState().pendingInteraction?.id).toBe("i1");
+    expect(client.getState().answering).toBe(false);
+    expect(notices.map(notice => notice.code)).toContain("interaction_failed");
+
+    answerStatus = 200;
+    await client.answerInteraction({ approved: true });
+    await sending;
+    expect(client.getState().pendingInteraction).toBeNull();
+    expect(client.getState().answering).toBe(false);
+  });
+
+  it("drops a card the server says no longer waits", async () => {
+    const live = controlledStream();
+    const { adapters } = wire(path => path.includes("/interactions/")
+      ? json({ error: { code: "stale_interaction", message: "gone" } }, 409)
+      : live.response);
+    const client = createAssistantClient(adapters);
+
+    void client.send("save it");
+    live.push(recordedTurn.frames[0], {
+      type: "interaction_request",
+      id: "i1",
+      tool_call_id: "c1",
+      kind: "approval",
+      name: "save_note",
+      payload: {}
+    });
+    await until(() => client.getState().pendingInteraction !== null);
+    await client.answerInteraction({ approved: false });
+
+    expect(client.getState().pendingInteraction).toBeNull();
+    live.push({ type: "finish", reason: "stop" });
+    live.close();
+  });
+
+  it("hands every 401 to the host instead of raising a notice", async () => {
+    const unauthorized: TransportError[] = [];
+    const refusal = { error: { code: "unauthenticated", message: "sign in" } };
+    const { adapters, notices } = wire(() => json(refusal, 401), {
+      onUnauthorized: error => {
+        unauthorized.push(error);
+      }
+    });
+    const client = createAssistantClient(adapters);
+
+    expect(await client.send("hello")).toBe("rolled_back");
+    await expect(client.fetchSessions()).rejects.toBeInstanceOf(TransportError);
+    expect(await client.refreshStatus()).toBeNull();
+
+    expect(unauthorized.map(error => error.code)).toEqual(["unauthenticated", "unauthenticated", "unauthenticated"]);
+    expect(notices).toEqual([]);
+  });
+
+  it("reports settled calls with their input, isolating a host callback that throws", async () => {
+    const reported = vi.fn<(error: unknown) => void>();
+    const results: ToolResult[] = [];
+
+    vi.stubGlobal("reportError", reported);
+
+    const { adapters } = wire(() => sse(recordedTurn.frames), {
+      onToolResult: result => {
+        results.push(result);
+
+        throw new Error("host bug");
+      }
+    });
+    const client = createAssistantClient(adapters);
+    const user = recordedTurn.messages[0] as { parts: Array<{ text: string }> };
+
+    expect(await client.send(user.parts[0]?.text ?? "")).toBe("completed");
+    expect(client.getState().messages).toStrictEqual(recordedTurn.messages);
+    expect(results.map(result => result.state)).toEqual(["output_available", "output_available"]);
+    expect(results[0]?.input).not.toBeNull();
+    expect(reported).toHaveBeenCalledTimes(2);
+  });
+
+  it("decodes a character split across network chunks", async () => {
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode([
+      {
+        type: "turn_start",
+        session_id: "s1",
+        message_id: "m1",
+        position: 0
+      },
+      { type: "step_start" },
+      { type: "text_start", id: "t1" },
+      {
+        type: "text_delta",
+        id: "t1",
+        delta: "你好"
+      },
+      { type: "text_end", id: "t1" },
+      { type: "step_end" },
+      { type: "finish", reason: "stop" }
+    ].map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(""));
+    // Cut inside the first CJK character's three UTF-8 bytes.
+    const cut = bytes.indexOf(0xE4) + 1;
+    const body = new ReadableStream<Uint8Array>({
+      start: controller => {
+        controller.enqueue(bytes.slice(0, cut));
+        controller.enqueue(bytes.slice(cut));
+        controller.close();
+      }
+    });
+    const { adapters } = wire(() => new Response(body, { status: 200, headers: PROTOCOL }));
+    const client = createAssistantClient(adapters);
+
+    await client.send("hi");
+
+    expect(client.getState().messages.at(-1)).toEqual({
+      role: "assistant",
+      parts: [{ type: "step_start" }, { type: "text", text: "你好" }]
+    });
+  });
+
+  it("warns once when the server speaks another protocol", async () => {
+    const { adapters, notices } = wire(() => sse(recordedTurn.frames, { "x-drawboy-protocol": "3" }));
+    const client = createAssistantClient(adapters);
+
+    await client.send("one");
+    await client.send("two");
+
+    expect(notices.filter(notice => notice.code === "protocol_mismatch")).toHaveLength(1);
   });
 });

@@ -17,7 +17,10 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use crate::config::ReasoningEffort;
+use crate::management::{ManagementError, fetch_text};
 use crate::provider::ProviderKind;
+use crate::usage::{PriceTier, Pricing, Rates};
 
 static SNAPSHOT_RAW: &str = include_str!("models-dev.json");
 
@@ -28,9 +31,8 @@ const FRESH_FOR: Duration = Duration::from_secs(3 * 60 * 60);
 /// Back-off after a failed fetch, so an offline deployment stalls one request per minute at
 /// worst, not every settings interaction.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// The full api.json is ~3MB; give slow links room.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// One catalog model, trimmed to what drawboy consumes.
 #[derive(Debug, Clone)]
@@ -41,6 +43,8 @@ pub struct CatalogModel {
     pub name: String,
     /// `limit.context` — the model's context window, when the catalog knows it.
     pub context: Option<u32>,
+    /// `limit.output` — the most tokens one reply may carry, when the catalog knows it.
+    pub max_output: Option<u32>,
     /// Whether `modalities.input` includes `image`.
     pub vision: bool,
     /// Whether this is a plain chat model: `modalities.output` is exactly `["text"]` — filters
@@ -50,12 +54,27 @@ pub struct CatalogModel {
     pub chat: bool,
     /// Whether the model reasons (`reasoning: true`) — the gate for requesting reasoning output.
     pub reasoning: bool,
-    /// The model's highest settable reasoning-effort level (`reasoning_options`'s `effort` values
-    /// are ascending; this is the last), e.g. `max` for gpt-5.6, `high` for o3. `None` when the
-    /// model exposes no effort levels (reasons at a fixed depth). See [`highest_effort`].
-    pub reasoning_effort_max: Option<String>,
+    /// The reasoning-effort levels the model accepts (`reasoning_options`'s `effort` values),
+    /// ascending; empty when it exposes none. Level names drawboy does not know are dropped.
+    pub effort_levels: Vec<ReasoningEffort>,
     /// `release_date` (`YYYY-MM-DD`), used to sort the picker newest-first.
     pub release_date: Option<String>,
+    /// `tool_call` — whether the model supports tool calling (`None` when the catalog does not
+    /// say). Every drawboy turn sends tools, so a model without it is not admissible.
+    pub tool_call: Option<bool>,
+    /// `temperature` — whether the model accepts a sampling temperature (`None` when the catalog
+    /// does not say).
+    pub temperature: Option<bool>,
+    /// List prices, when the catalog has them.
+    pub pricing: Option<Pricing>,
+}
+
+impl CatalogModel {
+    /// Whether the model can serve as the assistant: a plain chat model that is not known to
+    /// lack tool calling.
+    pub fn admissible(&self) -> bool {
+        self.chat && self.tool_call != Some(false)
+    }
 }
 
 /// Per-provider catalogs, keyed by models.dev provider id, then by **lowercased** model id.
@@ -103,6 +122,62 @@ struct RawModel {
     limit: RawLimit,
     #[serde(default)]
     modalities: RawModalities,
+    #[serde(default)]
+    tool_call: Option<bool>,
+    #[serde(default)]
+    temperature: Option<bool>,
+    #[serde(default)]
+    cost: Option<serde_json::Value>,
+}
+
+/// A model's list prices from its `cost` object, read tolerantly: the trimmed snapshot writes
+/// tiers as `{above_prompt_tokens, …}`, the raw models.dev document as `{tier: {type: "context",
+/// size}, …}` (or, for older entries, a single `context_over_200k` card). A malformed card is
+/// skipped — pricing is advisory and must never fail the catalog.
+fn parse_pricing(cost: &serde_json::Value) -> Option<Pricing> {
+    fn rates(card: &serde_json::Value) -> Option<Rates> {
+        Some(Rates {
+            input: card.get("input")?.as_f64()?,
+            output: card.get("output")?.as_f64()?,
+            cache_read: card.get("cache_read").and_then(serde_json::Value::as_f64),
+            cache_write: card.get("cache_write").and_then(serde_json::Value::as_f64),
+        })
+    }
+    let base = rates(cost)?;
+    let mut tiers: Vec<PriceTier> = cost
+        .get("tiers")
+        .and_then(serde_json::Value::as_array)
+        .map(|tiers| {
+            tiers
+                .iter()
+                .filter_map(|tier| {
+                    let above = tier
+                        .get("above_prompt_tokens")
+                        .and_then(serde_json::Value::as_u64)
+                        .or_else(|| {
+                            let bound = tier.get("tier")?;
+                            (bound.get("type")?.as_str()? == "context")
+                                .then(|| bound.get("size")?.as_u64())
+                                .flatten()
+                        })?;
+                    Some(PriceTier {
+                        above_prompt_tokens: above,
+                        rates: rates(tier)?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if tiers.is_empty()
+        && let Some(card) = cost.get("context_over_200k").and_then(rates)
+    {
+        tiers.push(PriceTier {
+            above_prompt_tokens: 200_000,
+            rates: card,
+        });
+    }
+    tiers.sort_by_key(|tier| tier.above_prompt_tokens);
+    Some(Pricing { base, tiers })
 }
 
 #[derive(Deserialize)]
@@ -117,6 +192,8 @@ struct RawReasoningOption {
 struct RawLimit {
     #[serde(default)]
     context: Option<u64>,
+    #[serde(default)]
+    output: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -155,16 +232,25 @@ fn parse_catalog(raw: &str) -> Option<Catalog> {
                             .context
                             .filter(|context| *context > 0)
                             .map(|context| u32::try_from(context).unwrap_or(u32::MAX)),
+                        max_output: model
+                            .limit
+                            .output
+                            .filter(|output| *output > 0)
+                            .map(|output| u32::try_from(output).unwrap_or(u32::MAX)),
                         vision: model.modalities.input.iter().any(|m| m == "image"),
                         chat: model.modalities.output == ["text"]
                             && !model_id.to_ascii_lowercase().contains("embedding"),
                         reasoning: model.reasoning,
-                        reasoning_effort_max: model
+                        effort_levels: model
                             .reasoning_options
                             .iter()
                             .find(|option| option.kind == "effort")
-                            .and_then(|option| highest_effort(&option.values)),
+                            .map(|option| effort_levels(&option.values))
+                            .unwrap_or_default(),
                         release_date: model.release_date.clone(),
+                        tool_call: model.tool_call,
+                        temperature: model.temperature,
+                        pricing: model.cost.as_ref().and_then(parse_pricing),
                     },
                 )
             })
@@ -174,35 +260,23 @@ fn parse_catalog(raw: &str) -> Option<Catalog> {
     (!catalog.is_empty()).then_some(catalog)
 }
 
-/// The reasoning-effort rank of a level name, ascending; unknown names sort below everything so
-/// a future level drawboy does not recognize never masquerades as the highest.
-pub(crate) fn effort_rank(level: &str) -> u8 {
-    match level {
-        "none" => 0,
-        "minimal" => 1,
-        "low" => 2,
-        "medium" => 3,
-        "high" => 4,
-        "xhigh" => 5,
-        "max" => 6,
-        _ => 0,
-    }
-}
-
-/// The highest-ranked effort level in the list (models.dev lists them ascending, but rank so the
-/// result is order-independent). `None` for an empty list.
-fn highest_effort(values: &[String]) -> Option<String> {
-    values
+/// The known effort levels among `values`, ascending and deduplicated (`none` — "reasoning off" —
+/// is not an effort level; unknown future names are dropped rather than guessed at).
+fn effort_levels(values: &[String]) -> Vec<ReasoningEffort> {
+    let mut levels: Vec<ReasoningEffort> = values
         .iter()
-        .max_by_key(|level| effort_rank(level))
-        .cloned()
+        .filter_map(|value| ReasoningEffort::parse(value))
+        .collect();
+    levels.sort();
+    levels.dedup();
+    levels
 }
 
-/// Refresh the runtime layer if it is due (TTL expired, or still on the snapshot). Cheap no-op
-/// when fresh; a failure keeps the current data and backs off. Call this at the top of the
-/// settings endpoints (and anywhere else that wants day-fresh model data) — never required for
-/// correctness, the embedded snapshot always serves.
-pub async fn refresh_model_catalog() {
+/// Refresh the runtime layer if it is due (TTL expired, or still on the snapshot), over the
+/// host's HTTP client. Cheap no-op when fresh; a failure keeps the current data and backs off.
+/// Call this at the top of the settings endpoints (and anywhere else that wants day-fresh model
+/// data) — never required for correctness, the embedded snapshot always serves.
+pub async fn refresh_model_catalog(http: &reqwest::Client) {
     if !refresh_due() {
         return;
     }
@@ -216,19 +290,34 @@ pub async fn refresh_model_catalog() {
         state.attempted_at = Some(Instant::now());
     }
 
-    match fetch_catalog().await {
+    match fetch_catalog(http).await {
         Ok(catalog) => {
             let mut state = STATE.write().expect("catalog lock poisoned");
-            state.catalog = Arc::new(catalog);
-            state.refreshed_at = Some(Instant::now());
+            if plausible_replacement(&state.catalog, &catalog) {
+                state.catalog = Arc::new(catalog);
+                state.refreshed_at = Some(Instant::now());
+            } else {
+                tracing::warn!(
+                    "models.dev returned a catalog that lost providers or most of their models; \
+                     keeping the previous catalog"
+                );
+            }
         }
         Err(error) => {
-            tracing::debug!(
-                error,
-                "models.dev refresh failed; serving the previous catalog"
-            );
+            tracing::debug!(%error, "models.dev refresh failed; serving the previous catalog");
         }
     }
+}
+
+/// Whether a refreshed catalog may replace the current one: it must still cover every provider the
+/// current one covers, with at least half of each provider's models. A truncated or reshaped
+/// upstream document must not silently shrink the picker and the resolution data.
+fn plausible_replacement(current: &Catalog, fresh: &Catalog) -> bool {
+    current.iter().all(|(provider, models)| {
+        fresh
+            .get(provider)
+            .is_some_and(|fresh_models| fresh_models.len() * 2 >= models.len())
+    })
 }
 
 fn refresh_due() -> bool {
@@ -246,22 +335,11 @@ fn refresh_due() -> bool {
     true
 }
 
-async fn fetch_catalog() -> Result<Catalog, String> {
-    let raw = reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|error| format!("failed to initialize HTTP client: {error}"))?
-        .get(SOURCE_URL)
-        .send()
-        .await
-        .map_err(|error| format!("failed to reach models.dev: {error}"))?
-        .error_for_status()
-        .map_err(|error| format!("models.dev rejected the request: {error}"))?
-        .text()
-        .await
-        .map_err(|error| format!("failed to read models.dev response: {error}"))?;
-    parse_catalog(&raw).ok_or_else(|| "models.dev response did not parse as a catalog".to_owned())
+async fn fetch_catalog(http: &reqwest::Client) -> Result<Catalog, ManagementError> {
+    let raw = fetch_text(http.get(SOURCE_URL).timeout(FETCH_TIMEOUT)).await?;
+    parse_catalog(&raw).ok_or_else(|| {
+        ManagementError::Malformed("models.dev response did not parse as a catalog".to_owned())
+    })
 }
 
 fn snapshot(kind: ProviderKind) -> Option<(Arc<Catalog>, &'static str)> {
@@ -334,34 +412,88 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_capability_and_ceiling_come_from_the_data() {
-        // gpt-5.6 line: reasoning, effort ceiling `max`.
+    fn reasoning_capability_and_effort_levels_come_from_the_data() {
+        // gpt-5.6 line: reasoning, efforts up to `max`.
         let sol = catalog_lookup(ProviderKind::Openai, "gpt-5.6-sol").expect("in snapshot");
         assert!(sol.reasoning);
-        assert_eq!(sol.reasoning_effort_max.as_deref(), Some("max"));
+        assert_eq!(sol.effort_levels.last(), Some(&ReasoningEffort::Max));
 
         // o3: reasoning, but its ceiling is only `high`.
         let o3 = catalog_lookup(ProviderKind::Openai, "o3").expect("in snapshot");
         assert!(o3.reasoning);
-        assert_eq!(o3.reasoning_effort_max.as_deref(), Some("high"));
+        assert_eq!(o3.effort_levels.last(), Some(&ReasoningEffort::High));
 
         // gpt-4o: not a reasoning model, no effort levels.
         let omni = catalog_lookup(ProviderKind::Openai, "gpt-4o").expect("in snapshot");
         assert!(!omni.reasoning);
-        assert_eq!(omni.reasoning_effort_max, None);
+        assert!(omni.effort_levels.is_empty());
     }
 
     #[test]
-    fn highest_effort_is_rank_ordered_not_position_ordered() {
-        // Even shuffled, the highest rank wins; an unrecognized level never masquerades as top.
+    fn effort_levels_are_ordered_and_unknown_names_dropped() {
         assert_eq!(
-            highest_effort(&["high".into(), "max".into(), "low".into()]),
-            Some("max".into())
+            effort_levels(&["high".into(), "max".into(), "low".into(), "none".into()]),
+            vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::High,
+                ReasoningEffort::Max
+            ]
         );
         assert_eq!(
-            highest_effort(&["low".into(), "future-mega".into(), "high".into()]),
-            Some("high".into())
+            effort_levels(&["low".into(), "future-mega".into(), "low".into()]),
+            vec![ReasoningEffort::Low]
         );
-        assert_eq!(highest_effort(&[]), None);
+        assert!(effort_levels(&[]).is_empty());
+    }
+
+    #[test]
+    fn output_limits_tools_temperature_and_prices_come_from_the_data() {
+        let sonnet =
+            catalog_lookup(ProviderKind::Anthropic, "claude-sonnet-5").expect("in snapshot");
+        assert_eq!(sonnet.max_output, Some(128_000));
+        assert_eq!(sonnet.tool_call, Some(true));
+        assert!(sonnet.admissible());
+        let pricing = sonnet.pricing.expect("priced");
+        assert!(pricing.base.input > 0.0 && pricing.base.output > 0.0);
+
+        let flagship = catalog_lookup(ProviderKind::Openai, "gpt-5.6").expect("in snapshot");
+        assert_eq!(flagship.temperature, Some(false));
+        let pricing = flagship.pricing.expect("priced");
+        assert!(!pricing.tiers.is_empty(), "gpt-5.6 has a long-context tier");
+    }
+
+    #[test]
+    fn pricing_parses_both_the_snapshot_and_the_raw_document_shapes() {
+        let snapshot = serde_json::json!({
+            "input": 4.0, "output": 20.0, "cache_read": 0.4,
+            "tiers": [{"above_prompt_tokens": 272000, "input": 8.0, "output": 30.0}],
+        });
+        let raw = serde_json::json!({
+            "input": 4.0, "output": 20.0, "cache_read": 0.4,
+            "tiers": [{"input": 8.0, "output": 30.0, "tier": {"type": "context", "size": 272000}}],
+        });
+        assert_eq!(parse_pricing(&snapshot), parse_pricing(&raw));
+        let legacy = serde_json::json!({
+            "input": 1.0, "output": 2.0, "context_over_200k": {"input": 2.0, "output": 4.0},
+        });
+        assert_eq!(
+            parse_pricing(&legacy).unwrap().tiers[0].above_prompt_tokens,
+            200_000
+        );
+        assert_eq!(parse_pricing(&serde_json::json!({"input": 1.0})), None);
+    }
+
+    #[test]
+    fn a_shrunken_refresh_is_not_plausible() {
+        let current = parse_catalog(SNAPSHOT_RAW).unwrap();
+        assert!(plausible_replacement(&current, &current));
+        let mut shrunk = current.clone();
+        shrunk.remove("anthropic");
+        assert!(!plausible_replacement(&current, &shrunk));
+        let mut thinned = current.clone();
+        let openai = thinned.get_mut("openai").unwrap();
+        let keep: Vec<String> = openai.keys().take(2).cloned().collect();
+        openai.retain(|id, _| keep.contains(id));
+        assert!(!plausible_replacement(&current, &thinned));
     }
 }

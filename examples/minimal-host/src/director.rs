@@ -22,7 +22,14 @@ pub async fn completions(Json(body): Json<Value>) -> axum::response::Response {
     let messages = body["messages"].as_array().cloned().unwrap_or_default();
     let last = messages.last().cloned().unwrap_or(Value::Null);
     let role = last["role"].as_str().unwrap_or_default();
-    let content = last["content"].as_str().unwrap_or_default().to_owned();
+    // The turn's message rides after the host's environment block; the rules read the user's own
+    // words.
+    let content = last["content"].as_str().unwrap_or_default();
+    let content = content
+        .rsplit_once("</environment_context>")
+        .map_or(content, |(_, message)| message)
+        .trim()
+        .to_owned();
     // Unique per request within a conversation (the history only grows) — real providers mint
     // unique call ids, and the transcript derivation keys results by them.
     let call_id = format!("call_{}", messages.len());
@@ -103,9 +110,10 @@ fn opening_round(content: &str, call_id: &str) -> Vec<Value> {
 fn closing_round(result: &str) -> Vec<Value> {
     let value: Value = serde_json::from_str(result).unwrap_or(Value::Null);
 
-    let reply = if value.get("denied").is_some() {
+    let error = value.get("error").and_then(Value::as_str);
+    let reply = if error.is_some_and(|error| error.contains("declined")) {
         "好的，已按你的要求取消保存，没有做任何更改。".to_owned()
-    } else if let Some(error) = value.get("error").and_then(Value::as_str) {
+    } else if let Some(error) = error {
         format!("这一步没有成功：{error}")
     } else if let Some(notes) = value.get("notes").and_then(Value::as_array) {
         let titles: Vec<&str> = notes

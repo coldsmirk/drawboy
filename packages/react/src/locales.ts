@@ -1,8 +1,18 @@
 // The UI's fixed strings, per locale. English is the default; the zh-CN pack ships alongside
 // (heddle's console vocabulary). Hosts pass one to <AssistantProvider locale={...}> — or a
 // customized copy: the type is plain data, spread-and-override friendly.
+//
+// Everything the protocol sends as a code renders from here — a provider failure by its class;
+// server-rendered text (a compaction memo, the message of a failure the locale has no code for)
+// arrives in the host's language (its Lexicon).
 
-import type { AbortReason, NoticeCode } from "@coldsmirk/drawboy-core";
+import type {
+  AssistantNoticeCode,
+  CompactionMode,
+  FailureClass,
+  NoticeCode,
+  ToolState
+} from "@coldsmirk/drawboy-core";
 
 /**
  * Every fixed string the components render.
@@ -12,28 +22,52 @@ export interface AssistantLocale {
   newSession: string;
   sessions: string;
   sessionsEmpty: string;
+  sessionsFailed: string;
+  sessionsRetry: string;
+  sessionsMore: string;
+  sessionRunning: string;
   deleteSession: string;
+  confirmDelete: string;
   emptyTitle: string;
   emptyDescription: string;
   composerPlaceholder: string;
   composerPlaceholderWithImages: string;
   send: string;
+  /**
+   * The send button while a reply runs: the message waits for it.
+   */
+  queueSend: string;
   stop: string;
+  stopping: string;
+  queuedLabel: string;
+  removeQueued: string;
   attachImage: string;
   removeImage: string;
-  imageOnlyDropNote: string;
+  composerHints: {
+    imagesUnsupported: string;
+    tooManyImages: (max: number) => string;
+    imageTooLarge: (maxMegabytes: string) => string;
+    imageUnreadable: string;
+    messageTooLong: (length: number, max: number) => string;
+  };
+  attachmentAlt: (ordinal: number) => string;
   thinking: string;
   reasoningLabel: string;
   waitingLabel: string;
-  toolStates: {
-    input_available: string;
-    approval_requested: string;
-    approval_responded: string;
-    output_available: string;
-    output_error: string;
-    output_denied: string;
-    interrupted: string;
-  };
+  /**
+   * The provider hiccup a running reply waits out.
+   */
+  retrying: (attempt: number, maxAttempts: number, reason: string) => string;
+  /**
+   * A provider failure, by class: the cause a retry names, and a failed turn's error.
+   */
+  failureClasses: Record<FailureClass, string>;
+  /**
+   * The conversation's reply runs without this view's stream (opened mid-reply, or the
+   * connection broke while it ran on).
+   */
+  observing: string;
+  toolStates: Record<ToolState, string>;
   toolInput: string;
   toolOutput: string;
   approvalTitle: string;
@@ -46,7 +80,8 @@ export interface AssistantLocale {
   questionOtherOption: string;
   questionOtherPlaceholder: string;
   submitAnswers: string;
-  compactionSeam: string;
+  answerTooLong: (bytes: number, max: number) => string;
+  compactionSeams: Record<CompactionMode, string>;
   showSummary: string;
   hideSummary: string;
   contextGauge: (used: string, max: string, percent: number, estimated: boolean) => string;
@@ -56,9 +91,12 @@ export interface AssistantLocale {
   compacting: string;
   modelSwitcherTitle: string;
   modelSwitcherEmpty: string;
+  modelSwitcherFailed: string;
   modelSwitcherActive: string;
   modelSwitcherNeedsKey: string;
   copyMessage: string;
+  copiedMessage: string;
+  retryTurn: string;
   codeCopy: string;
   codeCopied: string;
   codeExpand: string;
@@ -73,12 +111,33 @@ export interface AssistantLocale {
   mermaidClosePreview: string;
   mermaidViewSource: string;
   mermaidViewDiagram: string;
-  copiedMessage: string;
-  retryTurn: string;
+  htmlPreview: string;
+  htmlViewSource: string;
+  htmlPreviewTitle: string;
+  /**
+   * A preview that navigated away was closed.
+   */
+  htmlNavigated: string;
+  /**
+   * An image the markdown policy kept from loading, as the link that opens it.
+   */
+  imageBlocked: (host: string) => string;
   jumpToLatest: string;
   sourcesLabel: string;
+  partFailed: string;
+  dismiss: string;
+  /**
+   * Why a turn stopped short (notice parts).
+   */
   notices: Record<NoticeCode, string>;
-  abortReasons: Record<AbortReason, string>;
+  /**
+   * A notice code this version does not know (a newer server's).
+   */
+  unknownNotice: (code: string) => string;
+  /**
+   * The client's own notices (the panel's banner).
+   */
+  clientNotices: Record<AssistantNoticeCode, string>;
   /**
    * Display names for the kit's built-in tools (ask_question, load_tool_group, remember,
    * forget_memory) — the fallback when the host's `tools` registry has no label for the name.
@@ -91,21 +150,56 @@ export const en: AssistantLocale = {
   newSession: "New conversation",
   sessions: "Conversations",
   sessionsEmpty: "No conversations yet",
+  sessionsFailed: "The conversations could not be loaded.",
+  sessionsRetry: "Try again",
+  sessionsMore: "Show more",
+  sessionRunning: "A reply is in progress",
   deleteSession: "Delete conversation",
+  confirmDelete: "Click again to delete",
   emptyTitle: "How can I help?",
   emptyDescription: "Ask anything — tools run with your approval.",
   composerPlaceholder: "Ask something… (Enter to send, Shift+Enter for a new line)",
   composerPlaceholderWithImages:
     "Ask something… (Enter to send, Shift+Enter for a new line; paste or drop images)",
   send: "Send",
+  queueSend: "Send when this reply ends",
   stop: "Stop generating",
+  stopping: "Stopping…",
+  queuedLabel: "Queued",
+  removeQueued: "Remove queued message",
   attachImage: "Attach image",
   removeImage: "Remove image",
-  imageOnlyDropNote: "Only image files can be dropped here.",
+  composerHints: {
+    imagesUnsupported: "The current model does not accept images.",
+    tooManyImages: max => `At most ${max} images per message.`,
+    imageTooLarge: maxMegabytes => `An image is larger than ${maxMegabytes} MB even after downscaling.`,
+    imageUnreadable: "An image could not be read.",
+    messageTooLong: (length, max) => `The message is ${length} characters long; the limit is ${max}.`
+  },
+  attachmentAlt: ordinal => `Attachment ${ordinal}`,
   thinking: "Thinking…",
   reasoningLabel: "Reasoning",
   waitingLabel: "Thinking…",
+  retrying: (attempt, maxAttempts, reason) => `${reason} — retrying (${attempt}/${maxAttempts})…`,
+  failureClasses: {
+    context_overflow: "The conversation is too long for the model",
+    rate_limited: "The provider is rate limiting",
+    overloaded: "The provider is overloaded",
+    server_error: "The provider had an error",
+    timeout: "The provider timed out",
+    network: "The provider could not be reached",
+    authentication: "The provider refused the API key",
+    permission_denied: "The provider denied access",
+    quota_exceeded: "The provider quota is used up",
+    invalid_request: "The provider rejected the request",
+    content_filtered: "The provider's content filter intervened",
+    empty_response: "The model returned nothing",
+    truncated: "The reply was cut off",
+    other: "The provider request failed"
+  },
+  observing: "A reply is in progress in this conversation; it appears here when it ends.",
   toolStates: {
+    input_streaming: "Preparing",
     input_available: "Running",
     approval_requested: "Awaiting approval",
     approval_responded: "Approved",
@@ -127,7 +221,11 @@ export const en: AssistantLocale = {
   questionOtherOption: "Other (type your own)",
   questionOtherPlaceholder: "Type your answer…",
   submitAnswers: "Submit answers",
-  compactionSeam: "Earlier conversation compacted into a summary",
+  answerTooLong: (bytes, max) => `The answers are too long (${bytes} of ${max} bytes).`,
+  compactionSeams: {
+    summary: "Earlier conversation compacted into a summary",
+    truncate: "Earlier conversation truncated to fit the context"
+  },
   showSummary: "Show summary",
   hideSummary: "Hide summary",
   contextGauge: (used, max, percent, estimated) => `Context ${used} / ${max} (${percent}%${estimated ? ", estimated" : ""})`,
@@ -138,9 +236,12 @@ export const en: AssistantLocale = {
   compacting: "Compacting context…",
   modelSwitcherTitle: "Switch model",
   modelSwitcherEmpty: "No providers configured yet.",
+  modelSwitcherFailed: "The configuration could not be loaded or changed.",
   modelSwitcherActive: "Active",
   modelSwitcherNeedsKey: "Needs API key",
   copyMessage: "Copy",
+  copiedMessage: "Copied",
+  retryTurn: "Retry",
   codeCopy: "Copy code",
   codeCopied: "Copied",
   codeExpand: "Show full code",
@@ -155,29 +256,42 @@ export const en: AssistantLocale = {
   mermaidClosePreview: "Close preview",
   mermaidViewSource: "View source",
   mermaidViewDiagram: "View diagram",
-  copiedMessage: "Copied",
-  retryTurn: "Retry",
+  htmlPreview: "Preview (sandboxed)",
+  htmlViewSource: "View source",
+  htmlPreviewTitle: "HTML preview",
+  htmlNavigated: "The preview tried to open another page and was closed.",
+  imageBlocked: host => `Image from ${host} — open`,
   jumpToLatest: "Jump to latest",
   sourcesLabel: "Sources",
+  partFailed: "This part could not be displayed.",
+  dismiss: "Dismiss",
   notices: {
-    delivered_interrupted:
-      "Connection lost: the message reached the server and this turn was saved as interrupted; reopen the conversation to see the record.",
-    turn_still_running:
-      "Connection lost: the server is still processing this turn; reopen the conversation later to see the result.",
-    outcome_unknown:
-      "Network interrupted and the message state is unknown; after reconnecting, reopen the conversation to check before resending.",
-    superseded: "This turn was superseded by a newer one and stopped.",
-    stalled: "The model stopped responding and the turn was aborted.",
+    cancelled: "Stopped.",
+    superseded: "This reply was superseded by a newer one and stopped.",
     tool_timeout:
-      "A tool ran past its time budget; the turn was aborted — the action may have taken effect, verify before retrying.",
+      "A tool ran past its time budget and the reply stopped — the action may have taken effect; verify before retrying.",
     audit_unavailable:
-      "Storage was unavailable, so the turn stopped to keep the action record complete. Try again shortly."
+      "Storage was unavailable, so the reply stopped to keep the action record complete. Try again shortly.",
+    shutdown: "The server restarted and the reply stopped.",
+    internal: "The reply stopped on an internal error.",
+    client_gone: "The connection dropped, so the reply stopped here.",
+    max_rounds: "The reply reached its step limit.",
+    length: "The reply reached the output limit and was cut off.",
+    content_filter: "The provider's content filter cut the reply short.",
+    outcome_unknown:
+      "The connection broke and the outcome is unknown; reopen the conversation to check before resending."
   },
-  abortReasons: {
-    superseded: "Superseded by a newer turn",
-    stalled: "Provider stalled",
-    tool_timeout: "Tool timed out",
-    audit_unavailable: "Storage unavailable"
+  unknownNotice: code => `The reply stopped (${code}).`,
+  clientNotices: {
+    send_rejected: "The message was not sent.",
+    send_never_landed: "The message did not reach the server; it is back in the input.",
+    session_load_failed: "The conversation could not be loaded.",
+    interaction_failed: "The answer did not go through; try again.",
+    cancel_failed: "The stop request failed; the connection was dropped instead.",
+    compact_failed: "The context could not be compacted.",
+    compact_noop: "Nothing to compact yet.",
+    delete_failed: "The conversation could not be deleted.",
+    protocol_mismatch: "The server speaks a different protocol version; update the page or the app."
   },
   builtinToolLabels: {
     ask_question: "Ask you",
@@ -192,20 +306,55 @@ export const zhCN: AssistantLocale = {
   newSession: "新对话",
   sessions: "历史对话",
   sessionsEmpty: "暂无历史对话",
+  sessionsFailed: "历史对话加载失败。",
+  sessionsRetry: "重试",
+  sessionsMore: "加载更多",
+  sessionRunning: "正在回复中",
   deleteSession: "删除对话",
+  confirmDelete: "再次点击以删除",
   emptyTitle: "有什么可以帮你？",
   emptyDescription: "随时提问——工具操作会先经你确认。",
   composerPlaceholder: "问点什么…（Enter 发送，Shift+Enter 换行）",
   composerPlaceholderWithImages: "问点什么…（Enter 发送，Shift+Enter 换行；支持粘贴 / 拖入图片）",
   send: "发送",
+  queueSend: "本轮回复结束后发送",
   stop: "停止生成",
+  stopping: "正在停止…",
+  queuedLabel: "待发送",
+  removeQueued: "移除待发送消息",
   attachImage: "添加图片",
   removeImage: "移除图片",
-  imageOnlyDropNote: "对话仅支持拖入图片文件。",
+  composerHints: {
+    imagesUnsupported: "当前模型不支持图片。",
+    tooManyImages: max => `每条消息最多 ${max} 张图片。`,
+    imageTooLarge: maxMegabytes => `有图片压缩后仍超过 ${maxMegabytes} MB。`,
+    imageUnreadable: "有图片无法读取。",
+    messageTooLong: (length, max) => `消息长度 ${length} 字，超过上限 ${max} 字。`
+  },
+  attachmentAlt: ordinal => `附件 ${ordinal}`,
   thinking: "正在思考…",
   reasoningLabel: "思考过程",
   waitingLabel: "正在思考…",
+  retrying: (attempt, maxAttempts, reason) => `${reason}，正在重试（${attempt}/${maxAttempts}）…`,
+  failureClasses: {
+    context_overflow: "对话超出模型的上下文长度",
+    rate_limited: "AI 服务限流",
+    overloaded: "AI 服务繁忙",
+    server_error: "AI 服务出错",
+    timeout: "AI 服务响应超时",
+    network: "无法连接 AI 服务",
+    authentication: "AI 服务拒绝了 API Key",
+    permission_denied: "AI 服务拒绝访问",
+    quota_exceeded: "AI 服务额度已用尽",
+    invalid_request: "AI 服务拒绝了请求",
+    content_filtered: "AI 服务的内容过滤介入",
+    empty_response: "模型没有返回内容",
+    truncated: "回复被截断",
+    other: "AI 服务请求失败"
+  },
+  observing: "本对话有一轮回复正在进行，结束后会显示在这里。",
   toolStates: {
+    input_streaming: "准备中",
     input_available: "执行中",
     approval_requested: "待批准",
     approval_responded: "已批准",
@@ -226,7 +375,11 @@ export const zhCN: AssistantLocale = {
   questionOtherOption: "其他（自行输入）",
   questionOtherPlaceholder: "输入你的回答…",
   submitAnswers: "提交回答",
-  compactionSeam: "较早的对话已压缩为摘要",
+  answerTooLong: (bytes, max) => `回答过长（${bytes} / ${max} 字节）。`,
+  compactionSeams: {
+    summary: "较早的对话已压缩为摘要",
+    truncate: "较早的对话已截断以适应上下文"
+  },
   showSummary: "查看摘要",
   hideSummary: "收起摘要",
   contextGauge: (used, max, percent, estimated) => `上下文 ${used} / ${max}（${percent}%${estimated ? "，估算" : ""}）`,
@@ -236,9 +389,12 @@ export const zhCN: AssistantLocale = {
   compacting: "正在压缩上下文…",
   modelSwitcherTitle: "切换模型",
   modelSwitcherEmpty: "还没有配置任何提供商。",
+  modelSwitcherFailed: "配置读取或切换失败。",
   modelSwitcherActive: "当前",
   modelSwitcherNeedsKey: "需配置 Key",
   copyMessage: "复制",
+  copiedMessage: "已复制",
+  retryTurn: "重试",
   codeCopy: "复制代码",
   codeCopied: "已复制",
   codeExpand: "展开代码",
@@ -253,24 +409,39 @@ export const zhCN: AssistantLocale = {
   mermaidClosePreview: "关闭预览",
   mermaidViewSource: "查看源码",
   mermaidViewDiagram: "查看图表",
-  copiedMessage: "已复制",
-  retryTurn: "重试",
+  htmlPreview: "预览（沙箱）",
+  htmlViewSource: "查看源码",
+  htmlPreviewTitle: "HTML 预览",
+  htmlNavigated: "预览试图打开其他页面，已被关闭。",
+  imageBlocked: host => `来自 ${host} 的图片——点击打开`,
   jumpToLatest: "回到最新",
   sourcesLabel: "来源",
+  partFailed: "这部分内容无法显示。",
+  dismiss: "关闭",
   notices: {
-    delivered_interrupted: "连接中断：消息已送达服务端，本回合已按中断保存；重新打开会话可查看记录。",
-    turn_still_running: "连接中断：服务端仍在处理本回合，稍后重新打开会话可查看结果。",
-    outcome_unknown: "网络中断，消息状态未知；恢复连接后请重新打开会话核对，避免重复发送。",
-    superseded: "本回合已被更新的回合接管并停止。",
-    stalled: "AI 服务响应停滞，本回合已中止。",
-    tool_timeout: "工具执行超时，本回合已中止；该操作可能已生效，请核实后再继续。",
-    audit_unavailable: "存储暂时不可用，为保证操作记录完整本回合已中止，请稍后重试。"
+    cancelled: "已停止。",
+    superseded: "本轮回复已被更新的回复接管并停止。",
+    tool_timeout: "工具执行超时，本轮回复已中止；该操作可能已生效，请核实后再继续。",
+    audit_unavailable: "存储暂时不可用，为保证操作记录完整本轮回复已中止，请稍后重试。",
+    shutdown: "服务重启，本轮回复已中止。",
+    internal: "内部错误，本轮回复已中止。",
+    client_gone: "连接断开，回复停在了这里。",
+    max_rounds: "本轮回复达到了步数上限。",
+    length: "回复达到输出上限，已被截断。",
+    content_filter: "AI 服务的内容过滤截断了回复。",
+    outcome_unknown: "连接中断，结果未知；请重新打开会话核对后再决定是否重发。"
   },
-  abortReasons: {
-    superseded: "被新回合接管",
-    stalled: "服务响应停滞",
-    tool_timeout: "工具执行超时",
-    audit_unavailable: "存储不可用"
+  unknownNotice: code => `回复已中止（${code}）。`,
+  clientNotices: {
+    send_rejected: "消息未能发送。",
+    send_never_landed: "消息没有到达服务端，已放回输入框。",
+    session_load_failed: "对话加载失败。",
+    interaction_failed: "回答未能送达，请重试。",
+    cancel_failed: "停止请求失败，已改为断开连接。",
+    compact_failed: "上下文压缩失败。",
+    compact_noop: "暂时没有可压缩的内容。",
+    delete_failed: "对话删除失败。",
+    protocol_mismatch: "服务端的协议版本不同，请刷新页面或更新应用。"
   },
   builtinToolLabels: {
     ask_question: "向你提问",

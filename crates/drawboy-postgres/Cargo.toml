@@ -1,6 +1,6 @@
 [package]
 name = "drawboy-postgres"
-description = "sqlx Postgres adapters for the drawboy-axum storage ports: fenced session leases, provider configuration, capped memory inserts, idempotent DDL bootstrap, and the NOTIFY interaction relay."
+description = "sqlx Postgres adapters for the drawboy-host storage ports: fenced session leases, append-only transcripts, provider configuration, capped memory inserts, usage records, the migrations, and the LISTEN/NOTIFY relay."
 edition.workspace = true
 version.workspace = true
 rust-version.workspace = true
@@ -9,9 +9,9 @@ repository.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
-chrono = { workspace = true }
 drawboy = { workspace = true }
-drawboy-axum = { workspace = true }
+drawboy-host = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true }
@@ -19,4 +19,8 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+chrono = { workspace = true }
+drawboy = { workspace = true, features = ["mock-provider"] }
+drawboy-host = { workspace = true, features = ["conformance"] }
+futures = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

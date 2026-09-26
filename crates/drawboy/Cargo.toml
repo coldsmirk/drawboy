@@ -1,6 +1,6 @@
 [package]
 name = "drawboy"
-description = "Embeddable AI-assistant core: rig-based multi-provider agent loop, tool/interaction machinery, history and memory management, and the drawboy wire-protocol frames."
+description = "Embeddable AI-assistant core: the turn engine that owns the tool loop over rig transports, tools and interactions, the versioned transcript with provider-aware replay, compaction and memory, and the drawboy wire-protocol frames."
 edition.workspace = true
 version.workspace = true
 rust-version.workspace = true
@@ -14,30 +14,29 @@ repository.workspace = true
 mock-provider = ["dep:axum"]
 
 [dependencies]
-# Host tool implementations stay framework-free behind this crate's async Tool trait;
-# async-trait keeps it object-safe for the ToolSet registry.
 async-trait = { workspace = true }
-# Stream consumption of rig's multi-turn agent output.
+# Retry-After HTTP dates.
+chrono = { workspace = true }
 futures = { workspace = true }
-# The LLM layer: per-provider clients (DeepSeek/OpenAI/Anthropic/MiniMax/Z.ai/Ollama), the agent
-# with its tool loop, streaming, and the provider-agnostic Message history model.
+jsonschema = { workspace = true }
+# The provider transport: per-provider clients and one streaming completion per round.
 rig = { workspace = true }
-# The Ollama capability probe (/api/tags, /api/show) and the models.dev catalog refresh speak
-# plain HTTP.
+# The Ollama and Anthropic capability probes and the models.dev catalog refresh speak plain HTTP.
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-# The agent loop emits its frames over a tokio mpsc sender; a dropped receiver (client gone)
-# is the cancellation signal.
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 axum = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The integration tests host the scripted mock provider and drive the real client + agent loop
-# against it over real HTTP/SSE. The self-dependency turns the mock feature on for them.
+# The engine's unit tests script provider streams with rig's mock model; the integration tests
+# host the scripted HTTP mock provider (the mock-provider feature, self-enabled below) and drive
+# the real clients against it.
 axum = { workspace = true }
 drawboy = { path = ".", features = ["mock-provider"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+rig = { workspace = true, features = ["test-utils"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }

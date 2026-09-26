@@ -199,3 +199,21 @@ export const IconWorld = createIcon("world", [
   "M11.5 3a17 17 0 0 0 0 18",
   "M12.5 3a17 17 0 0 1 0 18"
 ]);
+
+export const IconClock = createIcon("clock", ["M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0", "M12 7v5l3 3"]);
+
+export const IconPlayerPlay = createIcon("player-play", ["M7 4v16l13 -8l-13 -8"]);
+
+export const IconPhotoOff = createIcon("photo-off", [
+  "M15 8h.01",
+  "M7 3h11a3 3 0 0 1 3 3v11m-.856 3.099a2.991 2.991 0 0 1 -2.144 .901h-12a3 3 0 0 1 -3 -3v-12c0 -.845 .349 -1.608 .91 -2.153",
+  "M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5",
+  "M16.33 12.338c.574 -.054 1.155 .166 1.67 .662l3 3",
+  "M3 3l18 18"
+]);
+
+export const IconExternalLink = createIcon("external-link", [
+  "M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6",
+  "M11 13l9 -9",
+  "M15 4h5v5"
+]);

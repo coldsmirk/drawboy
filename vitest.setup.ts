@@ -25,5 +25,38 @@ class ResizeObserverStub {
 }
 
 vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+
+function noRecords(): IntersectionObserverEntry[] {
+  return [];
+}
+
+// Everything is in view: renderers that wait for the viewport (diagrams) render at once.
+class IntersectionObserverStub {
+  readonly #callback: IntersectionObserverCallback;
+
+  observe = vi.fn((target: Element) => {
+    this.#callback([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+  });
+
+  unobserve = vi.fn();
+  disconnect = vi.fn();
+  takeRecords = vi.fn(noRecords);
+
+  constructor(callback: IntersectionObserverCallback) {
+    this.#callback = callback;
+  }
+}
+
+vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
+
+// The font loading API (Mantine's autosizing Textarea re-measures when fonts load).
+Object.defineProperty(document, "fonts", {
+  configurable: true,
+  value: {
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    ready: Promise.resolve()
+  }
+});
 HTMLElement.prototype.scrollIntoView = vi.fn();
 HTMLElement.prototype.scrollTo = vi.fn();

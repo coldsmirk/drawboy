@@ -1,0 +1,73 @@
+{
+  "context": {
+    "source": "reported",
+    "tokens": 1420,
+    "window": 1000000
+  },
+  "created_at": "2026-09-26T08:00:00Z",
+  "id": "session-1",
+  "last_message_id": "message-2",
+  "length": 6,
+  "messages": [
+    {
+      "parts": [
+        {
+          "text": "Save a note called Hello",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "parts": [
+        {
+          "type": "step_start"
+        },
+        {
+          "input": {
+            "title": "Hello"
+          },
+          "name": "save_note",
+          "state": "output_available",
+          "summary": "{\"saved\":true,\"title\":\"Hello\"}",
+          "tool_call_id": "call_1",
+          "type": "tool"
+        },
+        {
+          "type": "step_start"
+        },
+        {
+          "text": "Saved **Hello**.",
+          "type": "text"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "parts": [
+        {
+          "text": "Now write at length",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "parts": [
+        {
+          "type": "step_start"
+        },
+        {
+          "text": "Notes keep what matters close at hand: a title, a line, a date.",
+          "type": "text"
+        }
+      ],
+      "role": "assistant"
+    }
+  ],
+  "since": 0,
+  "title": "Save a note called Hello",
+  "turn_active": false,
+  "turn_message_id": null,
+  "updated_at": "2026-09-26T08:00:00Z"
+}

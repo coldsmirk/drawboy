@@ -1,40 +1,74 @@
 // Incremental parsing of the chat endpoint's data-only SSE stream.
 
 /**
- * Incremental parser for data-only SSE frames. Feed decoded text chunks with {@link push};
- * complete `data:` payloads come back in order, a partial trailing frame stays buffered — an
- * event split across network chunks is the normal case, not an edge case.
+ * Incremental parser for a data-only event stream (the WHATWG `text/event-stream` format,
+ * restricted to what the protocol uses). Feed decoded text chunks with {@link push}; each
+ * dispatched event's data comes back in order. Lines end in LF, CR, or CRLF — a CRLF split across
+ * two chunks included, and an event split across network chunks is the normal case, not an edge
+ * case. Comment lines (`: keep-alive`) and the fields the protocol does not use (`event`, `id`,
+ * `retry`) are ignored.
  */
 export class SseDataParser {
-  private pending = "";
+  private text = "";
+  private data: string[] = [];
+  // The previous chunk ended in CR: a LF opening the next chunk completes that line break.
+  private pendingCr = false;
 
-  push(chunk: string): string[] {
-    this.pending += chunk;
-    const payloads: string[] = [];
-
-    // A frame ends at a blank line; both LF and CRLF separators occur in the wild.
-    for (;;) {
-      const match = /\r?\n\r?\n/.exec(this.pending);
-
-      if (!match) {
-        break;
+  private acceptLine(line: string, events: string[]): void {
+    if (line === "") {
+      if (this.data.length > 0) {
+        events.push(this.data.join("\n"));
+        this.data = [];
       }
 
-      const frame = this.pending.slice(0, match.index);
-
-      this.pending = this.pending.slice(match.index + match[0].length);
-
-      const data = frame
-        .split(/\r?\n/)
-        .filter(line => line.startsWith("data:"))
-        .map(line => line.slice(5).replace(/^ /, ""))
-        .join("\n");
-
-      if (data) {
-        payloads.push(data);
-      }
+      return;
     }
 
-    return payloads;
+    if (line.startsWith(":")) {
+      return;
+    }
+
+    const colon = line.indexOf(":");
+    const field = colon === -1 ? line : line.slice(0, colon);
+    const raw = colon === -1 ? "" : line.slice(colon + 1);
+
+    if (field === "data") {
+      this.data.push(raw.startsWith(" ") ? raw.slice(1) : raw);
+    }
+  }
+
+  push(chunk: string): string[] {
+    const incoming = this.pendingCr && chunk.startsWith("\n") ? chunk.slice(1) : chunk;
+
+    this.pendingCr = false;
+    this.text += incoming;
+
+    const events: string[] = [];
+    let start = 0;
+
+    for (let index = 0; index < this.text.length; index += 1) {
+      const character = this.text[index];
+
+      if (character !== "\n" && character !== "\r") {
+        continue;
+      }
+
+      const line = this.text.slice(start, index);
+
+      if (character === "\r") {
+        if (index + 1 === this.text.length) {
+          this.pendingCr = true;
+        } else if (this.text[index + 1] === "\n") {
+          index += 1;
+        }
+      }
+
+      start = index + 1;
+      this.acceptLine(line, events);
+    }
+
+    this.text = this.text.slice(start);
+
+    return events;
   }
 }

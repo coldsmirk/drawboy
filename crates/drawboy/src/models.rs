@@ -20,16 +20,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::catalog::{catalog_lookup, catalog_models};
+use crate::catalog::{CatalogModel, catalog_lookup, catalog_models};
+use crate::management::{ManagementError, fetch_json};
 use crate::model::{MODEL_WINDOWS, table_lookup};
 use crate::provider::{ModelsEndpoint, ProviderKind};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Anthropic pages at up to 1000 models; more pages than this means a runaway loop, not a
 /// catalog.
 const MAX_PAGES: usize = 5;
@@ -70,28 +68,24 @@ pub struct ModelListing {
 /// endpoint is unreachable or yields nothing usable, the models.dev catalog serves instead —
 /// the picker degrades in provenance, never to empty.
 pub async fn list_chat_models(
+    http: &reqwest::Client,
     kind: ProviderKind,
     base_url: Option<&str>,
     api_key: &str,
-) -> Result<ModelListing, String> {
+) -> Result<ModelListing, ManagementError> {
     let profile = kind.profile();
     if profile.models_endpoint == ModelsEndpoint::LocalTags {
-        return Err(format!(
-            "provider '{}' lists models from its local instance, not a cloud catalog",
+        return Err(ManagementError::Unsupported(format!(
+            "provider '{}' lists models from its local instance (see list_ollama_models)",
             profile.id
-        ));
+        )));
     }
 
     if !api_key.is_empty() {
-        let base = base_url
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-            .unwrap_or(profile.default_base_url)
-            .trim_end_matches('/')
-            .to_owned();
+        let base = kind.api_base(base_url);
         let native = match profile.models_endpoint {
-            ModelsEndpoint::OpenAiCompat => fetch_openai_compat(&base, api_key).await,
-            ModelsEndpoint::Anthropic => fetch_anthropic(&base, api_key).await,
+            ModelsEndpoint::OpenAiCompat => fetch_openai_compat(http, &base, api_key).await,
+            ModelsEndpoint::Anthropic => fetch_anthropic(http, &base, api_key).await,
             ModelsEndpoint::LocalTags => unreachable!("handled above"),
         };
         match native {
@@ -107,21 +101,21 @@ pub async fn list_chat_models(
                 // nothing recognizes) reads as "no data", not "no models".
             }
             Err(error) => {
-                tracing::debug!(error, provider = profile.id, "native model listing failed");
+                tracing::debug!(%error, provider = profile.id, "native model listing failed");
             }
         }
     }
 
     let ids: Vec<String> = catalog_models(kind)
         .into_iter()
-        .filter(|model| model.chat)
+        .filter(CatalogModel::admissible)
         .map(|model| model.id)
         .collect();
     if ids.is_empty() {
-        return Err(format!(
+        return Err(ManagementError::Unsupported(format!(
             "no model catalog available for provider '{}'",
             profile.id
-        ));
+        )));
     }
     Ok(ModelListing {
         models: curate(kind, ids),
@@ -129,52 +123,40 @@ pub async fn list_chat_models(
     })
 }
 
-fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|error| format!("failed to initialize HTTP client: {error}"))
-}
-
 /// `GET {base}/models` with `Authorization: Bearer` → `{ "data": [{ "id": … }] }`. OpenAI and
 /// DeepSeek/MiniMax document exactly this; Z.ai is OpenAI-compatible by convention. Many
 /// OpenAI-compatible proxies serve chat on `{base}/…` but the listing only under `/v1`, so a
 /// failed first try retries at `{base}/v1/models` (reporting the first error if both fail).
-async fn fetch_openai_compat(base: &str, api_key: &str) -> Result<Vec<String>, String> {
-    let first = fetch_openai_compat_route(&format!("{base}/models"), api_key).await;
+async fn fetch_openai_compat(
+    http: &reqwest::Client,
+    base: &str,
+    api_key: &str,
+) -> Result<Vec<String>, ManagementError> {
+    let route = |url: String| async move {
+        fetch_json(http.get(url).bearer_auth(api_key))
+            .await
+            .map(|value| parse_ids(&value))
+    };
+    let first = route(format!("{base}/models")).await;
     match first {
-        Err(ref error) if !base.ends_with("/v1") => {
-            let retried = fetch_openai_compat_route(&format!("{base}/v1/models"), api_key).await;
-            retried.map_err(|_| error.clone())
+        Err(error) if !base.ends_with("/v1") => {
+            route(format!("{base}/v1/models")).await.map_err(|_| error)
         }
         _ => first,
     }
 }
 
-async fn fetch_openai_compat_route(url: &str, api_key: &str) -> Result<Vec<String>, String> {
-    let value: Value = http_client()?
-        .get(url)
-        .bearer_auth(api_key)
-        .send()
-        .await
-        .map_err(|error| format!("failed to reach the provider: {error}"))?
-        .error_for_status()
-        .map_err(|error| format!("the provider rejected the model listing: {error}"))?
-        .json()
-        .await
-        .map_err(|error| format!("failed to parse the model listing: {error}"))?;
-    Ok(parse_ids(&value))
-}
-
 /// `GET {base}/v1/models` with `x-api-key` + `anthropic-version`, `after_id`-paginated (the
 /// chat client's base URL carries no `/v1`, so it is appended here).
-async fn fetch_anthropic(base: &str, api_key: &str) -> Result<Vec<String>, String> {
-    let client = http_client()?;
+async fn fetch_anthropic(
+    http: &reqwest::Client,
+    base: &str,
+    api_key: &str,
+) -> Result<Vec<String>, ManagementError> {
     let mut ids = Vec::new();
     let mut after_id: Option<String> = None;
     for _ in 0..MAX_PAGES {
-        let mut request = client
+        let mut request = http
             .get(format!("{base}/v1/models"))
             .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
@@ -182,15 +164,7 @@ async fn fetch_anthropic(base: &str, api_key: &str) -> Result<Vec<String>, Strin
         if let Some(after) = &after_id {
             request = request.query(&[("after_id", after.as_str())]);
         }
-        let value: Value = request
-            .send()
-            .await
-            .map_err(|error| format!("failed to reach the provider: {error}"))?
-            .error_for_status()
-            .map_err(|error| format!("the provider rejected the model listing: {error}"))?
-            .json()
-            .await
-            .map_err(|error| format!("failed to parse the model listing: {error}"))?;
+        let value = fetch_json(request).await?;
         ids.extend(parse_ids(&value));
         if !value
             .get("has_more")
@@ -229,7 +203,7 @@ fn parse_ids(value: &Value) -> Vec<String> {
 fn curate(kind: ProviderKind, ids: Vec<String>) -> Vec<ModelOption> {
     let catalog_families: HashSet<String> = catalog_models(kind)
         .into_iter()
-        .filter(|model| model.chat)
+        .filter(CatalogModel::admissible)
         .map(|model| shape_of(&model.id).0)
         .collect();
     let mut ids: Vec<String> = ids
@@ -289,14 +263,15 @@ fn enrich(kind: ProviderKind, id: String) -> ModelOption {
     }
 }
 
-/// Chat-capable: the catalog's modality verdict is authoritative when it knows the id (it also
-/// *rejects* image/audio lines whose window the resolution layer would happily serve); otherwise
+/// Chat-capable: the catalog's verdict is authoritative when it knows the id (it also *rejects*
+/// image/audio lines whose window the resolution layer would happily serve, and models known to
+/// lack tool calling — every turn sends tools); otherwise
 /// a static-table hit ([`table_lookup`]), or a family either data source knows chat models in
 /// (admits versions newer than both).
 fn is_chat_model(kind: ProviderKind, catalog_families: &HashSet<String>, id: &str) -> bool {
     let id_lc = id.to_ascii_lowercase();
     if let Some(model) = catalog_lookup(kind, &id_lc) {
-        return model.chat;
+        return model.admissible();
     }
     let family = shape_of(&id_lc).0;
     table_lookup(kind, &id_lc).is_some()
@@ -304,10 +279,28 @@ fn is_chat_model(kind: ProviderKind, catalog_families: &HashSet<String>, id: &st
         || catalog_families.contains(&family)
 }
 
+/// The newest undated model of `anchor`'s family the catalog lists for `kind` — `anchor` itself
+/// when the catalog knows none newer. How a provider's flagship default follows releases
+/// ([`ProviderKind::default_model`]).
+pub(crate) fn latest_of_family(kind: ProviderKind, anchor: &str) -> String {
+    let (family, anchor_version) = shape_of(anchor);
+    catalog_models(kind)
+        .into_iter()
+        .filter(|model| {
+            model.admissible() && strip_dated_suffix(&model.id.to_ascii_lowercase()).is_none()
+        })
+        .filter_map(|model| {
+            let (model_family, version) = shape_of(&model.id);
+            (model_family == family && version > anchor_version).then_some((version, model.id))
+        })
+        .max_by(|(a, a_id), (b, b_id)| a.cmp(b).then_with(|| b_id.cmp(a_id)))
+        .map_or_else(|| anchor.to_owned(), |(_, id)| id)
+}
+
 /// A trailing release-date marker (`-20250918`, `-2024-08-06`, OpenAI's `-1106` style): the
 /// stripped alias. Used together with a "the alias is also listed" check in the dedup pass —
 /// which is what keeps the generous 4-digit form safe — and as the catalog lookup's fallback
-/// equivalence ([`crate::model::lookup`]).
+/// equivalence ([`crate::resolve_model`] resolves a dated id through its alias).
 pub(crate) fn strip_dated_suffix(id_lc: &str) -> Option<String> {
     let (alias, suffix) = id_lc.rsplit_once('-')?;
     if suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -488,7 +481,7 @@ mod tests {
     async fn keyless_listing_serves_the_catalog() {
         // No API key: the picker still has data — models.dev, curated the same way. This is
         // also the degrade path when the native endpoint is unreachable.
-        let listing = list_chat_models(ProviderKind::Zai, None, "")
+        let listing = list_chat_models(&reqwest::Client::new(), ProviderKind::Zai, None, "")
             .await
             .expect("catalog");
         assert_eq!(listing.source, "catalog");
@@ -497,10 +490,31 @@ mod tests {
             .iter()
             .map(|model| model.id.as_str())
             .collect();
-        assert!(ids.contains(&"glm-5.2"), "got {ids:?}");
-        assert!(!ids.contains(&"glm-5.1"), "5.1 superseded: {ids:?}");
-        // Newest-first ordering: the flagship line leads the list.
-        assert_eq!(listing.models[0].id, "glm-5.2");
+        assert!(ids.contains(&"glm-5.3"), "got {ids:?}");
+        assert!(!ids.contains(&"glm-5.2"), "5.2 superseded: {ids:?}");
+        // Newest-first ordering.
+        let dates: Vec<&str> = listing
+            .models
+            .iter()
+            .filter_map(|model| model.release_date.as_deref())
+            .collect();
+        assert!(dates.windows(2).all(|pair| pair[0] >= pair[1]), "{dates:?}");
+    }
+
+    #[test]
+    fn the_latest_of_a_family_follows_the_catalog() {
+        // A newer version of the anchor's family wins; a sibling family never does.
+        assert_eq!(latest_of_family(ProviderKind::Zai, "glm-5.1"), "glm-5.3");
+        assert_eq!(
+            latest_of_family(ProviderKind::Anthropic, "claude-fable-5"),
+            "claude-fable-5-1"
+        );
+        // Nothing newer: the anchor itself, even when the catalog does not list it.
+        assert_eq!(latest_of_family(ProviderKind::Zai, "glm-9"), "glm-9");
+        assert_eq!(
+            latest_of_family(ProviderKind::Ollama, "gpt-oss:20b"),
+            "gpt-oss:20b"
+        );
     }
 
     #[test]

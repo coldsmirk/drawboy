@@ -1,33 +1,38 @@
-//! sqlx Postgres adapters for the drawboy-axum storage ports.
+//! sqlx Postgres adapters for the drawboy-host storage ports.
 //!
-//! One [`PgPool`] backs four adapters ([`PostgresSessionStore`], [`PostgresProviderStore`],
-//! [`PostgresMemoryStore`], [`PostgresRelay`]) plus the listening half of the relay
-//! ([`RelayListener`]). Deliberately sqlx, not an ORM: hosts bring their own data layer — this
-//! adapter only needs parameterized SQL, the shared database clock, and LISTEN/NOTIFY.
+//! One [`PgPool`] backs every adapter: [`PostgresSessionStore`], [`PostgresProviderStore`],
+//! [`PostgresMemoryStore`], [`PostgresUsage`], and [`PostgresRelay`] (whose listener the
+//! assistant starts when it is built). Deliberately sqlx, not an ORM — the adapters need
+//! parameterized SQL, the shared database clock, and LISTEN/NOTIFY, nothing more.
 //!
-//! Schema: [`bootstrap_schema`] — idempotent additive DDL, run at boot, never a migration tool.
+//! The schema is versioned: run [`migrate`] at boot (every replica may; an advisory lock
+//! serializes them).
 
-mod ddl;
 mod error;
 mod memories;
+mod migrate;
 mod providers;
 mod relay;
 mod sessions;
+mod usage;
 
-pub use ddl::bootstrap_schema;
 pub use memories::PostgresMemoryStore;
+pub use migrate::migrate;
 pub use providers::PostgresProviderStore;
-pub use relay::{INTERACTION_CHANNEL, PostgresRelay, RelayListener};
+pub use relay::{ANSWER_CHANNEL, CANCEL_CHANNEL, PostgresRelay};
 pub use sessions::PostgresSessionStore;
+pub use usage::PostgresUsage;
 
 pub use sqlx::PgPool;
 
-/// Connect a pool with drawboy's defaults (five connections — the adapters are control-plane
-/// traffic, not a data plane). Hosts with their own pool policy construct a [`PgPool`]
-/// themselves and hand it to the adapters directly.
-pub async fn connect(database_url: &str) -> Result<PgPool, drawboy_axum::StoreError> {
+use drawboy_host::store::StoreError;
+
+/// Connect a pool with drawboy's defaults: a small pool — the adapters are control-plane traffic
+/// — plus the relay listener's own connection. Hosts with their own pool policy build a
+/// [`PgPool`] themselves.
+pub async fn connect(database_url: &str) -> Result<PgPool, StoreError> {
     sqlx::postgres::PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(8)
         .connect(database_url)
         .await
         .map_err(error::store_error)

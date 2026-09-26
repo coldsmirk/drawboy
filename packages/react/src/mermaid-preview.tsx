@@ -1,8 +1,7 @@
 // The enlarged mermaid preview: a headerless, full-bleed pan/zoom canvas (purser's proven
 // canvas restyled on drawboy tokens). Opens fitted to the container; the left mouse button
-// pans, and the floating bottom-left toolbar zooms around the canvas center, fits, or restores
-// actual size. The close affordance floats top-right — a Modal header would only push the
-// canvas down.
+// pans, and the floating bottom-left toolbar zooms around the canvas center or fits it back.
+// The close affordance floats top-right — a Modal header would only push the canvas down.
 
 import type { PointerEvent } from "react";
 
@@ -56,8 +55,8 @@ export function MermaidPreview({
     originY: number;
   } | null>(null);
 
-  // The diagram's natural size (mermaid's viewBox is 1:1 px); zoom, fit, and actual-size all
-  // use it as the baseline.
+  // The diagram's natural size (mermaid's viewBox is 1:1 px); zoom and fit use it as the
+  // baseline.
   const natural = useMemo(() => {
     const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
     const viewBox = parsed.documentElement

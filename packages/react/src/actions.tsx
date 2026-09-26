@@ -1,10 +1,11 @@
-// Per-message actions: copy the assistant's prose; retry re-sends the last user message. Quiet
-// icon buttons under the message, shown by the formed panel on settled assistant messages.
+// Per-message actions under a settled assistant reply: copy its prose, and — when the host
+// wires `onRetry` — retry. Quiet icon buttons; copying needs the clipboard API, which browsers
+// expose only in secure contexts, so the button is absent elsewhere.
 
 import type { UiMessage } from "@coldsmirk/drawboy-core";
 
 import { ActionIcon, Group, Tooltip } from "@mantine/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useAssistantLocale } from "./context";
 import { IconCheck, IconCopy, IconRefresh } from "./icons";
@@ -27,32 +28,43 @@ export function Actions({ message, onRetry }: { message: UiMessage; onRetry?: ()
   const locale = useAssistantLocale();
   const [copied, setCopied] = useState(false);
   const text = messageText(message);
+  const canCopy = text !== "" && "clipboard" in navigator;
 
-  if (text === "" && !onRetry) {
+  useEffect(() => {
+    if (!copied) {
+      return;
+    }
+
+    const timer = setTimeout(() => setCopied(false), 1500);
+
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  if (!canCopy && !onRetry) {
     return null;
   }
 
   return (
     <Group className="drawboy-actions" gap={4}>
-      {text === ""
-        ? null
-        : (
+      {canCopy
+        ? (
             <Tooltip label={copied ? locale.copiedMessage : locale.copyMessage}>
               <ActionIcon
                 aria-label={locale.copyMessage}
                 size="sm"
                 variant="subtle"
                 onClick={() => {
-                  void navigator.clipboard.writeText(text).then(() => {
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 1500);
-                  });
+                  navigator.clipboard.writeText(text).then(
+                    () => setCopied(true),
+                    () => undefined
+                  );
                 }}
               >
                 {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
               </ActionIcon>
             </Tooltip>
-          )}
+          )
+        : null}
 
       {onRetry
         ? (

@@ -1,5 +1,7 @@
-// The shipped `sources` data-frame convention: a compact list of {title, url} references
-// (PROTOCOL.md §3.5). Hosts with richer payloads register their own dataRenderers entry.
+// The shipped `sources` data convention: a compact list of {title, url} references a tool
+// emitted (PROTOCOL.md §6). Only http(s) links render — the payload is tool output, not markup —
+// and they open outside the panel. Hosts with richer payloads register their own dataRenderers
+// entry.
 
 import { Anchor, Group, Stack, Text } from "@mantine/core";
 
@@ -7,14 +9,32 @@ import { useAssistantLocale } from "./context";
 import { IconWorld } from "./icons";
 
 interface SourceEntry {
-  title?: string;
-  url?: string;
+  title?: unknown;
+  url?: unknown;
+}
+
+function webUrl(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  try {
+    const { protocol } = new URL(value);
+
+    return protocol === "https:" || protocol === "http:" ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 export function Sources({ payload }: { payload: unknown }) {
   const locale = useAssistantLocale();
   const entries = Array.isArray(payload)
-    ? (payload as SourceEntry[]).filter(entry => typeof entry?.url === "string")
+    ? (payload as Array<SourceEntry | null>).flatMap(entry => {
+        const url = webUrl(entry?.url);
+
+        return url === null ? [] : [{ url, title: typeof entry?.title === "string" && entry.title !== "" ? entry.title : url }];
+      })
     : [];
 
   if (entries.length === 0) {
@@ -32,8 +52,8 @@ export function Sources({ payload }: { payload: unknown }) {
       </Group>
 
       {entries.map((entry, index) => (
-        <Anchor key={index} href={entry.url} rel="noreferrer" size="xs" target="_blank">
-          {entry.title ?? entry.url}
+        <Anchor key={index} href={entry.url} rel="noopener noreferrer" size="xs" target="_blank">
+          {entry.title}
         </Anchor>
       ))}
     </Stack>

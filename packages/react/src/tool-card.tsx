@@ -1,14 +1,18 @@
 // One tool invocation as a compact, expandable card: a status icon, the (host-labelled) action
-// name, the most salient argument, and the six-state badge — with input and output behind the
-// disclosure. Compound anatomy: <ToolCard> is composed from Header/Input/Output, each exported
-// for hosts building their own tool faces.
+// name, the most salient argument, and the state badge — with input and output behind the
+// disclosure (mounted only while open: a collapsed card costs nothing per token). Compound
+// anatomy: <ToolCard> is composed from Header/Input/Output, each exported for hosts building
+// their own tool faces.
 
 import type { ToolState } from "@coldsmirk/drawboy-core";
 import type { ReactNode } from "react";
 
+import type { ToolPartView } from "./context";
+
 import { Collapse, Group, Loader, Stack, Text, UnstyledButton } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import clsx from "clsx";
+import { useId } from "react";
 
 import { JsonBlock, SummaryBlock } from "./code-block";
 import { useAssistantLocale, useAssistantUi } from "./context";
@@ -26,14 +30,6 @@ import {
   IconX
 } from "./icons";
 
-export interface ToolPartView {
-  tool_call_id: string;
-  name: string;
-  input: unknown;
-  state: ToolState;
-  summary?: string;
-}
-
 /**
  * Identity icons for the kit's built-in tools — the fallback when the host's registry has no
  * `icon` for the name; anything else falls back to the generic tool glyph.
@@ -46,6 +42,7 @@ const BUILTIN_TOOL_ICONS: Record<string, ReactNode> = {
 };
 
 const STATE_TONE: Record<ToolState, string> = {
+  input_streaming: "running",
   input_available: "running",
   approval_requested: "waiting",
   approval_responded: "running",
@@ -57,6 +54,10 @@ const STATE_TONE: Record<ToolState, string> = {
 
 function StateIcon({ state }: { state: ToolState }) {
   switch (state) {
+    case "input_streaming": {
+      return <Loader size={14} />;
+    }
+
     case "input_available": {
       return <Loader size={14} />;
     }
@@ -117,12 +118,17 @@ export interface ToolCardHeaderProps {
   part: ToolPartView;
   expanded: boolean;
   onToggle: () => void;
+  /**
+   * The id of the region the header discloses.
+   */
+  controls?: string;
 }
 
 export function ToolCardHeader({
   part,
   expanded,
-  onToggle
+  onToggle,
+  controls
 }: ToolCardHeaderProps) {
   const locale = useAssistantLocale();
   const { tools } = useAssistantUi();
@@ -131,7 +137,12 @@ export function ToolCardHeader({
   const tone = STATE_TONE[part.state];
 
   return (
-    <UnstyledButton className="drawboy-tool-header" onClick={onToggle}>
+    <UnstyledButton
+      aria-controls={controls}
+      aria-expanded={expanded}
+      className="drawboy-tool-header"
+      onClick={onToggle}
+    >
       <Group gap="xs" wrap="nowrap">
         <span className="drawboy-tool-icon">
           {face?.icon ?? BUILTIN_TOOL_ICONS[part.name] ?? <IconTool />}
@@ -214,13 +225,14 @@ export function ToolCardOutput({ part }: { part: ToolPartView }) {
  * `tools` entry instead.
  */
 export function ToolCard({ part, children }: { part: ToolPartView; children?: ReactNode }) {
-  const [expanded, controls] = useDisclosure(false);
+  const [expanded, disclosure] = useDisclosure(false);
+  const bodyId = useId();
 
   return (
     <div className="drawboy-tool-card" data-state={part.state}>
-      <ToolCardHeader expanded={expanded} part={part} onToggle={controls.toggle} />
+      <ToolCardHeader controls={bodyId} expanded={expanded} part={part} onToggle={disclosure.toggle} />
 
-      <Collapse expanded={expanded}>
+      <Collapse expanded={expanded} id={bodyId} keepMounted={false}>
         <Stack className="drawboy-tool-body" gap="xs" p="xs">
           {children ?? (
             <>

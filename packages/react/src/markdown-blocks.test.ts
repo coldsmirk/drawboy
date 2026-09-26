@@ -34,6 +34,12 @@ describe("splitMarkdownBlocks", () => {
     expect(blocks).toHaveLength(2);
   });
 
+  it("keeps documents with link reference definitions whole", () => {
+    const text = "See [the docs][1].\n\nMore prose.\n\n[1]: https://example.com/docs";
+
+    expect(splitMarkdownBlocks(text)).toEqual([text]);
+  });
+
   it("keeps documents with footnotes whole", () => {
     const text = "正文引用[^1]。\n\n[^1]: 脚注内容。";
 

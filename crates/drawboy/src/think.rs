@@ -4,13 +4,10 @@
 //! Background: under chat completions some models **do not use** the standard
 //! `reasoning_content` field and instead inline the reasoning directly in `content` as
 //! `<think>…</think>` — MiniMax M3 does, and so do many Ollama-served chat templates (qwen3,
-//! deepseek-r1 distills). rig therefore emits it as ordinary body text. This module splits such
-//! text back into two channels — reasoning (the UI's collapsible thinking blocks, matching
-//! models that use the standard field) and body — and strips the reasoning before history is
-//! persisted so it doesn't pollute later turns' context. Identity on well-behaved output.
-
-use rig::OneOrMany;
-use rig::message::{AssistantContent, Message};
+//! deepseek-r1 distills). The transport therefore delivers it as ordinary reply text. For
+//! providers that declare it ([`crate::ProviderProfile::inline_think`]), the turn engine splits
+//! such text back into two channels as it streams — reasoning (recorded and shown as reasoning
+//! blocks, like models that use the standard field) and body. Identity on well-behaved output.
 
 const OPEN: &str = "<think>";
 const CLOSE: &str = "</think>";
@@ -151,42 +148,6 @@ pub(crate) fn strip_think(text: &str) -> String {
     out
 }
 
-/// Context-assembly cleanup: drop reasoning from assistant messages — structured
-/// [`AssistantContent::Reasoning`] items and inline `<think>…</think>` in text alike — keeping
-/// only the body. Reasoning must not enter later turns' request context: it costs tokens and
-/// standard reasoning models never feed reasoning back. Runs on the assembled per-request copy,
-/// never the stored transcript (the display keeps its thinking segments). A message emptied
-/// entirely (it carried only reasoning) is removed. Idempotent.
-pub(crate) fn strip_reasoning_from_history(history: &mut Vec<Message>) {
-    history.retain_mut(|message| {
-        let Message::Assistant { content, .. } = message else {
-            return true;
-        };
-        let cleaned: Vec<AssistantContent> = content
-            .iter()
-            .filter_map(|item| match item {
-                AssistantContent::Text(text) => {
-                    let body = strip_think(&text.text);
-                    if body.trim().is_empty() {
-                        None
-                    } else {
-                        Some(AssistantContent::text(body))
-                    }
-                }
-                AssistantContent::Reasoning(_) => None,
-                other => Some(other.clone()),
-            })
-            .collect();
-        match OneOrMany::many(cleaned) {
-            Ok(many) => {
-                *content = many;
-                true
-            }
-            Err(_) => false,
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,51 +216,5 @@ mod tests {
     #[test]
     fn no_think_is_identity() {
         assert_eq!(strip_think("纯正文，无思考"), "纯正文，无思考");
-    }
-
-    #[test]
-    fn strip_history_removes_think_keeps_body() {
-        let mut history = vec![
-            Message::user("问题"),
-            Message::assistant("<think>推理过程</think>这是答案"),
-        ];
-        strip_reasoning_from_history(&mut history);
-        let Message::Assistant { content, .. } = &history[1] else {
-            panic!("expected an assistant message");
-        };
-        match content.first() {
-            AssistantContent::Text(text) => assert_eq!(text.text, "这是答案"),
-            _ => panic!("expected text content"),
-        }
-    }
-
-    #[test]
-    fn strip_history_drops_structured_reasoning() {
-        use rig::message::Reasoning;
-
-        let mixed = Message::Assistant {
-            id: None,
-            content: OneOrMany::many(vec![
-                AssistantContent::Reasoning(Reasoning::new("链式思考")),
-                AssistantContent::text("结论"),
-            ])
-            .expect("two items"),
-        };
-        let reasoning_only = Message::Assistant {
-            id: None,
-            content: OneOrMany::one(AssistantContent::Reasoning(Reasoning::new("纯思考"))),
-        };
-        let mut history = vec![Message::user("问题"), mixed, reasoning_only];
-        strip_reasoning_from_history(&mut history);
-
-        assert_eq!(history.len(), 2, "a reasoning-only message is removed");
-        let Message::Assistant { content, .. } = &history[1] else {
-            panic!("expected an assistant message");
-        };
-        assert_eq!(content.len(), 1, "the reasoning item is dropped");
-        match content.first() {
-            AssistantContent::Text(text) => assert_eq!(text.text, "结论"),
-            _ => panic!("expected text content"),
-        }
     }
 }

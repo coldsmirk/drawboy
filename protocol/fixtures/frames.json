@@ -1,6 +1,7 @@
 [
   {
     "message_id": "22222222-2222-2222-2222-222222222222",
+    "position": 12,
     "session_id": "11111111-1111-1111-1111-111111111111",
     "type": "turn_start"
   },
@@ -38,6 +39,16 @@
   },
   {
     "id": "call_1",
+    "name": "get_note",
+    "type": "tool_input_start"
+  },
+  {
+    "delta": "{\"id\":",
+    "id": "call_1",
+    "type": "tool_input_delta"
+  },
+  {
+    "id": "call_1",
     "input": {
       "id": 7
     },
@@ -59,11 +70,17 @@
   {
     "id": "call_2",
     "name": "save_note",
-    "summary": "{\"error\":\"The user declined this operation.\",\"denied\":true}",
+    "summary": "{\"error\":\"The user declined this operation.\"}",
     "type": "tool_output_denied"
   },
   {
-    "id": "33333333-3333-3333-3333-333333333333",
+    "id": "call_2",
+    "name": "save_note",
+    "summary": "{\"error\":\"the turn ended before this call ran\"}",
+    "type": "tool_output_interrupted"
+  },
+  {
+    "id": "interaction_1",
     "kind": "approval",
     "name": "save_note",
     "payload": {
@@ -74,7 +91,7 @@
     "type": "interaction_request"
   },
   {
-    "id": "33333333-3333-3333-3333-333333333333",
+    "id": "interaction_2",
     "kind": "question",
     "name": "ask_question",
     "payload": {
@@ -98,9 +115,18 @@
     "type": "interaction_request"
   },
   {
-    "id": "33333333-3333-3333-3333-333333333333",
+    "id": "interaction_1",
     "tool_call_id": "call_2",
     "type": "interaction_resolved"
+  },
+  {
+    "data_type": "note.preview",
+    "payload": {
+      "id": 7,
+      "title": "Old"
+    },
+    "tool_call_id": "call_1",
+    "type": "data"
   },
   {
     "max": 131072,
@@ -119,34 +145,38 @@
   },
   {
     "failed": false,
+    "memo": "The user renames notes.",
     "mode": "summary",
     "type": "compaction_end"
   },
   {
-    "failed": true,
+    "failed": false,
     "mode": "truncate",
     "type": "compaction_end"
   },
   {
-    "data_type": "sources",
-    "payload": [
-      {
-        "title": "drawboy",
-        "url": "https://example.com"
-      }
-    ],
-    "type": "data"
+    "failed": true,
+    "mode": "summary",
+    "type": "compaction_end"
   },
   {
-    "message": "the model call failed: 401 unauthorized",
+    "attempt": 1,
+    "code": "overloaded",
+    "delay_ms": 2000,
+    "max_attempts": 3,
+    "type": "retry"
+  },
+  {
+    "code": "authentication",
+    "message": "The model provider rejected the credentials.",
     "type": "error"
   },
   {
-    "reason": "superseded",
+    "reason": "cancelled",
     "type": "abort"
   },
   {
-    "reason": "stalled",
+    "reason": "superseded",
     "type": "abort"
   },
   {
@@ -158,6 +188,19 @@
     "type": "abort"
   },
   {
+    "reason": "shutdown",
+    "type": "abort"
+  },
+  {
+    "reason": "internal",
+    "type": "abort"
+  },
+  {
+    "reason": "stop",
+    "type": "finish"
+  },
+  {
+    "reason": "max_rounds",
     "type": "finish"
   }
 ]

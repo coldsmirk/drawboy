@@ -4,9 +4,11 @@
 // runtime; this snapshot is the offline/air-gapped floor, not the live source).
 //
 // Tradeoff: keep only the providers the assistant can talk to, and per model only the fields the
-// backend consumes — name, family, release_date, limit.{context,output},
-// modalities.{input,output}, and the reasoning flag + reasoning_options (they drive the
-// request-side thinking parameters). Pricing and the other 160 providers are dead weight here;
+// backend consumes — name, release_date, limit.{context,output} (the window and the output cap
+// every request is clamped to), modalities.{input,output}, the reasoning flag + reasoning_options
+// (the request-side thinking parameters), tool_call (picker admission — every turn sends tools),
+// temperature (whether the model accepts one), and cost (list prices, with prompt-size tiers, for
+// usage cost estimates). The other 160 providers and every other field are dead weight here;
 // trimming shrinks ~3.2MB to a few tens of KB.
 //
 // Usage: node scripts/update-models-dev.js [local JSON path]
@@ -41,6 +43,49 @@ async function loadSource() {
   return await res.json();
 }
 
+// One rate card: input/output are required, the cache prices optional (absent = billed at the
+// input price).
+function trimRates(rates) {
+  if (typeof rates?.input !== "number" || typeof rates?.output !== "number") {
+    return null;
+  }
+
+  const trimmed = { input: rates.input, output: rates.output };
+
+  if (typeof rates.cache_read === "number") {
+    trimmed.cache_read = rates.cache_read;
+  }
+
+  if (typeof rates.cache_write === "number") {
+    trimmed.cache_write = rates.cache_write;
+  }
+
+  return trimmed;
+}
+
+// List prices per million tokens, with the prompt-size tiers models.dev lists under `tiers`
+// (`{tier: {type: "context", size}}`) or, for older entries, the single `context_over_200k` card.
+function trimCost(cost) {
+  const base = trimRates(cost);
+
+  if (base === null) {
+    return null;
+  }
+
+  let tiers = (cost.tiers ?? [])
+    .filter(tier => tier?.tier?.type === "context" && typeof tier.tier.size === "number")
+    .map(tier => { return { above_prompt_tokens: tier.tier.size, ...trimRates(tier) }; })
+    .filter(tier => typeof tier.input === "number");
+
+  if (tiers.length === 0 && trimRates(cost.context_over_200k) !== null) {
+    tiers = [{ above_prompt_tokens: 200_000, ...trimRates(cost.context_over_200k) }];
+  }
+
+  tiers.sort((a, b) => a.above_prompt_tokens - b.above_prompt_tokens);
+
+  return tiers.length > 0 ? { ...base, tiers } : base;
+}
+
 const source = await loadSource();
 const out = {};
 let kept = 0;
@@ -71,7 +116,10 @@ for (const providerId of PROVIDERS) {
       modalities: {
         input: model.modalities?.input ?? [],
         output: model.modalities?.output ?? []
-      }
+      },
+      tool_call: typeof model.tool_call === "boolean" ? model.tool_call : null,
+      temperature: typeof model.temperature === "boolean" ? model.temperature : null,
+      cost: trimCost(model.cost)
     };
     kept += 1;
   }

@@ -1,40 +1,36 @@
-//! Cross-replica delivery of interaction answers over Postgres NOTIFY.
-//!
-//! A parked interaction (an approval card or an `ask_question` card) is a oneshot living in the
-//! memory of the replica that runs the turn, but the answer `POST` may land on any replica
-//! behind the load balancer. The receiving replica resolves its local broker when it can, and
-//! otherwise broadcasts the answer on [`INTERACTION_CHANNEL`] ([`PostgresRelay`]); the
-//! [`RelayListener`] is the listening side — every replica runs one, and the holder of the
-//! interaction id resolves it.
-//!
-//! There is nothing to resync: delivery is best-effort by design, and an answer lost to a
-//! reconnect gap on the holding replica leaves its tool parked with the client's card already
-//! cleared — recovery is coarse but real (cancelling the turn unparks the tool as unanswered;
-//! the question can be asked again), and a single-replica deployment resolves every answer
-//! locally without entering this relay. Resolution stays idempotent — a second answer to a gone
-//! id is refused locally and not re-broadcast.
+//! Cross-replica signals over Postgres: answers are recorded in `drawboy_interaction_answers`
+//! and announced — by id only — on [`ANSWER_CHANNEL`]; the replica holding the card takes its
+//! answer from the table. Cancels are announced on [`CANCEL_CHANNEL`] (the session row carries
+//! them durably besides; the turn's renewal reads it). Every replica listens on a dedicated
+//! connection, and after every (re)connect it collects the answers its parked cards may have
+//! missed during the gap — so no answer is lost to a dropped connection.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use drawboy::InteractionBroker;
-use drawboy_axum::{InteractionRelay, StoreError};
-use serde_json::{Value, json};
+use drawboy::InteractionAnswer;
+use drawboy_host::RelaySink;
+use drawboy_host::store::{Published, Relay, RelayedAnswer, StoreError};
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 
 use crate::error::store_error;
 
-/// The NOTIFY channel — drawboy-prefixed so the relay never collides with a host's own
-/// channels.
-pub const INTERACTION_CHANNEL: &str = "drawboy_interaction";
+/// The channel announcing a recorded answer (payload: the interaction id).
+pub const ANSWER_CHANNEL: &str = "drawboy_answer";
 
-/// Reconnect backoff bounds for when the `LISTEN` connection cannot be (re)established.
+/// The channel announcing a cancel (payload: the session id).
+pub const CANCEL_CHANNEL: &str = "drawboy_cancel";
+
+/// How long an untaken answer is kept (its card is long gone by then).
+const ANSWER_RETENTION: &str = "1 day";
+
+/// Reconnect backoff for the listening connection.
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
-/// The broadcasting half: implements the kit's [`InteractionRelay`] port.
+/// The relay over Postgres.
+#[derive(Clone)]
 pub struct PostgresRelay {
     pool: PgPool,
 }
@@ -46,93 +42,115 @@ impl PostgresRelay {
 }
 
 #[async_trait]
-impl InteractionRelay for PostgresRelay {
-    async fn broadcast(&self, id: &str, response: &Value) -> Result<(), StoreError> {
-        let payload = json!({ "id": id, "response": response }).to_string();
+impl Relay for PostgresRelay {
+    async fn publish_answer(&self, answer: &RelayedAnswer) -> Result<Published, StoreError> {
+        let mut transaction = self.pool.begin().await.map_err(store_error)?;
+        sqlx::query(&format!(
+            "DELETE FROM drawboy_interaction_answers WHERE created_at < now() - interval '{ANSWER_RETENTION}'"
+        ))
+        .execute(&mut *transaction)
+        .await
+        .map_err(store_error)?;
+        sqlx::query(
+            "INSERT INTO drawboy_interaction_answers (interaction_id, session_id, answer) \
+             VALUES ($1, $2, $3::json) \
+             ON CONFLICT (interaction_id) DO UPDATE SET \
+                 session_id = EXCLUDED.session_id, answer = EXCLUDED.answer, created_at = now()",
+        )
+        .bind(&answer.interaction_id)
+        .bind(&answer.session_id)
+        .bind(answer.answer.to_value().to_string())
+        .execute(&mut *transaction)
+        .await
+        .map_err(store_error)?;
+        // Delivered at commit, together with the row it announces.
         sqlx::query("SELECT pg_notify($1, $2)")
-            .bind(INTERACTION_CHANNEL)
-            .bind(payload)
+            .bind(ANSWER_CHANNEL)
+            .bind(&answer.interaction_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(store_error)?;
+        transaction.commit().await.map_err(store_error)?;
+        Ok(Published::Relayed)
+    }
+
+    async fn take_answers(
+        &self,
+        interaction_ids: &[String],
+    ) -> Result<Vec<RelayedAnswer>, StoreError> {
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "DELETE FROM drawboy_interaction_answers WHERE interaction_id = ANY($1) \
+             RETURNING session_id, interaction_id, answer::text",
+        )
+        .bind(interaction_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(store_error)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(session_id, interaction_id, answer)| {
+                let parsed = serde_json::from_str(&answer)
+                    .map_err(|error| error.to_string())
+                    .and_then(|value| InteractionAnswer::parse(&value));
+                match parsed {
+                    Ok(answer) => Some(RelayedAnswer {
+                        session_id,
+                        interaction_id,
+                        answer,
+                    }),
+                    Err(error) => {
+                        tracing::warn!(%interaction_id, %error, "dropping an unreadable relayed answer");
+                        None
+                    }
+                }
+            })
+            .collect())
+    }
+
+    async fn publish_cancel(&self, session_id: &str) -> Result<Published, StoreError> {
+        sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(CANCEL_CHANNEL)
+            .bind(session_id)
             .execute(&self.pool)
             .await
             .map_err(store_error)?;
-        Ok(())
+        Ok(Published::Relayed)
+    }
+
+    fn listen(&self, sink: RelaySink) {
+        tokio::spawn(listen(self.pool.clone(), sink));
     }
 }
 
-/// The listening half: resolves relayed answers against this process's broker. Spawn one per
-/// process (`Assistant::interaction_broker` hands out the broker).
-pub struct RelayListener {
-    pool: PgPool,
-    broker: Arc<InteractionBroker>,
+/// The listening loop: a dedicated connection, rebuilt under backoff for the process's life.
+async fn listen(pool: PgPool, sink: RelaySink) {
+    let mut backoff = MIN_BACKOFF;
+    loop {
+        match serve(&pool, &sink).await {
+            Ok(()) => backoff = MIN_BACKOFF,
+            Err(error) => {
+                tracing::warn!(%error, ?backoff, "the relay listener lost its connection; reconnecting");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(MAX_BACKOFF);
+            }
+        }
+    }
 }
 
-impl RelayListener {
-    pub fn new(pool: PgPool, broker: Arc<InteractionBroker>) -> Self {
-        Self { pool, broker }
-    }
-
-    /// Spawn the listener loop on the current runtime; it runs until the process exits,
-    /// rebuilding the connection under exponential backoff.
-    pub fn spawn(self) {
-        tokio::spawn(self.run());
-    }
-
-    async fn run(self) {
-        let mut backoff = MIN_BACKOFF;
-        loop {
-            match self.listen().await {
-                Ok(listener) => {
-                    backoff = MIN_BACKOFF;
-                    let error = self.serve(listener).await;
-                    tracing::warn!(%error, "drawboy interaction relay connection lost; reconnecting");
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "drawboy interaction relay could not connect; retrying");
-                }
-            }
-            tokio::time::sleep(backoff).await;
-            backoff = (backoff * 2).min(MAX_BACKOFF);
+/// One connection's life: listen, collect what a gap may have missed, then deliver until the
+/// connection fails.
+async fn serve(pool: &PgPool, sink: &RelaySink) -> Result<(), sqlx::Error> {
+    let mut listener = PgListener::connect_with(pool).await?;
+    listener
+        .listen_all([ANSWER_CHANNEL, CANCEL_CHANNEL])
+        .await?;
+    sink.resync().await;
+    loop {
+        let notification = listener.recv().await?;
+        match notification.channel() {
+            ANSWER_CHANNEL => sink.answer_published(notification.payload()).await,
+            CANCEL_CHANNEL => sink.cancel_published(notification.payload()),
+            _ => {}
         }
-    }
-
-    async fn listen(&self) -> Result<PgListener, StoreError> {
-        let mut listener = PgListener::connect_with(&self.pool)
-            .await
-            .map_err(store_error)?;
-        listener
-            .listen(INTERACTION_CHANNEL)
-            .await
-            .map_err(store_error)?;
-        Ok(listener)
-    }
-
-    async fn serve(&self, mut listener: PgListener) -> StoreError {
-        loop {
-            match listener.try_recv().await {
-                Ok(Some(notification)) => self.deliver(notification.payload()),
-                // Transparent sqlx reconnect; nothing to resync (see the module docs).
-                Ok(None) => {}
-                Err(error) => return store_error(error),
-            }
-        }
-    }
-
-    /// Parse one relayed answer (`{"id": "<id>", "response": {...}}`) and resolve it against
-    /// the local broker. A miss is normal — every replica hears every broadcast, and exactly
-    /// one holds the interaction.
-    fn deliver(&self, payload: &str) {
-        let Ok(value) = serde_json::from_str::<Value>(payload) else {
-            tracing::warn!("drawboy interaction relay received an unparseable payload");
-            return;
-        };
-        let Some(id) = value.get("id").and_then(Value::as_str) else {
-            tracing::warn!("drawboy interaction relay payload carried no valid id");
-            return;
-        };
-        let Some(response) = value.get("response").cloned() else {
-            tracing::warn!("drawboy interaction relay payload carried no response");
-            return;
-        };
-        self.broker.resolve(id, response);
     }
 }

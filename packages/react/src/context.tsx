@@ -1,34 +1,69 @@
-// The provider + hooks binding the framework-free client onto React: one context carrying the
-// client, the locale, and the host's override points; state consumption through
-// useSyncExternalStore (the client's snapshots are immutable per change, so the store contract
-// holds by construction).
+// The provider + hooks binding the framework-free client onto React. Two contexts: the client
+// (stable for the provider's life) and the UI configuration (locale, registries, markdown
+// options), so a component that needs only the client never re-renders for a configuration
+// change. State flows through useSyncExternalStore; `useAssistantSelector` subscribes to one
+// slice, so a component re-renders only when its slice changes — the client's snapshots are
+// immutable per change and keep untouched fields referentially stable.
 
-import type { AssistantClient, AssistantClientState } from "@coldsmirk/drawboy-core";
-import type { ReactNode } from "react";
+import type {
+  AssistantClient,
+  AssistantClientState,
+  InteractionAnswer,
+  InteractionKind,
+  ToolState
+} from "@coldsmirk/drawboy-core";
+import type { ReactNode, RefObject } from "react";
+import type { Components, Options } from "react-markdown";
 
 import type { AssistantLocale } from "./locales";
 
-import { createContext, use, useMemo, useSyncExternalStore } from "react";
+import { createContext, use, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { en } from "./locales";
 
 /**
- * A per-tool custom renderer: replaces the default ToolCard for that tool name.
+ * A tool part as the renderers see it.
  */
-export type ToolRenderer = (part: {
+export interface ToolPartView {
   tool_call_id: string;
   name: string;
   input: unknown;
-  state: string;
+  state: ToolState;
   summary?: string;
-}) => ReactNode;
+}
+
+/**
+ * A per-tool custom renderer: replaces the default ToolCard for that tool name.
+ */
+export type ToolRenderer = (part: ToolPartView) => ReactNode;
+
+/**
+ * A waiting card as a custom renderer sees it.
+ */
+export interface InteractionCardProps {
+  id: string;
+  toolCallId: string;
+  kind: InteractionKind;
+  name: string;
+  payload: unknown;
+  /**
+   * An answer is on its way: render the card inert.
+   */
+  answering: boolean;
+  answer: (answer: InteractionAnswer) => void;
+}
+
+/**
+ * A custom interaction card.
+ */
+export type InteractionRenderer = (card: InteractionCardProps) => ReactNode;
 
 /**
  * Everything the UI knows about one tool, keyed by its wire name in
- * [`AssistantProviderProps.tools`]. Every field is optional and layered over the kit's
+ * {@link AssistantProviderProps.tools}. Every field is optional and layered over the kit's
  * defaults: a missing `label` falls back to the locale's built-in tool names, then the wire
  * name; a missing `icon` to the built-in tools' icons, then the generic tool glyph; a missing
- * `render` to the default `ToolCard`.
+ * `render` to the default `ToolCard`; a missing `interaction` to the kind's card.
  */
 export interface ToolFace {
   /**
@@ -44,51 +79,116 @@ export interface ToolFace {
    * Replaces the default ToolCard for this tool wholesale.
    */
   render?: ToolRenderer;
+  /**
+   * Replaces the default interaction card for this tool's approvals and questions.
+   */
+  interaction?: InteractionRenderer;
 }
 
 /**
- * A per-kind custom interaction card (keyed `question` / `approval`, or a tool name).
+ * A `data` part as a renderer sees it.
  */
-export type InteractionRenderer = (card: {
-  id: string;
-  kind: "question" | "approval";
-  name: string;
+export interface DataPartView {
+  tool_call_id: string;
+  data_type: string;
   payload: unknown;
-  answer: (response: Record<string, unknown>) => void;
-}) => ReactNode;
+}
 
 /**
- * A per-`data_type` renderer for host extension frames.
+ * A per-`data_type` renderer for the data parts tools emit.
  */
-export type DataRenderer = (payload: unknown) => ReactNode;
+export type DataRenderer = (part: DataPartView) => ReactNode;
+
+/**
+ * A fenced code block as a fence renderer sees it.
+ */
+export interface FenceProps {
+  code: string;
+  /**
+   * The fence's language, lowercased.
+   */
+  language: string;
+  /**
+   * The fence sits in a still-streaming message (its code is incomplete).
+   */
+  live: boolean;
+}
+
+/**
+ * A per-language renderer for fenced code in assistant prose (`mermaid` and `html` ship by
+ * default).
+ */
+export type FenceRenderer = (fence: FenceProps) => ReactNode;
+
+/**
+ * react-markdown's own plugin-list type, re-derived so this package adds no unified dep.
+ */
+export type PluggableList = NonNullable<Options["remarkPlugins"]>;
+
+/**
+ * How assistant prose renders.
+ */
+export interface MarkdownOptions {
+  /**
+   * Whether an image in the prose may load. By default none does: a remote image in model
+   * output is a zero-click exfiltration channel (a prompt-injected URL carrying conversation
+   * data), so each renders as a link the user may choose to open.
+   */
+  allowImage?: (url: string) => boolean;
+  remarkPlugins?: PluggableList;
+  rehypePlugins?: PluggableList;
+  /**
+   * Component overrides merged over the defaults.
+   */
+  components?: Components;
+}
 
 export interface AssistantUiConfig {
-  client: AssistantClient;
   locale: AssistantLocale;
   /**
-   * The host's tool registry: one [`ToolFace`] per wire name. Unregistered tools fall back to
-   * the kit's defaults per field.
+   * The host's tool registry: one {@link ToolFace} per wire name.
    */
   tools: Record<string, ToolFace>;
-  interactionRenderers: Record<string, InteractionRenderer>;
+  /**
+   * Custom interaction cards by kind (a tool's own `interaction` wins).
+   */
+  interactionRenderers: Partial<Record<InteractionKind, InteractionRenderer>>;
   dataRenderers: Record<string, DataRenderer>;
+  /**
+   * Fence renderers by language, over the defaults; `null` turns a default off.
+   */
+  fenceRenderers: Record<string, FenceRenderer | null>;
+  markdown: MarkdownOptions;
 }
 
-const AssistantContext = createContext<AssistantUiConfig | null>(null);
-AssistantContext.displayName = "AssistantContext";
+const ClientContext = createContext<AssistantClient | null>(null);
+ClientContext.displayName = "AssistantClientContext";
+
+const UiContext = createContext<AssistantUiConfig | null>(null);
+UiContext.displayName = "AssistantUiContext";
+
+/**
+ * Where focus returns when a card it sat in goes away: the composer registers itself here.
+ */
+const ComposerFocusContext = createContext<RefObject<(() => void) | null> | null>(null);
+ComposerFocusContext.displayName = "AssistantComposerFocusContext";
 
 export interface AssistantProviderProps {
   client: AssistantClient;
   locale?: AssistantLocale;
   tools?: Record<string, ToolFace>;
-  interactionRenderers?: Record<string, InteractionRenderer>;
+  interactionRenderers?: Partial<Record<InteractionKind, InteractionRenderer>>;
   dataRenderers?: Record<string, DataRenderer>;
+  fenceRenderers?: Record<string, FenceRenderer | null>;
+  markdown?: MarkdownOptions;
   children: ReactNode;
 }
 
 const NO_TOOLS: Record<string, ToolFace> = {};
-const NO_INTERACTION_RENDERERS: Record<string, InteractionRenderer> = {};
+const NO_INTERACTION_RENDERERS: Partial<Record<InteractionKind, InteractionRenderer>> = {};
 const NO_DATA_RENDERERS: Record<string, DataRenderer> = {};
+const NO_FENCE_RENDERERS: Record<string, FenceRenderer | null> = {};
+const NO_MARKDOWN_OPTIONS: MarkdownOptions = {};
 
 export function AssistantProvider({
   client,
@@ -96,39 +196,68 @@ export function AssistantProvider({
   tools = NO_TOOLS,
   interactionRenderers = NO_INTERACTION_RENDERERS,
   dataRenderers = NO_DATA_RENDERERS,
+  fenceRenderers = NO_FENCE_RENDERERS,
+  markdown = NO_MARKDOWN_OPTIONS,
   children
 }: AssistantProviderProps) {
-  const value = useMemo(
+  const composerFocus = useRef<(() => void) | null>(null);
+
+  // The server's status (the model, vision, the limits) — read once per client.
+  useEffect(() => {
+    void client.refreshStatus();
+  }, [client]);
+
+  const ui = useMemo(
     () => {
       return {
-        client,
         locale,
         tools,
         interactionRenderers,
-        dataRenderers
+        dataRenderers,
+        fenceRenderers,
+        markdown
       };
     },
-    [client, locale, tools, interactionRenderers, dataRenderers]
+    [locale, tools, interactionRenderers, dataRenderers, fenceRenderers, markdown]
   );
 
-  return <AssistantContext value={value}>{children}</AssistantContext>;
+  return (
+    <ClientContext value={client}>
+      <UiContext value={ui}>
+        <ComposerFocusContext value={composerFocus}>
+          {children}
+        </ComposerFocusContext>
+      </UiContext>
+    </ClientContext>
+  );
 }
 
-export function useAssistantUi(): AssistantUiConfig {
-  const context = use(AssistantContext);
-
-  if (!context) {
-    throw new Error("drawboy components must be rendered inside <AssistantProvider>");
-  }
-
-  return context;
-}
+const OUTSIDE_PROVIDER = "drawboy components must be rendered inside <AssistantProvider>";
 
 /**
  * The client behind the current provider.
  */
 export function useAssistant(): AssistantClient {
-  return useAssistantUi().client;
+  const client = use(ClientContext);
+
+  if (!client) {
+    throw new Error(OUTSIDE_PROVIDER);
+  }
+
+  return client;
+}
+
+/**
+ * The UI configuration behind the current provider.
+ */
+export function useAssistantUi(): AssistantUiConfig {
+  const ui = use(UiContext);
+
+  if (!ui) {
+    throw new Error(OUTSIDE_PROVIDER);
+  }
+
+  return ui;
 }
 
 /**
@@ -139,12 +268,36 @@ export function useAssistantLocale(): AssistantLocale {
 }
 
 /**
- * The client's live state. One immutable snapshot per change — components re-render on any
- * state change, which is the right granularity for a chat panel (the transcript is the bulk of
- * it and settled messages are referentially stable for memoized rows).
+ * One slice of the client's live state; the component re-renders only when the slice changes.
+ * The selector must return a state field or a value derived to a primitive — a fresh object per
+ * call would never compare equal.
+ */
+export function useAssistantSelector<T>(selector: (state: AssistantClientState) => T): T {
+  const client = useAssistant();
+  const read = (): T => selector(client.getState());
+
+  return useSyncExternalStore(client.subscribe, read, read);
+}
+
+/**
+ * The client's whole live state — the component re-renders on every change (streaming
+ * included); prefer {@link useAssistantSelector} for anything but a whole-state view.
  */
 export function useAssistantState(): AssistantClientState {
   const client = useAssistant();
 
   return useSyncExternalStore(client.subscribe, client.getState, client.getState);
+}
+
+/**
+ * The composer's focus seam (internal).
+ */
+export function useComposerFocus(): RefObject<(() => void) | null> {
+  const holder = use(ComposerFocusContext);
+
+  if (!holder) {
+    throw new Error(OUTSIDE_PROVIDER);
+  }
+
+  return holder;
 }

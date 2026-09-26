@@ -1,0 +1,1770 @@
+//! The engine's invariants, driven by scripted provider streams (rig's mock model) and scripted
+//! journals: record-before-execute, every exit commits, retries only before output, approvals,
+//! argument validation, deferred groups, folds — and parity: every run's frames, reduced the way a
+//! client reduces them, equal what the run's committed entries derive.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use rig::completion::{
+    CompletionError, CompletionModel, CompletionRequest, CompletionResponse,
+    FinishReason as RigFinish, Usage,
+};
+use rig::streaming::{
+    RawStreamingChoice, StreamFinal, StreamingCompletionResponse, normalize_stream,
+};
+use rig::test_utils::{MockCompletionModel, MockError, MockStreamEvent, MockTurn};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::frame::InteractionKind;
+use crate::interact::{Answer, AskQuestion, InteractionAnswer, Resolution};
+use crate::model::{ModelProfile, ModelSource};
+use crate::provider::ProviderKind;
+use crate::sink::CancelReason;
+use crate::tool::{Tool, ToolContext, ToolEffect, ToolGroup};
+use crate::transcript::{AssistantContent, ToolOutcome, ToolResultEntry, UserContent};
+use crate::ui_message::{AssistantPart, ToolState, UiMessage, UserPart, derive_ui_messages};
+
+const SESSION: &str = "s1";
+
+/// A rig model scripted per call: streaming rounds and summarizer completions come from rig's
+/// mock models; queued stalls answer the first stream calls with a stream that sends its prefix
+/// and then nothing, ever.
+#[derive(Clone)]
+struct Scripted {
+    stream: MockCompletionModel,
+    complete: MockCompletionModel,
+    stalls: Arc<Mutex<VecDeque<Option<String>>>>,
+}
+
+impl Scripted {
+    fn rounds(rounds: Vec<Vec<MockStreamEvent>>) -> Self {
+        Self {
+            stream: MockCompletionModel::from_stream_turns(rounds),
+            complete: MockCompletionModel::from_turns(Vec::<MockTurn>::new()),
+            stalls: Arc::default(),
+        }
+    }
+
+    fn summaries(mut self, turns: Vec<MockTurn>) -> Self {
+        self.complete = MockCompletionModel::from_turns(turns);
+        self
+    }
+
+    /// Answer the next stream call with `prefix` (if any), then silence.
+    fn stall(self, prefix: Option<&str>) -> Self {
+        self.stalls
+            .lock()
+            .unwrap()
+            .push_back(prefix.map(str::to_owned));
+        self
+    }
+}
+
+impl CompletionModel for Scripted {
+    async fn completion(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<CompletionResponse, CompletionError> {
+        self.complete.completion(request).await
+    }
+
+    async fn stream(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<StreamingCompletionResponse, CompletionError> {
+        let stall = self.stalls.lock().unwrap().pop_front();
+        let Some(prefix) = stall else {
+            return self.stream.stream(request).await;
+        };
+        let head = futures::stream::iter(
+            prefix.map(|text| Ok(RawStreamingChoice::<StreamFinal>::Message(text))),
+        );
+        let silent = head.chain(futures::stream::pending());
+        Ok(StreamingCompletionResponse::stream(
+            "mock",
+            normalize_stream(Box::pin(silent), Ok::<StreamFinal, CompletionError>),
+        ))
+    }
+}
+
+fn usage(input: u64, output: u64) -> Usage {
+    let mut usage = Usage::new();
+    usage.input_tokens = input;
+    usage.output_tokens = output;
+    usage.total_tokens = input + output;
+    usage
+}
+
+fn done(input: u64, output: u64) -> MockStreamEvent {
+    MockStreamEvent::final_response(usage(input, output))
+}
+
+fn done_with(reason: RigFinish) -> MockStreamEvent {
+    MockStreamEvent::FinalResponse(
+        StreamFinal::new("mock", usage(100, 10)).with_finish_reason(reason),
+    )
+}
+
+fn provider_error(status: u16, body: &str) -> MockStreamEvent {
+    MockStreamEvent::Error(MockError::ProviderResponse(
+        rig::ProviderResponseError::new(axum::http::StatusCode::from_u16(status).unwrap(), body),
+    ))
+}
+
+fn call(key: &str, name: &str, input: Value) -> MockStreamEvent {
+    MockStreamEvent::tool_call(key, name, input)
+}
+
+fn text(text: &str) -> MockStreamEvent {
+    MockStreamEvent::text(text)
+}
+
+fn profile(window: u32) -> ModelProfile {
+    ModelProfile {
+        window,
+        max_output: Some(8_192),
+        supports_vision: false,
+        reasoning: false,
+        effort_levels: Vec::new(),
+        thinking: None,
+        accepts_temperature: None,
+        tool_call: Some(true),
+        pricing: None,
+        source: ModelSource::Catalog,
+    }
+}
+
+fn policy() -> TurnPolicy {
+    TurnPolicy {
+        retry: RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(5),
+            max_delay: Duration::from_millis(20),
+        },
+        ..TurnPolicy::default()
+    }
+}
+
+/// A journal that records every checkpoint and refuses on cue.
+#[derive(Default)]
+struct Journal {
+    checkpoints: Mutex<Vec<Vec<Entry>>>,
+    renewals: AtomicUsize,
+    /// Refuse the checkpoint with this 1-based index.
+    refuse_checkpoint: Option<(usize, JournalOutcome)>,
+    refuse_renewal: Option<JournalOutcome>,
+}
+
+impl Journal {
+    fn refusing_checkpoint(index: usize, outcome: JournalOutcome) -> Arc<Self> {
+        Arc::new(Self {
+            refuse_checkpoint: Some((index, outcome)),
+            ..Self::default()
+        })
+    }
+}
+
+#[async_trait]
+impl TurnJournal for Journal {
+    async fn checkpoint(&self, entries: &[Entry]) -> JournalOutcome {
+        let mut checkpoints = self.checkpoints.lock().unwrap();
+        checkpoints.push(entries.to_vec());
+        match self.refuse_checkpoint {
+            Some((index, outcome)) if index == checkpoints.len() => outcome,
+            _ => JournalOutcome::Recorded,
+        }
+    }
+
+    async fn renew_lease(&self) -> JournalOutcome {
+        self.renewals.fetch_add(1, Ordering::SeqCst);
+        self.refuse_renewal.unwrap_or(JournalOutcome::Recorded)
+    }
+}
+
+/// A tool that counts its calls, emits one data part, and can take its time. With a journal it
+/// also captures the newest checkpoint at the moment it ran (the record-before-execute probe).
+struct Probe {
+    name: &'static str,
+    effect: ToolEffect,
+    calls: Arc<AtomicUsize>,
+    delay: Duration,
+    journal: Option<Arc<Journal>>,
+    seen: Arc<Mutex<Option<Vec<Entry>>>>,
+}
+
+impl Probe {
+    fn new(name: &'static str, effect: ToolEffect) -> Self {
+        Self {
+            name,
+            effect,
+            calls: Arc::default(),
+            delay: Duration::ZERO,
+            journal: None,
+            seen: Arc::default(),
+        }
+    }
+
+    fn slow(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+}
+
+#[async_trait]
+impl Tool for Probe {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn description(&self) -> &str {
+        "A probe tool."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": { "title": { "type": "string" } },
+            "additionalProperties": false,
+        })
+    }
+
+    fn effect(&self) -> ToolEffect {
+        self.effect
+    }
+
+    async fn call(&self, _input: Value, context: &ToolContext) -> Value {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(journal) = &self.journal {
+            *self.seen.lock().unwrap() = journal.checkpoints.lock().unwrap().last().cloned();
+        }
+        context
+            .emit_data("probe.ran", json!({ "tool": self.name }))
+            .await;
+        tokio::time::sleep(self.delay).await;
+        json!({ "ok": true })
+    }
+}
+
+/// A tool whose host code panics.
+struct Panicker(ToolEffect);
+
+#[async_trait]
+impl Tool for Panicker {
+    fn name(&self) -> &str {
+        "flaky"
+    }
+
+    fn description(&self) -> &str {
+        "Crashes."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn effect(&self) -> ToolEffect {
+        self.0
+    }
+
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Value {
+        panic!("host bug")
+    }
+}
+
+/// A read tool that asks the user before it answers.
+struct Interviewer;
+
+#[async_trait]
+impl Tool for Interviewer {
+    fn name(&self) -> &str {
+        "interview"
+    }
+
+    fn description(&self) -> &str {
+        "Asks the user."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::ReadOnly
+    }
+
+    async fn call(&self, _input: Value, context: &ToolContext) -> Value {
+        let question = crate::interact::Question {
+            question: "Which system?".into(),
+            options: Vec::new(),
+            multi_select: false,
+        };
+        match context.ask(vec![question]).await {
+            Ok(answers) => json!({ "answers": answers }),
+            Err(error) => json!({ "error": error.to_string() }),
+        }
+    }
+}
+
+/// One turn's setup; [`Harness::run`] drives it like a host and a client together.
+struct Harness {
+    transport: Transport,
+    tools: ToolSet,
+    history: History,
+    journal: Arc<Journal>,
+    policy: TurnPolicy,
+    /// Answers every interaction card, as the answer would arrive over REST.
+    answer: Option<InteractionAnswer>,
+    /// How long the user takes to answer.
+    answer_delay: Duration,
+    /// Cancels the turn at the first frame that matches.
+    cancel_at: Option<fn(&Frame) -> bool>,
+    /// The client leaves (stops reading) at the first frame that matches.
+    leave_at: Option<fn(&Frame) -> bool>,
+    /// The client leaves after this long, whatever it has seen.
+    leave_after: Option<Duration>,
+}
+
+impl Harness {
+    fn new(model: Scripted) -> Self {
+        Self::on(ProviderKind::Deepseek, model, 200_000)
+    }
+
+    fn on(kind: ProviderKind, model: Scripted, window: u32) -> Self {
+        Self {
+            transport: Transport::from_model(kind, "test-model", profile(window), model),
+            tools: ToolSet::new(),
+            history: History::default(),
+            journal: Arc::default(),
+            policy: policy(),
+            answer: None,
+            answer_delay: Duration::ZERO,
+            cancel_at: None,
+            leave_at: None,
+            leave_after: None,
+        }
+    }
+
+    fn tools(mut self, tools: ToolSet) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    fn history(mut self, tail: Vec<Entry>) -> Self {
+        self.history = History {
+            fold: None,
+            length: u32::try_from(tail.len()).unwrap(),
+            tail,
+            occupancy: None,
+        };
+        self
+    }
+
+    fn journal(mut self, journal: Arc<Journal>) -> Self {
+        self.journal = journal;
+        self
+    }
+
+    fn policy(mut self, policy: TurnPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    fn answer(mut self, answer: InteractionAnswer) -> Self {
+        self.answer = Some(answer);
+        self
+    }
+
+    fn answer_after(mut self, delay: Duration) -> Self {
+        self.answer_delay = delay;
+        self
+    }
+
+    fn leave_after(mut self, after: Duration) -> Self {
+        self.leave_after = Some(after);
+        self
+    }
+
+    fn cancel_at(mut self, at: fn(&Frame) -> bool) -> Self {
+        self.cancel_at = Some(at);
+        self
+    }
+
+    fn leave_at(mut self, at: fn(&Frame) -> bool) -> Self {
+        self.leave_at = Some(at);
+        self
+    }
+
+    async fn run(self) -> Run {
+        let (sender, mut receiver) = mpsc::channel(1024);
+        let broker = Arc::new(InteractionBroker::new());
+        let cancel = TurnCancel::new();
+        let first_position = self.history.length;
+        let request = TurnRequest {
+            session_id: SESSION.into(),
+            transport: self.transport,
+            system: "You are a test assistant.".into(),
+            context_document: None,
+            history: self.history,
+            user: UserEntry {
+                message_id: "m1".into(),
+                content: vec![UserContent::Text { text: "go".into() }],
+            },
+            tools: self.tools,
+            active_groups: Vec::new(),
+            policy: self.policy,
+            directives: SummaryDirectives::default(),
+            lexicon: Lexicon::default(),
+        };
+        let channels = TurnChannels {
+            frames: FrameSink::new(sender, Duration::from_secs(5)),
+            cancel: cancel.clone(),
+            journal: self.journal,
+            broker: broker.clone(),
+        };
+        let turn = tokio::spawn(run_turn(request, channels));
+        let deadline = self
+            .leave_after
+            .map(|after| tokio::time::Instant::now() + after);
+        let mut frames = Vec::new();
+        let mut answers = Vec::new();
+        let mut left = false;
+        loop {
+            let frame = match deadline {
+                Some(deadline) => tokio::select! {
+                    frame = receiver.recv() => frame,
+                    () = tokio::time::sleep_until(deadline) => {
+                        left = true;
+                        None
+                    }
+                },
+                None => receiver.recv().await,
+            };
+            let Some(frame) = frame else { break };
+            if let (Frame::InteractionRequest { id, .. }, Some(answer)) = (&frame, &self.answer) {
+                let (broker, id, answer) = (broker.clone(), id.clone(), answer.clone());
+                let delay = self.answer_delay;
+                answers.push(tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    broker.resolve(SESSION, &id, answer)
+                }));
+            }
+            if self.cancel_at.is_some_and(|at| at(&frame)) {
+                cancel.cancel(CancelReason::Cancelled);
+            }
+            left = self.leave_at.is_some_and(|at| at(&frame));
+            frames.push(frame);
+            if left {
+                break;
+            }
+        }
+        drop(receiver);
+        let outcome = turn.await.expect("a turn never panics");
+        for answer in answers {
+            assert_eq!(answer.await.unwrap(), Resolution::Delivered);
+        }
+        // The host's terminal frame, once the outcome is committed.
+        frames.push(Frame::Finish {
+            reason: outcome.end.finish_reason(),
+        });
+        let run = Run {
+            outcome,
+            frames,
+            first_position,
+        };
+        if !left {
+            assert_eq!(
+                client_view(&run.frames),
+                run.derived(),
+                "the live frames and the committed entries disagree"
+            );
+        }
+        run
+    }
+}
+
+struct Run {
+    outcome: TurnOutcome,
+    frames: Vec<Frame>,
+    first_position: u32,
+}
+
+impl Run {
+    fn kinds(&self) -> Vec<&'static str> {
+        self.frames.iter().map(kind).collect()
+    }
+
+    fn results(&self) -> Vec<(&str, ToolOutcome)> {
+        self.outcome
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::ToolResult(result) => Some((result.name.as_str(), result.outcome)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn result(&self, name: &str) -> &ToolResultEntry {
+        self.outcome
+            .entries
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::ToolResult(result) if result.name == name => Some(result),
+                _ => None,
+            })
+            .expect("a result for the call")
+    }
+
+    fn end(&self) -> TurnEnd {
+        self.outcome.end
+    }
+
+    /// The turn as its committed entries derive.
+    fn derived(&self) -> Vec<UiMessage> {
+        derive_ui_messages(
+            &self.outcome.entries,
+            self.first_position,
+            &self.outcome.folds,
+            &Lexicon::default(),
+        )
+    }
+
+    /// The parts of the turn's last assistant message.
+    fn parts(&self) -> Vec<AssistantPart> {
+        match self.derived().pop() {
+            Some(UiMessage::Assistant { parts }) => parts,
+            other => panic!("expected an assistant message last, got {other:?}"),
+        }
+    }
+}
+
+fn kind(frame: &Frame) -> &'static str {
+    match frame {
+        Frame::TurnStart { .. } => "turn_start",
+        Frame::StepStart => "step_start",
+        Frame::StepEnd => "step_end",
+        Frame::TextStart { .. } => "text_start",
+        Frame::TextDelta { .. } => "text_delta",
+        Frame::TextEnd { .. } => "text_end",
+        Frame::ReasoningStart { .. } => "reasoning_start",
+        Frame::ReasoningDelta { .. } => "reasoning_delta",
+        Frame::ReasoningEnd { .. } => "reasoning_end",
+        Frame::ToolInputStart { .. } => "tool_input_start",
+        Frame::ToolInputDelta { .. } => "tool_input_delta",
+        Frame::ToolInputAvailable { .. } => "tool_input_available",
+        Frame::ToolOutputAvailable { .. } => "tool_output_available",
+        Frame::ToolOutputError { .. } => "tool_output_error",
+        Frame::ToolOutputDenied { .. } => "tool_output_denied",
+        Frame::ToolOutputInterrupted { .. } => "tool_output_interrupted",
+        Frame::InteractionRequest { .. } => "interaction_request",
+        Frame::InteractionResolved { .. } => "interaction_resolved",
+        Frame::Data { .. } => "data",
+        Frame::Usage { .. } => "usage",
+        Frame::CompactionStart => "compaction_start",
+        Frame::CompactionEnd { .. } => "compaction_end",
+        Frame::Retry { .. } => "retry",
+        Frame::Error { .. } => "error",
+        Frame::Abort { .. } => "abort",
+        Frame::Finish { .. } => "finish",
+    }
+}
+
+fn wire_name(value: impl serde::Serialize) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .expect("a unit variant serializes as its name")
+}
+
+/// The turn as a client rebuilds it from the frames alone, by the reducer's rules (PROTOCOL.md
+/// §4) — the parity oracle.
+fn client_view(frames: &[Frame]) -> Vec<UiMessage> {
+    let mut view = ClientView {
+        messages: vec![UiMessage::User {
+            parts: vec![UserPart::Text { text: "go".into() }],
+        }],
+        ..ClientView::default()
+    };
+    for frame in frames {
+        view.apply(frame);
+    }
+    view.flush();
+    view.messages
+}
+
+/// A client's reducer state: every part addressed by its block or tool-call id.
+#[derive(Default)]
+struct ClientView {
+    messages: Vec<UiMessage>,
+    parts: Vec<(String, AssistantPart)>,
+    /// Whether the turn showed any output (a step opened).
+    shown: bool,
+}
+
+impl ClientView {
+    fn part(&mut self, key: &str) -> &mut AssistantPart {
+        &mut self
+            .parts
+            .iter_mut()
+            .rev()
+            .find(|(part_key, _)| part_key == key)
+            .expect("a frame addresses an existing part")
+            .1
+    }
+
+    fn push(&mut self, key: impl Into<String>, part: AssistantPart) {
+        self.parts.push((key.into(), part));
+    }
+
+    fn flush(&mut self) {
+        if !self.parts.is_empty() {
+            let parts = self.parts.drain(..).map(|(_, part)| part).collect();
+            self.messages.push(UiMessage::Assistant { parts });
+        }
+    }
+
+    fn settle(&mut self, id: &str, settled: ToolState, text: &str) {
+        if let AssistantPart::Tool { state, summary, .. } = self.part(id) {
+            *state = settled;
+            *summary = Some(text.to_owned());
+        }
+    }
+
+    fn apply(&mut self, frame: &Frame) {
+        match frame {
+            Frame::StepStart => {
+                self.shown = true;
+                self.push("", AssistantPart::StepStart);
+            }
+            Frame::TextStart { id } => self.push(
+                id,
+                AssistantPart::Text {
+                    text: String::new(),
+                },
+            ),
+            Frame::ReasoningStart { id } => {
+                self.push(
+                    id,
+                    AssistantPart::Reasoning {
+                        text: String::new(),
+                    },
+                );
+            }
+            Frame::TextDelta { id, delta } | Frame::ReasoningDelta { id, delta } => {
+                if let AssistantPart::Text { text } | AssistantPart::Reasoning { text } =
+                    self.part(id)
+                {
+                    text.push_str(delta);
+                }
+            }
+            Frame::ToolInputStart { id, name } => self.push(
+                id,
+                AssistantPart::Tool {
+                    tool_call_id: id.clone(),
+                    name: name.clone(),
+                    input: Value::Null,
+                    state: ToolState::InputStreaming,
+                    summary: None,
+                },
+            ),
+            Frame::ToolInputAvailable { id, name, input } => {
+                let complete = AssistantPart::Tool {
+                    tool_call_id: id.clone(),
+                    name: name.clone(),
+                    input: input.clone(),
+                    state: ToolState::InputAvailable,
+                    summary: None,
+                };
+                match self.parts.iter_mut().find(|(key, _)| key == id) {
+                    Some((_, part)) => *part = complete,
+                    None => self.push(id, complete),
+                }
+            }
+            Frame::InteractionRequest {
+                kind: InteractionKind::Approval,
+                tool_call_id,
+                ..
+            } => {
+                if let AssistantPart::Tool { state, .. } = self.part(tool_call_id) {
+                    *state = ToolState::ApprovalRequested;
+                }
+            }
+            Frame::InteractionResolved { tool_call_id, .. } => {
+                if let AssistantPart::Tool { state, .. } = self.part(tool_call_id)
+                    && *state == ToolState::ApprovalRequested
+                {
+                    *state = ToolState::ApprovalResponded;
+                }
+            }
+            Frame::ToolOutputAvailable { id, summary, .. } => {
+                self.settle(id, ToolState::OutputAvailable, summary);
+            }
+            Frame::ToolOutputError { id, summary, .. } => {
+                self.settle(id, ToolState::OutputError, summary);
+            }
+            Frame::ToolOutputDenied { id, summary, .. } => {
+                self.settle(id, ToolState::OutputDenied, summary);
+            }
+            Frame::ToolOutputInterrupted { id, summary, .. } => {
+                self.settle(id, ToolState::Interrupted, summary);
+            }
+            Frame::Data {
+                tool_call_id,
+                data_type,
+                payload,
+            } => {
+                // After the call's tool part and its earlier data parts.
+                let data_key = format!("{tool_call_id}#data");
+                let at = self
+                    .parts
+                    .iter()
+                    .rposition(|(key, _)| *key == *tool_call_id || *key == data_key)
+                    .expect("data follows its call");
+                self.parts.insert(
+                    at + 1,
+                    (
+                        data_key,
+                        AssistantPart::Data {
+                            tool_call_id: tool_call_id.clone(),
+                            data_type: data_type.clone(),
+                            payload: payload.clone(),
+                        },
+                    ),
+                );
+            }
+            Frame::CompactionEnd {
+                mode,
+                failed: false,
+                memo,
+            } => {
+                let seam = UiMessage::Compaction {
+                    mode: *mode,
+                    memo: memo.clone(),
+                };
+                if self.shown {
+                    self.flush();
+                    self.messages.push(seam);
+                } else {
+                    // Nothing shown yet: the fold covers what preceded the turn's message.
+                    let at = self
+                        .messages
+                        .iter()
+                        .rposition(|message| matches!(message, UiMessage::User { .. }))
+                        .expect("the turn's user message");
+                    self.messages.insert(at, seam);
+                }
+            }
+            Frame::Abort { reason } => self.push(
+                "",
+                AssistantPart::Notice {
+                    code: wire_name(reason),
+                },
+            ),
+            Frame::Error { code, message } => self.push(
+                "",
+                AssistantPart::Error {
+                    code: code.clone(),
+                    message: message.clone(),
+                },
+            ),
+            Frame::Finish { reason } => {
+                if matches!(
+                    reason,
+                    FinishReason::Length | FinishReason::ContentFilter | FinishReason::MaxRounds
+                ) {
+                    self.push(
+                        "",
+                        AssistantPart::Notice {
+                            code: wire_name(reason),
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn filler(exchanges: usize, bytes: usize) -> Vec<Entry> {
+    (0..exchanges)
+        .flat_map(|index| {
+            [
+                Entry::User(UserEntry {
+                    message_id: format!("h{index}"),
+                    content: vec![UserContent::Text {
+                        text: "x".repeat(bytes),
+                    }],
+                }),
+                Entry::Assistant(AssistantEntry {
+                    origin: Origin {
+                        provider: "deepseek".into(),
+                        model: "test-model".into(),
+                    },
+                    content: vec![AssistantContent::Text {
+                        text: "y".repeat(bytes),
+                    }],
+                    end: RoundEnd::Stop,
+                    usage: None,
+                }),
+            ]
+        })
+        .collect()
+}
+
+fn is_text_delta(frame: &Frame) -> bool {
+    matches!(frame, Frame::TextDelta { .. })
+}
+
+fn is_card(frame: &Frame) -> bool {
+    matches!(frame, Frame::InteractionRequest { .. })
+}
+
+#[tokio::test]
+async fn a_plain_reply_streams_blocks_inside_one_step() {
+    let run = Harness::new(Scripted::rounds(vec![vec![
+        MockStreamEvent::reasoning_delta("think"),
+        text("Hello"),
+        text(", world"),
+        done(100, 10),
+    ]]))
+    .run()
+    .await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert_eq!(
+        run.kinds(),
+        [
+            "step_start",
+            "reasoning_start",
+            "reasoning_delta",
+            "reasoning_end",
+            "text_start",
+            "text_delta",
+            "text_delta",
+            "text_end",
+            "step_end",
+            "usage",
+            "finish",
+        ]
+    );
+    assert_eq!(
+        run.parts(),
+        [
+            AssistantPart::StepStart,
+            AssistantPart::Reasoning {
+                text: "think".into()
+            },
+            AssistantPart::Text {
+                text: "Hello, world".into()
+            },
+        ]
+    );
+    assert_eq!(run.outcome.usage.len(), 1);
+    assert_eq!(
+        run.outcome.occupancy,
+        Occupancy {
+            tokens: 110,
+            source: UsageSource::Reported
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_tool_round_runs_the_call_and_records_its_result_and_data() {
+    let tool = Probe::new("list_notes", ToolEffect::ReadOnly);
+    let calls = tool.calls.clone();
+    let model = Scripted::rounds(vec![
+        vec![
+            call("k1", "list_notes", json!({})).with_call_id("call_p1"),
+            done(100, 5),
+        ],
+        vec![text("No notes."), done(150, 5)],
+    ]);
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool(tool))
+        .run()
+        .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert_eq!(
+        run.kinds(),
+        [
+            "step_start",
+            "tool_input_available",
+            "data",
+            "tool_output_available",
+            "step_end",
+            "step_start",
+            "text_start",
+            "text_delta",
+            "text_end",
+            "step_end",
+            "usage",
+            "finish",
+        ]
+    );
+    assert_eq!(run.results(), [("list_notes", ToolOutcome::Succeeded)]);
+    // The call runs under drawboy's own id and keeps the provider's for a same-model replay.
+    let Entry::Assistant(round) = &run.outcome.entries[1] else {
+        panic!("the round follows the user entry")
+    };
+    let recorded = round.tool_calls().next().unwrap();
+    assert!(recorded.call_id.starts_with("call_"));
+    assert_eq!(
+        recorded
+            .provider_ids
+            .as_ref()
+            .and_then(|ids| ids.call_id.as_deref()),
+        Some("call_p1")
+    );
+}
+
+#[tokio::test]
+async fn the_user_message_is_recorded_before_the_first_request() {
+    let journal = Arc::new(Journal::default());
+    let model = Scripted::rounds(vec![vec![text("hi"), done(10, 1)]]);
+    Harness::new(model).journal(journal.clone()).run().await;
+    assert!(matches!(
+        journal.checkpoints.lock().unwrap()[0].as_slice(),
+        [Entry::User(_)]
+    ));
+
+    // And a turn whose message cannot be recorded never reaches the provider.
+    let model = Scripted::rounds(vec![vec![text("hi"), done(10, 1)]]);
+    let requests = model.stream.clone();
+    let run = Harness::new(model)
+        .journal(Journal::refusing_checkpoint(1, JournalOutcome::Unavailable))
+        .run()
+        .await;
+    assert_eq!(
+        run.end(),
+        TurnEnd::Interrupted(InterruptReason::AuditUnavailable)
+    );
+    assert_eq!(requests.request_count(), 0);
+}
+
+#[tokio::test]
+async fn a_mutating_call_is_recorded_before_it_runs() {
+    let journal = Arc::new(Journal::default());
+    let mut tool = Probe::new("save_note", ToolEffect::Mutating);
+    tool.journal = Some(journal.clone());
+    let seen = tool.seen.clone();
+    let model = Scripted::rounds(vec![
+        vec![
+            call("k1", "save_note", json!({ "title": "milk" })),
+            done(100, 5),
+        ],
+        vec![text("Saved."), done(120, 5)],
+    ]);
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool(tool))
+        .journal(journal)
+        .run()
+        .await;
+    // When the tool ran, the newest checkpoint already held the call with the result-unknown
+    // outcome.
+    let intent = seen
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("a checkpoint preceded the call");
+    assert!(matches!(
+        intent.last(),
+        Some(Entry::ToolResult(result)) if result.outcome == ToolOutcome::Unknown && result.mutating
+    ));
+    // The committed entries carry the real result instead.
+    assert_eq!(run.results(), [("save_note", ToolOutcome::Succeeded)]);
+}
+
+#[tokio::test]
+async fn an_unrecordable_intent_stops_the_turn_before_the_side_effect() {
+    let tool = Probe::new("save_note", ToolEffect::Mutating);
+    let calls = tool.calls.clone();
+    let model = Scripted::rounds(vec![vec![call("k1", "save_note", json!({})), done(100, 5)]]);
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool(tool))
+        // 1: the user message; 2: the intent.
+        .journal(Journal::refusing_checkpoint(2, JournalOutcome::Unavailable))
+        .run()
+        .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "the tool never ran");
+    assert_eq!(
+        run.end(),
+        TurnEnd::Interrupted(InterruptReason::AuditUnavailable)
+    );
+    assert_eq!(run.results(), [("save_note", ToolOutcome::NotExecuted)]);
+    assert_eq!(
+        run.parts().last(),
+        Some(&AssistantPart::Notice {
+            code: "audit_unavailable".into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_superseded_checkpoint_stops_the_turn() {
+    let model = Scripted::rounds(vec![
+        vec![call("k1", "list_notes", json!({})), done(100, 5)],
+        vec![text("never"), done(100, 5)],
+    ]);
+    let requests = model.stream.clone();
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool(Probe::new("list_notes", ToolEffect::ReadOnly)))
+        // 1: the user message; 2: after the result.
+        .journal(Journal::refusing_checkpoint(2, JournalOutcome::Superseded))
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Interrupted(InterruptReason::Superseded));
+    assert_eq!(
+        requests.request_count(),
+        1,
+        "no round after the lease was lost"
+    );
+    assert!(run.frames.contains(&Frame::Abort {
+        reason: AbortReason::Superseded
+    }));
+}
+
+#[tokio::test]
+async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs() {
+    for (approved, outcome) in [(true, ToolOutcome::Succeeded), (false, ToolOutcome::Denied)] {
+        let journal = Arc::new(Journal::default());
+        let tool = Probe::new("save_note", ToolEffect::Mutating);
+        let calls = tool.calls.clone();
+        let model = Scripted::rounds(vec![
+            vec![call("k1", "save_note", json!({})), done(100, 5)],
+            vec![text("ok"), done(120, 5)],
+        ]);
+        let run = Harness::new(model)
+            .tools(ToolSet::new().tool_requiring_approval(tool))
+            .journal(journal.clone())
+            .answer(InteractionAnswer::Approval { approved })
+            .run()
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(approved));
+        assert_eq!(
+            journal.renewals.load(Ordering::SeqCst),
+            usize::from(approved)
+        );
+        assert_eq!(run.results(), [("save_note", outcome)]);
+        let card = run
+            .frames
+            .iter()
+            .find_map(|frame| match frame {
+                Frame::InteractionRequest {
+                    kind, tool_call_id, ..
+                } => Some((*kind, tool_call_id.clone())),
+                _ => None,
+            })
+            .expect("an approval card");
+        assert_eq!(card.0, InteractionKind::Approval);
+        assert_eq!(card.1, run.result("save_note").call_id);
+        assert!(run.kinds().contains(&"interaction_resolved"));
+    }
+}
+
+#[tokio::test]
+async fn an_approval_that_finds_the_lease_lost_never_runs() {
+    let journal = Arc::new(Journal {
+        refuse_renewal: Some(JournalOutcome::Superseded),
+        ..Journal::default()
+    });
+    let tool = Probe::new("save_note", ToolEffect::Mutating);
+    let calls = tool.calls.clone();
+    let model = Scripted::rounds(vec![vec![call("k1", "save_note", json!({})), done(100, 5)]]);
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool_requiring_approval(tool))
+        .journal(journal)
+        .answer(InteractionAnswer::Approval { approved: true })
+        .run()
+        .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(run.end(), TurnEnd::Interrupted(InterruptReason::Superseded));
+    assert_eq!(run.results(), [("save_note", ToolOutcome::NotExecuted)]);
+}
+
+#[tokio::test]
+async fn a_client_leaving_an_approval_card_ends_the_turn_without_running_the_tool() {
+    let tool = Probe::new("save_note", ToolEffect::Mutating);
+    let calls = tool.calls.clone();
+    let model = Scripted::rounds(vec![vec![call("k1", "save_note", json!({})), done(100, 5)]]);
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool_requiring_approval(tool))
+        .leave_at(is_card)
+        .run()
+        .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(run.end(), TurnEnd::Interrupted(InterruptReason::ClientGone));
+    assert_eq!(run.results(), [("save_note", ToolOutcome::NotExecuted)]);
+    assert_eq!(
+        run.parts().last(),
+        Some(&AssistantPart::Notice {
+            code: "client_gone".into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_question_card_hands_the_answers_back_to_the_model() {
+    let model = Scripted::rounds(vec![
+        vec![
+            call(
+                "k1",
+                AskQuestion::NAME,
+                // Bare-string options and `multiSelect` are prepared into the schema's shape.
+                json!({ "questions": [{ "question": "Which system?", "options": ["erp", " crm "], "multiSelect": false }] }),
+            ),
+            done(100, 5),
+        ],
+        vec![text("Using the ERP."), done(120, 5)],
+    ]);
+    let answers = vec![Answer {
+        question: "Which system?".into(),
+        selected: vec!["erp".into()],
+    }];
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool(AskQuestion))
+        .answer(InteractionAnswer::Question {
+            answers: answers.clone(),
+        })
+        .run()
+        .await;
+    let payload = run
+        .frames
+        .iter()
+        .find_map(|frame| match frame {
+            Frame::InteractionRequest {
+                kind: InteractionKind::Question,
+                payload,
+                ..
+            } => Some(payload.clone()),
+            _ => None,
+        })
+        .expect("a question card");
+    assert_eq!(payload["questions"][0]["options"][1]["label"], "crm");
+    let result = run.result(AskQuestion::NAME);
+    assert_eq!(result.outcome, ToolOutcome::Succeeded);
+    assert_eq!(result.output, json!({ "answers": answers }));
+}
+
+#[tokio::test]
+async fn invalid_arguments_are_refused_before_the_card_and_the_tool() {
+    let tool = Probe::new("save_note", ToolEffect::Mutating);
+    let calls = tool.calls.clone();
+    let model = Scripted::rounds(vec![
+        vec![
+            call("k1", "save_note", json!({ "title": 7, "extra": true })),
+            done(100, 5),
+        ],
+        vec![text("fixed"), done(120, 5)],
+    ]);
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool_requiring_approval(tool))
+        .run()
+        .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(!run.kinds().contains(&"interaction_request"));
+    let result = run.result("save_note");
+    assert_eq!(result.outcome, ToolOutcome::Failed);
+    assert!(result.output["violations"].is_array());
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+}
+
+#[tokio::test]
+async fn a_transient_failure_before_output_is_retried() {
+    let model = Scripted::rounds(vec![
+        vec![provider_error(
+            529,
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#,
+        )],
+        vec![text("back"), done(100, 5)],
+    ]);
+    let run = Harness::new(model).run().await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert!(matches!(
+        run.frames.first(),
+        Some(Frame::Retry {
+            attempt: 1,
+            max_attempts: 3,
+            code: FailureClass::Overloaded,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn retries_stop_at_the_attempt_limit() {
+    let busy = || {
+        vec![provider_error(
+            503,
+            r#"{"error":{"message":"unavailable"}}"#,
+        )]
+    };
+    let run = Harness::new(Scripted::rounds(vec![busy(), busy(), busy()]))
+        .run()
+        .await;
+    assert_eq!(
+        run.end(),
+        TurnEnd::Interrupted(InterruptReason::ProviderError {
+            class: FailureClass::Overloaded
+        })
+    );
+    assert_eq!(
+        run.kinds().iter().filter(|kind| **kind == "retry").count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn a_permanent_failure_is_not_retried_and_is_recorded() {
+    let model = Scripted::rounds(vec![vec![provider_error(
+        401,
+        r#"{"error":{"message":"bad key"}}"#,
+    )]]);
+    let run = Harness::new(model).run().await;
+    assert_eq!(
+        run.end(),
+        TurnEnd::Interrupted(InterruptReason::ProviderError {
+            class: FailureClass::Authentication
+        })
+    );
+    assert!(!run.kinds().contains(&"retry"));
+    assert!(matches!(
+        run.parts().last(),
+        Some(AssistantPart::Error { code, .. }) if code == "authentication"
+    ));
+}
+
+#[tokio::test]
+async fn a_stream_cut_after_output_is_not_retried() {
+    // No terminal record after some text: truncated, and the client already saw output.
+    let model = Scripted::rounds(vec![vec![text("partial")]]);
+    let run = Harness::new(model).run().await;
+    assert_eq!(
+        run.end(),
+        TurnEnd::Interrupted(InterruptReason::ProviderError {
+            class: FailureClass::Truncated
+        })
+    );
+    let Some(Entry::Assistant(round)) = run.outcome.entries.last() else {
+        panic!("the cut round is recorded")
+    };
+    assert_eq!(
+        round.content,
+        [AssistantContent::Text {
+            text: "partial".into()
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_call_left_unfinished_is_a_truncated_round() {
+    let model = Scripted::rounds(vec![vec![
+        MockStreamEvent::tool_call_name_delta("k1", "save_note"),
+        MockStreamEvent::tool_call_arguments_delta("k1", "{\"title\":"),
+        done(100, 5),
+    ]]);
+    let tool = Probe::new("save_note", ToolEffect::Mutating);
+    let calls = tool.calls.clone();
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool(tool))
+        .run()
+        .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        run.end(),
+        TurnEnd::Interrupted(InterruptReason::ProviderError {
+            class: FailureClass::Truncated
+        })
+    );
+    assert_eq!(run.results(), [("save_note", ToolOutcome::NotExecuted)]);
+}
+
+#[tokio::test]
+async fn an_empty_reply_is_retried_as_transient() {
+    let model = Scripted::rounds(vec![vec![done(100, 0)], vec![text("ok"), done(100, 2)]]);
+    let run = Harness::new(model).run().await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert!(matches!(
+        run.frames.first(),
+        Some(Frame::Retry {
+            code: FailureClass::EmptyResponse,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn a_stalled_stream_times_out_and_is_retried() {
+    let model = Scripted::rounds(vec![vec![text("ok"), done(100, 2)]]).stall(None);
+    let run = Harness::new(model)
+        .policy(TurnPolicy {
+            stall_timeout: Duration::from_millis(50),
+            ..policy()
+        })
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert!(matches!(
+        run.frames.first(),
+        Some(Frame::Retry {
+            code: FailureClass::Timeout,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn a_length_stop_is_the_turns_finish_reason() {
+    let model = Scripted::rounds(vec![vec![text("long…"), done_with(RigFinish::Length)]]);
+    let run = Harness::new(model).run().await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Length));
+    assert_eq!(
+        run.parts().last(),
+        Some(&AssistantPart::Notice {
+            code: "length".into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_mid_stream_commits_the_partial_round() {
+    let model = Scripted::rounds(Vec::new()).stall(Some("partial"));
+    let run = Harness::new(model).cancel_at(is_text_delta).run().await;
+    assert_eq!(run.end(), TurnEnd::Interrupted(InterruptReason::Cancelled));
+    assert_eq!(
+        run.kinds(),
+        [
+            "step_start",
+            "text_start",
+            "text_delta",
+            "text_end",
+            "step_end",
+            "abort",
+            "usage",
+            "finish",
+        ]
+    );
+    assert_eq!(
+        run.parts(),
+        [
+            AssistantPart::StepStart,
+            AssistantPart::Text {
+                text: "partial".into()
+            },
+            AssistantPart::Notice {
+                code: "cancelled".into()
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_overrunning_mutating_call_is_recorded_unknown_and_stops_the_turn() {
+    let model = Scripted::rounds(vec![vec![
+        call("k1", "sync_remote", json!({})),
+        done(100, 5),
+    ]]);
+    let run = Harness::new(model)
+        .tools(
+            ToolSet::new()
+                .tool(Probe::new("sync_remote", ToolEffect::Mutating).slow(Duration::from_secs(60)))
+                .max_tool_runtime(Duration::from_millis(50)),
+        )
+        .run()
+        .await;
+    assert_eq!(
+        run.end(),
+        TurnEnd::Interrupted(InterruptReason::ToolTimeout)
+    );
+    assert_eq!(run.results(), [("sync_remote", ToolOutcome::Unknown)]);
+}
+
+#[tokio::test]
+async fn an_overrunning_read_is_an_error_value_and_the_turn_continues() {
+    let model = Scripted::rounds(vec![
+        vec![call("k1", "slow_read", json!({})), done(100, 5)],
+        vec![text("gave up"), done(120, 5)],
+    ]);
+    let run = Harness::new(model)
+        .tools(
+            ToolSet::new()
+                .tool(Probe::new("slow_read", ToolEffect::ReadOnly).slow(Duration::from_secs(60)))
+                .max_tool_runtime(Duration::from_millis(50)),
+        )
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert_eq!(run.results(), [("slow_read", ToolOutcome::Failed)]);
+}
+
+#[tokio::test]
+async fn a_group_tool_needs_its_group_loaded_first() {
+    let tool = Probe::new("export_notes", ToolEffect::ReadOnly);
+    let calls = tool.calls.clone();
+    let model = Scripted::rounds(vec![
+        vec![call("k1", "export_notes", json!({})), done(100, 5)],
+        vec![
+            call("k2", LOAD_TOOL_GROUP, json!({ "group": "export" })),
+            done(110, 5),
+        ],
+        vec![call("k3", "export_notes", json!({})), done(120, 5)],
+        vec![text("exported"), done(130, 5)],
+    ]);
+    let requests = model.stream.clone();
+    let run = Harness::new(model)
+        .tools(
+            ToolSet::new().group(
+                ToolGroup::new("export", "Export notes to files.")
+                    .instructions("Exports are CSV.")
+                    .tool(tool),
+            ),
+        )
+        .run()
+        .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        run.results(),
+        [
+            ("export_notes", ToolOutcome::Failed),
+            (LOAD_TOOL_GROUP, ToolOutcome::Succeeded),
+            ("export_notes", ToolOutcome::Succeeded),
+        ]
+    );
+    assert_eq!(
+        run.result(LOAD_TOOL_GROUP).output["instructions"],
+        "Exports are CSV."
+    );
+    assert_eq!(run.outcome.active_groups, ["export"]);
+    // The group's tools reach the provider only after the load; the loader never changes.
+    let requests = requests.requests();
+    let names = |index: usize| -> Vec<String> {
+        requests[index]
+            .tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect()
+    };
+    assert_eq!(names(0), [LOAD_TOOL_GROUP]);
+    assert_eq!(names(2), ["export_notes", LOAD_TOOL_GROUP]);
+    assert_eq!(requests[0].tools[0], requests[2].tools[1]);
+}
+
+#[tokio::test]
+async fn the_round_limit_finishes_the_turn_with_a_notice() {
+    let rounds = (0..3)
+        .map(|index| {
+            vec![
+                call(&format!("k{index}"), "list_notes", json!({})),
+                done(100, 5),
+            ]
+        })
+        .collect();
+    let run = Harness::new(Scripted::rounds(rounds))
+        .tools(ToolSet::new().tool(Probe::new("list_notes", ToolEffect::ReadOnly)))
+        .policy(TurnPolicy {
+            max_rounds: 3,
+            ..policy()
+        })
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::MaxRounds));
+    assert_eq!(
+        run.parts().last(),
+        Some(&AssistantPart::Notice {
+            code: "max_rounds".into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn tool_input_streams_under_one_id_before_the_call_completes() {
+    let model = Scripted::rounds(vec![
+        vec![
+            MockStreamEvent::tool_call_name_delta("k1", "list_notes"),
+            MockStreamEvent::tool_call_arguments_delta("k1", "{"),
+            // Text after a call began keeps its place after the call — in the frames and in the
+            // committed round alike (the parity check).
+            text("while calling"),
+            MockStreamEvent::tool_call_arguments_delta("k1", "}"),
+            call("k1", "list_notes", json!({})),
+            done(100, 5),
+        ],
+        vec![text("done"), done(110, 5)],
+    ]);
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool(Probe::new("list_notes", ToolEffect::ReadOnly)))
+        .run()
+        .await;
+    let ids: Vec<&str> = run
+        .frames
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::ToolInputStart { id, .. }
+            | Frame::ToolInputDelta { id, .. }
+            | Frame::ToolInputAvailable { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 4);
+    assert!(
+        ids.iter().all(|id| *id == ids[0]),
+        "one call, one id: {ids:?}"
+    );
+    assert_eq!(run.results(), [("list_notes", ToolOutcome::Succeeded)]);
+}
+
+#[tokio::test]
+async fn inline_think_splits_into_reasoning_for_providers_that_inline_it() {
+    let model = Scripted::rounds(vec![vec![
+        text("<think>plan"),
+        text(" it</think>\n\nThe answer"),
+        done(100, 5),
+    ]]);
+    let run = Harness::on(ProviderKind::Minimax, model, 200_000)
+        .run()
+        .await;
+    assert_eq!(
+        run.parts(),
+        [
+            AssistantPart::StepStart,
+            AssistantPart::Reasoning {
+                text: "plan it".into()
+            },
+            AssistantPart::Text {
+                text: "The answer".into()
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_context_folds_before_the_request() {
+    // 20 exchanges of ~4k tokens each against a 32k window: far over the threshold.
+    let model = Scripted::rounds(vec![vec![text("fresh"), done(5_000, 5)]]).summaries(vec![
+        MockTurn::text("the memo").with_usage(usage(30_000, 800)),
+    ]);
+    let run = Harness::on(ProviderKind::Deepseek, model, 32_000)
+        .history(filler(20, 8_000))
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert_eq!(&run.kinds()[..2], ["compaction_start", "compaction_end"]);
+    let fold = run.outcome.folds.first().expect("a fold");
+    assert_eq!(fold.mode, CompactionMode::Summary);
+    assert_eq!(fold.memo.as_deref(), Some("the memo"));
+    // Nothing was shown yet: the seam sits before the turn's message.
+    assert_eq!(fold.at, 40);
+    assert!(fold.upto > 0 && fold.upto <= 40);
+    assert!(matches!(
+        run.derived().first(),
+        Some(UiMessage::Compaction { .. })
+    ));
+    assert!(
+        run.outcome
+            .usage
+            .iter()
+            .any(|usage| usage.purpose == RequestPurpose::Compaction)
+    );
+}
+
+#[tokio::test]
+async fn a_full_gauge_with_nothing_to_fold_emits_no_fold() {
+    // The provider reports the window nearly full, but the whole tail fits the recent budget:
+    // there is nothing to fold, and a fold that did nothing would only be noise on the wire.
+    let model = Scripted::rounds(vec![vec![text("short"), done(990_000, 5)]]);
+    let run = Harness::on(ProviderKind::Deepseek, model, 1_000_000)
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert!(run.outcome.folds.is_empty());
+    assert!(!run.kinds().contains(&"compaction_start"));
+    assert!(!run.kinds().contains(&"compaction_end"));
+}
+
+#[tokio::test]
+async fn a_context_overflow_folds_once_and_retries() {
+    let overflow = provider_error(
+        400,
+        r#"{"error":{"message":"This model's maximum context length is exceeded","type":"invalid_request_error","code":"context_length_exceeded"}}"#,
+    );
+    let model = Scripted::rounds(vec![vec![overflow], vec![text("fits now"), done(100, 5)]])
+        .summaries(vec![MockTurn::text("memo")]);
+    let run = Harness::on(ProviderKind::Deepseek, model, 1_000_000)
+        .history(filler(6, 4_000))
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert_eq!(run.outcome.folds.len(), 1);
+    assert!(!run.kinds().contains(&"retry"));
+}
+
+#[tokio::test]
+async fn a_failed_summary_folds_by_truncation_keeping_the_ledger() {
+    let mut tail = filler(20, 8_000);
+    tail.splice(
+        2..2,
+        [
+            Entry::User(UserEntry {
+                message_id: "h-save".into(),
+                content: vec![UserContent::Text {
+                    text: "save milk".into(),
+                }],
+            }),
+            Entry::Assistant(AssistantEntry {
+                origin: Origin {
+                    provider: "deepseek".into(),
+                    model: "test-model".into(),
+                },
+                content: vec![AssistantContent::ToolCall(
+                    crate::transcript::ToolCallBlock {
+                        call_id: "call_x".into(),
+                        name: "save_note".into(),
+                        input: json!({ "title": "milk" }),
+                        provider_ids: None,
+                    },
+                )],
+                end: RoundEnd::ToolUse,
+                usage: None,
+            }),
+            Entry::ToolResult(ToolResultEntry {
+                call_id: "call_x".into(),
+                name: "save_note".into(),
+                mutating: true,
+                outcome: ToolOutcome::Succeeded,
+                output: json!({ "saved": true }),
+                data: Vec::new(),
+            }),
+        ],
+    );
+    let model = Scripted::rounds(vec![vec![text("ok"), done(100, 5)]])
+        .summaries(vec![MockTurn::error("summarizer down")]);
+    let run = Harness::on(ProviderKind::Deepseek, model, 32_000)
+        .history(tail)
+        .run()
+        .await;
+    let fold = run.outcome.folds.first().expect("a fold");
+    assert_eq!(fold.mode, CompactionMode::Truncate);
+    assert_eq!(fold.memo, None);
+    assert_eq!(fold.ledger.len(), 1);
+    assert_eq!(fold.ledger[0].tool, "save_note");
+}
+
+#[tokio::test]
+async fn a_manual_compaction_seams_at_the_end() {
+    let tail = filler(10, 8_000);
+    let history = History {
+        fold: None,
+        length: u32::try_from(tail.len()).unwrap(),
+        tail,
+        occupancy: None,
+    };
+    let model = Scripted::rounds(Vec::new()).summaries(vec![MockTurn::text("memo")]);
+    let transport = Transport::from_model(
+        ProviderKind::Deepseek,
+        "test-model",
+        profile(200_000),
+        model,
+    );
+    let compacted = compact(
+        &transport,
+        &SummaryDirectives::default(),
+        &policy(),
+        "sys",
+        &history,
+    )
+    .await
+    .expect("something to fold");
+    assert_eq!(compacted.fold.at, 20);
+    assert_eq!(compacted.fold.memo.as_deref(), Some("memo"));
+    assert_eq!(compacted.occupancy.source, UsageSource::Estimated);
+}
+
+#[tokio::test]
+async fn time_parked_on_the_user_is_not_charged_to_the_tool_budget() {
+    let model = Scripted::rounds(vec![
+        vec![call("k1", "interview", json!({})), done(100, 5)],
+        vec![text("thanks"), done(120, 5)],
+    ]);
+    let answers = vec![Answer {
+        question: "Which system?".into(),
+        selected: vec!["erp".into()],
+    }];
+    let run = Harness::new(model)
+        .tools(
+            ToolSet::new()
+                .tool(Interviewer)
+                .max_tool_runtime(Duration::from_millis(100)),
+        )
+        .answer(InteractionAnswer::Question {
+            answers: answers.clone(),
+        })
+        .answer_after(Duration::from_millis(300))
+        .run()
+        .await;
+    let result = run.result("interview");
+    assert_eq!(result.outcome, ToolOutcome::Succeeded);
+    assert_eq!(result.output, json!({ "answers": answers }));
+}
+
+#[tokio::test]
+async fn a_client_leaving_during_the_first_token_wait_ends_the_turn_promptly() {
+    let started = tokio::time::Instant::now();
+    let run = Harness::new(Scripted::rounds(Vec::new()).stall(None))
+        .leave_after(Duration::from_millis(50))
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Interrupted(InterruptReason::ClientGone));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(matches!(
+        run.outcome.entries.as_slice(),
+        [Entry::User(_), Entry::Assistant(_)]
+    ));
+}
+
+#[tokio::test]
+async fn a_cancel_mid_thought_commits_the_streamed_reasoning() {
+    let model = Scripted::rounds(Vec::new()).stall(Some("<think>deliberating"));
+    let run = Harness::on(ProviderKind::Minimax, model, 200_000)
+        .cancel_at(|frame| matches!(frame, Frame::ReasoningDelta { .. }))
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Interrupted(InterruptReason::Cancelled));
+    assert_eq!(
+        run.parts(),
+        [
+            AssistantPart::StepStart,
+            AssistantPart::Reasoning {
+                text: "deliberating".into()
+            },
+            AssistantPart::Notice {
+                code: "cancelled".into()
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_panicking_tool_ends_its_call_not_the_turn() {
+    for (effect, outcome) in [
+        (ToolEffect::ReadOnly, ToolOutcome::Failed),
+        (ToolEffect::Mutating, ToolOutcome::Unknown),
+    ] {
+        let model = Scripted::rounds(vec![
+            vec![call("k1", "flaky", json!({})), done(100, 5)],
+            vec![text("It failed; let me check."), done(120, 5)],
+        ]);
+        let run = Harness::new(model)
+            .tools(ToolSet::new().tool(Panicker(effect)))
+            .run()
+            .await;
+        assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+        assert_eq!(run.results(), [("flaky", outcome)]);
+    }
+}

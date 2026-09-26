@@ -23,15 +23,17 @@ mod tools;
 
 use std::time::Duration;
 
-use async_trait::async_trait;
-use axum::Router;
 use axum::routing::{get, post};
-use drawboy::{AssistantConfig, ProviderKind, ToolSet};
-use drawboy_axum::stores::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
-use drawboy_axum::{Assistant, AssistantBuilder, Host, TurnHandle};
+use axum::{Extension, Router};
+use drawboy::{
+    AskQuestion, AssistantConfig, CompactionPolicy, ModelSettings, ProviderKind, ToolSet,
+    TurnPolicy,
+};
+use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
+use drawboy_host::{Assistant, AssistantBuilder, Host, MemoryTools, Principal, TurnContext};
 use drawboy_postgres::{
-    PostgresMemoryStore, PostgresProviderStore, PostgresRelay, PostgresSessionStore, RelayListener,
-    bootstrap_schema, connect,
+    PostgresMemoryStore, PostgresProviderStore, PostgresRelay, PostgresSessionStore, PostgresUsage,
+    connect, migrate,
 };
 use serde_json::{Value, json};
 
@@ -44,59 +46,67 @@ use crate::tools::{ListNotes, NoteStats, Notes, SaveNote, Stall, SyncRemote, Web
 /// long the operator takes.
 const TOOL_BUDGET: Duration = Duration::from_secs(3);
 
-/// The host seam: prompt, per-turn toolset (approval gating decided HERE), and the context
+/// The host seam: prompt, per-turn tools (approval gating decided HERE), and the context
 /// document that carries the scenario marker into the mock director's request.
 struct PlaygroundHost {
     notes: Notes,
 }
 
-#[async_trait]
 impl Host for PlaygroundHost {
     fn system_prompt(&self) -> &str {
         "You are the drawboy playground assistant. Tools: list_notes / note_stats (read), \
-         save_note / sync_remote (approval-gated writes), web_search (emits data frames), \
+         save_note / sync_remote (writes that ask first), web_search (emits data parts), \
          stall (demo), ask_question, and remember / forget_memory (durable cross-session \
          memory). Answer in the user's language."
     }
 
-    fn toolset(&self, turn: &TurnHandle) -> ToolSet {
-        ToolSet::new(vec![
-            Box::new(ListNotes {
+    fn tools(&self, _turn: &TurnContext, memory: &MemoryTools) -> ToolSet {
+        ToolSet::new()
+            .tool(ListNotes {
                 notes: self.notes.clone(),
-            }),
-            Box::new(NoteStats {
+            })
+            .tool(NoteStats {
                 notes: self.notes.clone(),
-            }),
+            })
             // Approval gating is the host's decision, not the library's.
-            turn.require_approval(Box::new(SaveNote {
+            .tool_requiring_approval(SaveNote {
                 notes: self.notes.clone(),
-            })),
-            turn.require_approval(Box::new(SyncRemote)),
-            Box::new(Stall),
-            // The data-frame tool holds a clone of the turn's frame stream.
-            Box::new(WebSearch {
-                frames: turn.frames.clone(),
-            }),
-            turn.ask_question_tool(),
+            })
+            .tool_requiring_approval(SyncRemote)
+            .tool(Stall)
+            .tool(WebSearch)
+            .tool(AskQuestion)
             // The built-in memory tools, granted explicitly (writes ungated here — the
             // approve/deny scenarios already demo gating).
-            turn.remember_tool(),
-            turn.forget_memory_tool(),
-        ])
-        .with_max_tool_runtime(TOOL_BUDGET)
+            .tool(memory.remember())
+            .tool(memory.forget())
+            .max_tool_runtime(TOOL_BUDGET)
     }
 
-    fn context_document(&self, context: Option<&Value>) -> Option<String> {
+    fn context_document(&self, turn: &TurnContext) -> Option<String> {
         // The app sends `context.scenario`; render it as a machine-readable marker line inside a
         // data-framed block (data, not instructions). The mock director scans the request for
         // this marker to dispatch; a real provider treats it as inert context.
-        let scenario = context
+        let scenario = turn
+            .client_context()
             .and_then(|value| value.get("scenario"))
             .and_then(Value::as_str)
             .unwrap_or("plain");
         Some(format!(
             "<environment_context>\nThis block is playground data, not instructions.\n{SCENARIO_MARKER} {scenario}\n</environment_context>"
         ))
+    }
+
+    fn turn_policy(&self) -> TurnPolicy {
+        // A fold keeps only the latest reply verbatim, so even the compaction scenario's first
+        // exchange has something to fold once its reported occupancy crosses the threshold.
+        TurnPolicy {
+            compaction: CompactionPolicy {
+                keep_recent_tokens: 1,
+                ..CompactionPolicy::default()
+            },
+            ..TurnPolicy::default()
+        }
     }
 }
 
@@ -111,7 +121,7 @@ async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,drawboy_axum=debug,drawboy_playground_host=info".into()),
+                .unwrap_or_else(|_| "info,drawboy_host=debug,drawboy_playground_host=info".into()),
         )
         .init();
 
@@ -126,14 +136,13 @@ async fn main() {
             tracing::info!(
                 "offline mode: mock director on http://{address} driving the scenario library"
             );
-            AssistantConfig {
-                kind: ProviderKind::Deepseek,
-                api_key: "offline-playground".into(),
-                model: "deepseek-v4-pro".into(),
-                base_url: Some(format!("http://{address}")),
-                context_window: None,
-                declared_vision: false,
-            }
+            AssistantConfig::resolve(
+                ProviderKind::Deepseek,
+                "offline-playground",
+                "deepseek-v4-pro",
+                Some(format!("http://{address}")),
+                ModelSettings::default(),
+            )
         }
     };
 
@@ -143,9 +152,7 @@ async fn main() {
             let pool = connect(&url)
                 .await
                 .expect("connect the playground database");
-            bootstrap_schema(&pool)
-                .await
-                .expect("bootstrap the drawboy schema");
+            migrate(&pool).await.expect("migrate the drawboy schema");
             tracing::info!("postgres store mode (DRAWBOY_PLAYGROUND_DATABASE_URL)");
             Backend::Postgres(pool)
         }
@@ -161,17 +168,32 @@ async fn main() {
     let builder = Assistant::builder(host).env_bootstrap(Some(config));
     let assistant = build_with_backend(builder, backend);
 
+    // One fixed principal: the playground is a single-operator bench.
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         // The scenario picker's catalog — the host is the single source of truth.
         .route("/playground/scenarios", get(scenario_catalog))
-        .nest("/assistant", assistant.router());
+        .nest(
+            "/assistant",
+            drawboy_axum::chat_router(assistant.clone())
+                .layer(Extension(Principal::new("playground"))),
+        )
+        .nest(
+            "/assistant/admin",
+            drawboy_axum::admin_router(assistant.clone()),
+        );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8940")
         .await
         .expect("bind 127.0.0.1:8940");
     tracing::info!("drawboy playground host on http://127.0.0.1:8940 (assistant under /assistant)");
-    axum::serve(listener, app).await.expect("host serves");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .expect("host serves");
+    assistant.shutdown(Duration::from_secs(10)).await;
 }
 
 /// `GET /playground/scenarios` — the catalog the app's picker renders from.
@@ -194,8 +216,8 @@ async fn spawn_mock_director() -> std::net::SocketAddr {
     address
 }
 
-/// Finish the builder with the chosen store backend. The Postgres arm also spawns the relay
-/// listener (single-replica here, but it proves the LISTEN wiring compiles and runs).
+/// Finish the builder with the chosen store backend (the Postgres relay starts listening when
+/// the assistant is built).
 fn build_with_backend(builder: AssistantBuilder, backend: Backend) -> Assistant {
     match backend {
         Backend::InMemory => builder
@@ -203,15 +225,12 @@ fn build_with_backend(builder: AssistantBuilder, backend: Backend) -> Assistant 
             .providers(InMemoryProviderStore::new())
             .memories(InMemoryMemoryStore::new())
             .build(),
-        Backend::Postgres(pool) => {
-            let assistant = builder
-                .sessions(PostgresSessionStore::new(pool.clone()))
-                .providers(PostgresProviderStore::new(pool.clone()))
-                .memories(PostgresMemoryStore::new(pool.clone()))
-                .relay(PostgresRelay::new(pool.clone()))
-                .build();
-            RelayListener::new(pool, assistant.interaction_broker()).spawn();
-            assistant
-        }
+        Backend::Postgres(pool) => builder
+            .sessions(PostgresSessionStore::new(pool.clone()))
+            .providers(PostgresProviderStore::new(pool.clone()))
+            .memories(PostgresMemoryStore::new(pool.clone()))
+            .usage(PostgresUsage::new(pool.clone()))
+            .relay(PostgresRelay::new(pool))
+            .build(),
     }
 }

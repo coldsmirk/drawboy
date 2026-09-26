@@ -1,20 +1,23 @@
 // The formed surfaces, composed FROM the exported compounds (never a private fork of them):
-// <AssistantPanel> fills whatever box the host gives it; <AssistantDrawer> hangs it in an
-// overlay-free Mantine drawer so the user keeps working underneath.
+// <AssistantPanel> fills whatever box the host gives it; <AssistantDrawer> docks it at the
+// window's edge as a non-modal side panel — the user keeps working in the page beside it, so it
+// is a labelled complementary region, not a dialog.
 
-import type { AssistantStatus } from "@coldsmirk/drawboy-core";
+import type { AdminClient, UiMessage } from "@coldsmirk/drawboy-core";
+import type { MantineTransition } from "@mantine/core";
 import type { ReactNode } from "react";
 
-import { ActionIcon, Drawer, Group, Stack, Text, Tooltip } from "@mantine/core";
-import { useEffect, useState } from "react";
+import { ActionIcon, Group, Portal, Stack, Text, Tooltip, Transition } from "@mantine/core";
+import { useState } from "react";
 
 import { Composer } from "./composer";
-import { useAssistant, useAssistantLocale, useAssistantState } from "./context";
+import { useAssistant, useAssistantLocale, useAssistantSelector } from "./context";
 import { ContextGauge } from "./context-gauge";
-import { Conversation } from "./conversation";
+import { Conversation, MessageList } from "./conversation";
 import { IconPlus, IconSparkles } from "./icons";
 import { InteractionCard } from "./interaction-cards";
 import { ModelChip, ModelSwitcher } from "./model-switcher";
+import { NoticeBanner } from "./notice-banner";
 import { SessionMenu } from "./session-menu";
 import { Suggestions } from "./suggestions";
 
@@ -28,13 +31,35 @@ export interface AssistantPanelProps {
    */
   getContext?: () => unknown;
   /**
-   * Rendered under the empty-state title (e.g. setup guidance when the probe says disabled).
+   * Rendered under the empty-state title (e.g. setup guidance when the status says disabled).
    */
   emptyState?: ReactNode;
+  /**
+   * An operator's admin client: the model chip then opens the model switcher. Without one the
+   * chip only names the model.
+   */
+  admin?: AdminClient;
   /**
    * A slot linking to the host's settings surface, shown in the model switcher.
    */
   settingsLink?: ReactNode;
+  /**
+   * Extra header actions, before the history and new-conversation buttons.
+   */
+  headerActions?: ReactNode;
+  /**
+   * Extra composer toolbar content, after the model chip and the context gauge.
+   */
+  toolbar?: ReactNode;
+  /**
+   * What sits under each settled assistant message (by default its copy action).
+   */
+  messageActions?: (message: UiMessage) => ReactNode;
+  /**
+   * Render the client's notices as a banner (the default). Turn it off when the host surfaces
+   * them itself through the client's `notify`.
+   */
+  notices?: boolean;
 }
 
 const NO_SUGGESTIONS: string[] = [];
@@ -43,22 +68,18 @@ export function AssistantPanel({
   suggestions = NO_SUGGESTIONS,
   getContext,
   emptyState,
-  settingsLink
+  admin,
+  settingsLink,
+  headerActions,
+  toolbar,
+  messageActions,
+  notices = true
 }: AssistantPanelProps) {
   const client = useAssistant();
   const locale = useAssistantLocale();
-  const { messages } = useAssistantState();
-  const [status, setStatus] = useState<AssistantStatus | null>(null);
+  const hasMessages = useAssistantSelector(state => state.messages.length > 0);
+  const model = useAssistantSelector(state => state.assistant?.model ?? null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
-
-  function probeStatus() {
-    client
-      .fetchStatus()
-      .then(setStatus)
-      .catch(() => setStatus(null));
-  }
-
-  useEffect(probeStatus, [client]);
 
   return (
     <div className="drawboy-panel">
@@ -72,6 +93,7 @@ export function AssistantPanel({
         </Group>
 
         <Group gap={8} wrap="nowrap">
+          {headerActions}
           <SessionMenu />
 
           <Tooltip label={locale.newSession}>
@@ -82,8 +104,13 @@ export function AssistantPanel({
         </Group>
       </Group>
 
-      {messages.length === 0
+      {hasMessages
         ? (
+            <Conversation>
+              <MessageList actions={messageActions} />
+            </Conversation>
+          )
+        : (
             <div className="drawboy-empty">
               <Stack align="center" gap="xs">
                 <IconSparkles className="drawboy-brand" size={28} />
@@ -97,68 +124,80 @@ export function AssistantPanel({
                 <Suggestions getContext={getContext} prompts={suggestions} />
               </Stack>
             </div>
-          )
-        : <Conversation />}
+          )}
 
       <Stack className="drawboy-panel-foot" gap="xs">
+        {notices ? <NoticeBanner /> : null}
         <InteractionCard />
 
         <Composer
           getContext={getContext}
-          supportsVision={status?.vision ?? false}
           toolbar={(
             <>
-              {status?.model
-                ? <ModelChip model={status.model} onClick={() => setSwitcherOpen(true)} />
-                : null}
+              {model === null
+                ? null
+                : <ModelChip model={model} onClick={admin ? () => setSwitcherOpen(true) : undefined} />}
 
               <ContextGauge />
+              {toolbar}
             </>
           )}
         />
       </Stack>
 
-      <ModelSwitcher
-        opened={switcherOpen}
-        settingsLink={settingsLink}
-        onClose={() => setSwitcherOpen(false)}
-        onSwitched={probeStatus}
-      />
+      {admin
+        ? (
+            <ModelSwitcher
+              admin={admin}
+              opened={switcherOpen}
+              settingsLink={settingsLink}
+              onClose={() => setSwitcherOpen(false)}
+              onSwitched={() => {
+                void client.refreshStatus();
+              }}
+            />
+          )
+        : null}
     </div>
   );
 }
 
 export interface AssistantDrawerProps extends AssistantPanelProps {
   opened: boolean;
-  onClose: () => void;
   /**
-   * Drawer width (px).
+   * Drawer width (px; capped at the window's).
    */
   width?: number;
 }
 
+const SLIDE_IN: MantineTransition = {
+  in: { transform: "translateX(0)" },
+  out: { transform: "translateX(100%)" },
+  transitionProperty: "transform"
+};
+
 export function AssistantDrawer({
   opened,
-  onClose,
   width = 560,
   ...panel
 }: AssistantDrawerProps) {
+  const locale = useAssistantLocale();
+
+  // Kept mounted while closed: the conversation, a running reply, and every draft survive.
   return (
-    <Drawer
-      keepMounted
-      classNames={{ body: "drawboy-drawer-body", content: "drawboy-drawer-content" }}
-      closeOnClickOutside={false}
-      closeOnEscape={false}
-      lockScroll={false}
-      opened={opened}
-      position="right"
-      size={width}
-      trapFocus={false}
-      withCloseButton={false}
-      withOverlay={false}
-      onClose={onClose}
-    >
-      <AssistantPanel {...panel} />
-    </Drawer>
+    <Portal>
+      <Transition keepMounted duration={200} mounted={opened} transition={SLIDE_IN}>
+        {styles => (
+          <aside
+            aria-label={locale.assistantTitle}
+            className="drawboy-drawer"
+            // The slide is runtime state and the width a prop: inline is the only place for them.
+            style={{ ...styles, width }}
+          >
+            <AssistantPanel {...panel} />
+          </aside>
+        )}
+      </Transition>
+    </Portal>
   );
 }

@@ -2,9 +2,10 @@
 // assistant locale + color-scheme switches, custom-renderer registration, and the formed panel
 // — the whole protocol surface behind one dropdown.
 
+import type { Transport } from "@coldsmirk/drawboy-core";
 import type { ToolFace } from "@coldsmirk/drawboy-react";
 
-import { createAssistantClient } from "@coldsmirk/drawboy-core";
+import { createAdminClient, createAssistantClient } from "@coldsmirk/drawboy-core";
 import { AssistantPanel, AssistantProvider, locales } from "@coldsmirk/drawboy-react";
 import {
   ActionIcon,
@@ -20,16 +21,20 @@ import { useEffect, useState } from "react";
 
 import { metricsRenderer, noteStatsRenderer } from "./renderers";
 
-// The transport owns the base URL (the Vite proxy forwards /assistant to the playground host)
-// and would own auth headers in a real deployment.
-const client = createAssistantClient({
-  transport: (path, init) => fetch(`/assistant${path}`, {
+// A transport owns its mount's base URL (the Vite proxy forwards /assistant to the playground
+// host) and would own auth headers in a real deployment. The playground's user is its operator:
+// the admin client lets the model chip switch providers.
+function transportAt(base: string): Transport {
+  return (path, init) => fetch(`${base}${path}`, {
     method: init.method,
     headers: init.body === undefined ? undefined : { "content-type": "application/json" },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     signal: init.signal
-  })
-});
+  });
+}
+
+const client = createAssistantClient({ transport: transportAt("/assistant") });
+const admin = createAdminClient(transportAt("/assistant/admin"));
 
 /**
  * One catalog entry from `GET /playground/scenarios`. The host is the single source of truth
@@ -181,6 +186,7 @@ export function App() {
         <main className="playground-main">
           <div className="playground-panel">
             <AssistantPanel
+              admin={admin}
               suggestions={SUGGESTIONS[localeId]}
               getContext={() => {
                 return { scenario: scenarioId };

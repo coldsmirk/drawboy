@@ -1,19 +1,26 @@
-// The whole integration, in one screen: a client wired to the example server's mount, the
-// provider carrying the zh-CN locale pack and the demo's tool labels, and the formed panel.
+// The whole integration, in one screen: a client wired to the example server's chat mount, an
+// admin client on its operator mount (the demo's one user is its operator, so the model chip
+// switches providers), the provider carrying the zh-CN locale pack and the demo's tool labels,
+// and the formed panel.
 
-import { createAssistantClient } from "@coldsmirk/drawboy-core";
+import type { Transport } from "@coldsmirk/drawboy-core";
+
+import { createAdminClient, createAssistantClient } from "@coldsmirk/drawboy-core";
 import { AssistantPanel, AssistantProvider, locales } from "@coldsmirk/drawboy-react";
 
-// The transport owns the base URL (the Vite proxy forwards /assistant to the Rust host) and
-// would own auth headers in a real deployment.
-const client = createAssistantClient({
-  transport: (path, init) => fetch(`/assistant${path}`, {
+// A transport owns its mount's base URL (the Vite proxy forwards /assistant to the Rust host)
+// and would own auth headers in a real deployment.
+function transportAt(base: string): Transport {
+  return (path, init) => fetch(`${base}${path}`, {
     method: init.method,
     headers: init.body === undefined ? undefined : { "content-type": "application/json" },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     signal: init.signal
-  })
-});
+  });
+}
+
+const client = createAssistantClient({ transport: transportAt("/assistant") });
+const admin = createAdminClient(transportAt("/assistant/admin"));
 
 const SUGGESTIONS = [
   "现在有哪些笔记？",
@@ -34,6 +41,7 @@ export function App() {
     >
       <div className="demo-shell">
         <AssistantPanel
+          admin={admin}
           getContext={() => { return { page: "notes-demo" }; }}
           suggestions={SUGGESTIONS}
         />

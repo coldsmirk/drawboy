@@ -1,18 +1,24 @@
-// The chat-side model switcher: a modal listing every configured provider so the user can flip
-// which one answers without leaving the conversation. Selecting is a one-click switch of the
-// active pointer; configuration (adding a provider, editing keys) is the host's settings
-// surface — only providers that already hold a config appear here.
+// The operator's model switcher: a modal listing every configured provider so an operator can
+// flip which one answers without leaving the conversation. Selecting switches the deployment's
+// active provider — operator territory, so the switcher talks to the admin mount through an
+// AdminClient the host hands over only to operators; configuration itself (adding a provider,
+// editing keys) is the host's settings surface — only providers that already hold a config
+// appear here.
 
-import type { ConfigResponse } from "@coldsmirk/drawboy-core";
+import type { AdminClient, ConfigResponse } from "@coldsmirk/drawboy-core";
 import type { ReactNode } from "react";
 
 import { Badge, Group, Loader, Modal, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
 import { useEffect, useState } from "react";
 
-import { useAssistant, useAssistantLocale } from "./context";
+import { useAssistantLocale } from "./context";
 import { IconCpu } from "./icons";
 
 export interface ModelSwitcherProps {
+  /**
+   * The admin client (operators only).
+   */
+  admin: AdminClient;
   opened: boolean;
   onClose: () => void;
   /**
@@ -26,15 +32,16 @@ export interface ModelSwitcherProps {
 }
 
 export function ModelSwitcher({
+  admin,
   opened,
   onClose,
   onSwitched,
   settingsLink
 }: ModelSwitcherProps) {
-  const client = useAssistant();
   const locale = useAssistantLocale();
   const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [switching, setSwitching] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!opened) {
@@ -43,7 +50,8 @@ export function ModelSwitcher({
 
     let cancelled = false;
 
-    client
+    setFailed(false);
+    admin
       .fetchConfig()
       .then(response => {
         if (!cancelled) {
@@ -51,13 +59,15 @@ export function ModelSwitcher({
         }
       })
       .catch(() => {
-        // The modal shows its empty state; the host's transport already surfaced the failure.
+        if (!cancelled) {
+          setFailed(true);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [client, opened]);
+  }, [admin, opened]);
 
   const providers = config?.providers ?? [];
   const configs = config?.configs ?? {};
@@ -78,15 +88,17 @@ export function ModelSwitcher({
     }
 
     setSwitching(true);
-    client
-      .setActiveProvider(id)
+    setFailed(false);
+    admin
+      .setState({ active: id })
       .then(response => {
         setConfig(response);
         onSwitched?.();
         onClose();
       })
       .catch(() => {
-        // Refused switches (missing key) keep the modal open for another pick.
+        // A refused switch keeps the modal open for another pick.
+        setFailed(true);
       })
       .finally(() => {
         setSwitching(false);
@@ -96,6 +108,14 @@ export function ModelSwitcher({
   return (
     <Modal centered opened={opened} size="md" title={locale.modelSwitcherTitle} onClose={onClose}>
       <Stack gap="sm">
+        {failed
+          ? (
+              <Text c="red" role="status" size="sm">
+                {locale.modelSwitcherFailed}
+              </Text>
+            )
+          : null}
+
         {entries.length === 0
           ? (
               <Text c="dimmed" size="sm">
@@ -169,22 +189,30 @@ export function ModelSwitcher({
 }
 
 /**
- * The composer-side chip opening the switcher: the model answering this conversation.
+ * The composer-side chip naming the model that answers; with `onClick` (an operator's panel),
+ * it opens the switcher.
  */
-export function ModelChip({ model, onClick }: { model: string; onClick: () => void }) {
+export function ModelChip({ model, onClick }: { model: string; onClick?: () => void }) {
   const locale = useAssistantLocale();
-
-  return (
-    <UnstyledButton
-      aria-label={locale.modelSwitcherTitle}
-      className="drawboy-model-chip"
-      onClick={onClick}
-    >
+  const face = (
+    <>
       <IconCpu className="drawboy-shrink0" size={13} />
 
       <Text c="dimmed" className="drawboy-mono drawboy-truncate" size="xs">
         {model}
       </Text>
-    </UnstyledButton>
+    </>
   );
+
+  return onClick
+    ? (
+        <UnstyledButton
+          aria-label={`${locale.modelSwitcherTitle}: ${model}`}
+          className="drawboy-model-chip"
+          onClick={onClick}
+        >
+          {face}
+        </UnstyledButton>
+      )
+    : <div className="drawboy-model-chip drawboy-model-chip-static">{face}</div>;
 }

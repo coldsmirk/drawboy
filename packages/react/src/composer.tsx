@@ -1,8 +1,10 @@
-// The composer: one framed vessel — attachment chips, the input, and a toolbar (attach /
-// gauge / model chip / send-or-stop). Preserves heddle's proven input behaviors: Enter sends
-// with the WebKit-safe IME guard, image-only pastes intercept, file drags claim the drop (an
-// unclaimed drop would navigate the SPA away), and a rejected send restores the draft merged
-// AHEAD of anything typed meanwhile.
+// The composer: one framed vessel — queued messages, attachment chips, the input, and a toolbar
+// (attach / host tools / stop / send). While a reply runs, sending queues the message behind
+// it, and Stop hands the queued messages back to the input. The server's limits (message
+// length, image count and size) are checked before anything is sent. Preserves heddle's proven
+// input behaviors: Enter sends with the WebKit-safe IME guard, image-only pastes intercept,
+// file drags claim the drop (an unclaimed drop would navigate the SPA away), and a send that
+// never landed restores the draft merged AHEAD of anything typed meanwhile.
 
 import type { ChangeEvent, ClipboardEvent, DragEvent, KeyboardEvent, ReactNode } from "react";
 
@@ -10,11 +12,17 @@ import type { ImageAttachment } from "./image";
 
 import { ActionIcon, CloseButton, Group, Stack, Text, Textarea, Tooltip } from "@mantine/core";
 import { nanoid } from "nanoid";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { useAssistant, useAssistantLocale, useAssistantState } from "./context";
-import { IconArrowUp, IconPhoto, IconStop } from "./icons";
 import {
+  useAssistant,
+  useAssistantLocale,
+  useAssistantSelector,
+  useComposerFocus
+} from "./context";
+import { IconArrowUp, IconClock, IconPhoto, IconStop } from "./icons";
+import {
+  dataUrlBytes,
   extractImageFiles,
   fileToImageAttachment,
   isFileDrag,
@@ -28,10 +36,6 @@ interface PendingImage extends ImageAttachment {
 
 export interface ComposerProps {
   /**
-   * Whether the configured model accepts images (the status probe's `vision`).
-   */
-  supportsVision?: boolean;
-  /**
    * The host's per-turn context payload, captured at send time.
    */
   getContext?: () => unknown;
@@ -41,91 +45,148 @@ export interface ComposerProps {
   toolbar?: ReactNode;
 }
 
-export function Composer({
-  supportsVision = false,
-  getContext,
-  toolbar
-}: ComposerProps) {
+function megabytes(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "");
+}
+
+function withIds(dataUrls: string[]): PendingImage[] {
+  return dataUrls.map(dataUrl => {
+    return { dataUrl, id: nanoid() };
+  });
+}
+
+export function Composer({ getContext, toolbar }: ComposerProps) {
   const client = useAssistant();
   const locale = useAssistantLocale();
-  const {
-    status,
-    loadingSession,
-    compacting,
-    compactingSession,
-    sessionId
-  } = useAssistantState();
+  const status = useAssistantSelector(state => state.status);
+  const loadingSession = useAssistantSelector(state => state.loadingSession);
+  // This session's manual compaction holds its server-side turn lease for the whole round trip
+  // (session-keyed, so it survives view switches) — a send during it would be refused.
+  const compactionHoldsLease = useAssistantSelector(state => state.compactingSession !== null && state.compactingSession === state.sessionId);
+  const cancelling = useAssistantSelector(state => state.cancelling);
+  const queue = useAssistantSelector(state => state.queue);
+  const vision = useAssistantSelector(state => state.assistant?.vision ?? false);
+  const limits = useAssistantSelector(state => state.assistant?.limits ?? null);
+  const composerFocus = useComposerFocus();
   const [draft, setDraft] = useState("");
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  // The images as of the latest change. Intake awaits encoding, so two intakes can overlap, and
+  // each must count what the other added — render state lags; this never does.
+  const images = useRef<PendingImage[]>([]);
   const [dragDepth, setDragDepth] = useState(0);
+  const [hint, setHint] = useState<string | null>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   // WebKit fires `compositionend` BEFORE the confirming keydown, so `isComposing` alone misses
   // it: an Enter arriving right after a composition ended is the IME confirm, not a send.
   const compositionEndedAt = useRef(0);
-  const streaming = status === "streaming";
-  // This session's manual compaction holds its server-side turn lease for the whole round trip
-  // (session-keyed, so it survives view switches) — a send during it would 409.
-  const compactionHoldsLease = compactingSession !== null && compactingSession === sessionId;
-  const blocked = streaming || loadingSession || compacting || compactionHoldsLease;
+
+  // The focus seam: a card that took focus hands it back here when it goes.
+  useEffect(() => {
+    composerFocus.current = () => textarea.current?.focus();
+
+    return () => {
+      composerFocus.current = null;
+    };
+  }, [composerFocus]);
+
+  const live = status !== "idle";
+  const text = draft.trim();
+  const { length } = [...text];
+  const tooLong = limits !== null && length > limits.max_message_chars;
+  const empty = text === "" && pendingImages.length === 0;
+  const canSend = !empty && !tooLong && !loadingSession && !compactionHoldsLease;
+
+  function changeImages(change: (current: PendingImage[]) => PendingImage[]) {
+    images.current = change(images.current);
+    setPendingImages(images.current);
+  }
+
+  // Put a withdrawn submission back as ONE unit, AHEAD of anything typed or attached meanwhile
+  // — an either-or would silently drop it under a newer draft, or pair its images with
+  // unrelated text.
+  function restore(restoredText: string, restoredImages: PendingImage[]) {
+    if (restoredText !== "") {
+      setDraft(current => current === "" ? restoredText : `${restoredText}\n${current}`);
+    }
+
+    if (restoredImages.length > 0) {
+      changeImages(current => [...restoredImages, ...current]);
+    }
+  }
 
   async function addImageFiles(files: File[]) {
-    if (!supportsVision || files.length === 0) {
+    if (files.length === 0) {
       return;
     }
 
-    const encoded = await Promise.all(files.map(file => fileToImageAttachment(file)));
+    if (!vision) {
+      setHint(locale.composerHints.imagesUnsupported);
 
-    setPendingImages(current => [
-      ...current,
-      ...encoded.map(attachment => {
-        return { ...attachment, id: nanoid() };
-      })
-    ]);
+      return;
+    }
+
+    const settled = await Promise.allSettled(files.map(file => fileToImageAttachment(file)));
+    const encoded = settled
+      .filter((result): result is PromiseFulfilledResult<ImageAttachment> => result.status === "fulfilled")
+      .map(result => result.value);
+    const maxBytes = limits?.max_attachment_bytes ?? Infinity;
+    const fitting = encoded.filter(image => dataUrlBytes(image.dataUrl) <= maxBytes);
+    const room = Math.max(0, (limits?.max_attachments ?? Infinity) - images.current.length);
+    const accepted = fitting.slice(0, room);
+
+    if (encoded.length < files.length) {
+      setHint(locale.composerHints.imageUnreadable);
+    } else if (fitting.length < encoded.length && limits !== null) {
+      setHint(locale.composerHints.imageTooLarge(megabytes(limits.max_attachment_bytes)));
+    } else if (accepted.length < fitting.length && limits !== null) {
+      setHint(locale.composerHints.tooManyImages(limits.max_attachments));
+    }
+
+    changeImages(current => [...current, ...withIds(accepted.map(image => image.dataUrl))]);
   }
 
-  function submit(text: string, images: PendingImage[]) {
-    const attachments = images
+  function submit(submitted: string, submittedImages: PendingImage[]) {
+    const attachments = submittedImages
       .map(image => splitDataUrl(image.dataUrl))
       .filter(attachment => attachment !== null);
 
     void client
-      .send(text, {
+      .send(submitted, {
         attachments,
-        attachmentPreviews: images.map(image => image.dataUrl),
+        attachmentPreviews: submittedImages.map(image => image.dataUrl),
         context: getContext?.()
       })
       .then(resolution => {
-        if (resolution !== "rolled_back") {
-          return;
-        }
-
-        // The turn provably never landed (the client rolled the optimistic messages back):
-        // restore the failed submission as ONE unit, merged AHEAD of anything typed or
-        // attached meanwhile — an either-or would silently drop the failed text under a newer
-        // draft, or pair the failed images with unrelated text.
-        if (text) {
-          setDraft(current => current ? `${text}\n${current}` : text);
-        }
-
-        if (images.length > 0) {
-          setPendingImages(current => [...images, ...current]);
+        // The turn provably never landed (the client rolled its message back).
+        if (resolution === "rolled_back") {
+          restore(submitted, submittedImages);
         }
       });
   }
 
   function handleSend() {
-    const text = draft.trim();
-
     // Guard before clearing: a draft must never be swallowed while a send cannot start.
-    if ((text === "" && pendingImages.length === 0) || blocked) {
+    if (!canSend) {
       return;
     }
 
-    const images = pendingImages;
+    const sent = images.current;
 
     setDraft("");
-    setPendingImages([]);
-    submit(text, images);
+    changeImages(() => []);
+    setHint(null);
+    submit(text, sent);
+  }
+
+  function stop() {
+    void client.cancel().then(withdrawn => {
+      // Messages queued behind the stopped reply come back to the input, in order.
+      restore(
+        withdrawn.map(message => message.text).filter(queued => queued !== "").join("\n"),
+        withIds(withdrawn.flatMap(message => message.options.attachmentPreviews ?? []))
+      );
+    });
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -169,6 +230,8 @@ export function Composer({
     void addImageFiles(extractImageFiles(event.dataTransfer));
   }
 
+  const note = tooLong ? locale.composerHints.messageTooLong(length, limits.max_message_chars) : hint;
+
   return (
     <div
       className="drawboy-composer-zone"
@@ -188,22 +251,44 @@ export function Composer({
       }}
       onDrop={handleDrop}
     >
-      {dragDepth > 0 && supportsVision
+      {dragDepth > 0
         ? (
             <div className="drawboy-drop-veil">
               <Group gap="xs">
                 <IconPhoto size={20} />
 
                 <Text fw={500} size="sm">
-                  {locale.attachImage}
+                  {vision ? locale.attachImage : locale.composerHints.imagesUnsupported}
                 </Text>
               </Group>
             </div>
           )
         : null}
 
-      <Stack className="drawboy-composer" gap="xs">
+      <Stack className="drawboy-composer" gap={4}>
         <div className="drawboy-composer-frame">
+          {queue.length > 0
+            ? (
+                <Stack className="drawboy-queue" gap={2}>
+                  {queue.map(message => (
+                    <Group key={message.id} className="drawboy-queued" gap={6} wrap="nowrap">
+                      <IconClock className="drawboy-shrink0 drawboy-tone-muted" size={13} />
+
+                      <Text c="dimmed" className="drawboy-queued-text" size="xs">
+                        {message.text === "" ? locale.queuedLabel : message.text}
+                      </Text>
+
+                      <CloseButton
+                        aria-label={locale.removeQueued}
+                        size="xs"
+                        onClick={() => client.dequeue(message.id)}
+                      />
+                    </Group>
+                  ))}
+                </Stack>
+              )
+            : null}
+
           {pendingImages.length > 0
             ? (
                 <Group className="drawboy-composer-chips" gap="xs">
@@ -215,7 +300,7 @@ export function Composer({
                         aria-label={locale.removeImage}
                         className="drawboy-chip-remove"
                         size="xs"
-                        onClick={() => setPendingImages(current => current.filter(entry => entry.id !== image.id))}
+                        onClick={() => changeImages(current => current.filter(entry => entry.id !== image.id))}
                       />
                     </div>
                   ))}
@@ -233,16 +318,20 @@ export function Composer({
           />
 
           <Textarea
+            ref={textarea}
             autosize
             classNames={{ input: "drawboy-composer-input" }}
             maxRows={6}
             minRows={1}
             value={draft}
             variant="unstyled"
-            placeholder={supportsVision
+            placeholder={vision
               ? locale.composerPlaceholderWithImages
               : locale.composerPlaceholder}
-            onChange={event => setDraft(event.currentTarget.value)}
+            onChange={event => {
+              setDraft(event.currentTarget.value);
+              setHint(null);
+            }}
             onCompositionEnd={event => {
               compositionEndedAt.current = event.timeStamp;
             }}
@@ -252,7 +341,7 @@ export function Composer({
 
           <Group className="drawboy-composer-toolbar" gap={6} justify="space-between" wrap="nowrap">
             <Group className="drawboy-composer-tools" gap={6} wrap="nowrap">
-              {supportsVision
+              {vision
                 ? (
                     <Tooltip label={locale.attachImage}>
                       <ActionIcon
@@ -270,37 +359,52 @@ export function Composer({
               {toolbar}
             </Group>
 
-            {streaming
-              ? (
-                  <Tooltip label={locale.stop}>
-                    <ActionIcon
-                      aria-label={locale.stop}
-                      color="red"
-                      radius="xl"
-                      size="lg"
-                      variant="light"
-                      onClick={() => client.cancel()}
-                    >
-                      <IconStop size={16} />
-                    </ActionIcon>
-                  </Tooltip>
-                )
-              : (
-                  <Tooltip label={locale.send}>
-                    <ActionIcon
-                      aria-label={locale.send}
-                      disabled={(draft.trim() === "" && pendingImages.length === 0) || blocked}
-                      radius="xl"
-                      size="lg"
-                      variant="filled"
-                      onClick={handleSend}
-                    >
-                      <IconArrowUp size={18} />
-                    </ActionIcon>
-                  </Tooltip>
-                )}
+            <Group gap={6} wrap="nowrap">
+              {live
+                ? (
+                    <Tooltip label={cancelling ? locale.stopping : locale.stop}>
+                      <ActionIcon
+                        aria-label={locale.stop}
+                        color="red"
+                        loading={cancelling}
+                        radius="xl"
+                        size="lg"
+                        variant="light"
+                        onClick={stop}
+                      >
+                        <IconStop size={16} />
+                      </ActionIcon>
+                    </Tooltip>
+                  )
+                : null}
+
+              {!live || !empty
+                ? (
+                    <Tooltip label={live ? locale.queueSend : locale.send}>
+                      <ActionIcon
+                        aria-label={live ? locale.queueSend : locale.send}
+                        disabled={!canSend}
+                        radius="xl"
+                        size="lg"
+                        variant="filled"
+                        onClick={handleSend}
+                      >
+                        <IconArrowUp size={18} />
+                      </ActionIcon>
+                    </Tooltip>
+                  )
+                : null}
+            </Group>
           </Group>
         </div>
+
+        {note === null
+          ? null
+          : (
+              <Text c="dimmed" className="drawboy-composer-hint" role="status" size="xs">
+                {note}
+              </Text>
+            )}
       </Stack>
     </div>
   );

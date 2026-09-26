@@ -11,22 +11,33 @@ export { Composer } from "./composer";
 export type {
   AssistantProviderProps,
   AssistantUiConfig,
+  DataPartView,
   DataRenderer,
+  FenceProps,
+  FenceRenderer,
+  InteractionCardProps,
   InteractionRenderer,
+  MarkdownOptions,
+  PluggableList,
   ToolFace,
+  ToolPartView,
   ToolRenderer
 } from "./context";
 export {
   AssistantProvider,
   useAssistant,
   useAssistantLocale,
+  useAssistantSelector,
   useAssistantState,
   useAssistantUi
 } from "./context";
 export { ContextGauge } from "./context-gauge";
+export type { MessageListProps } from "./conversation";
 export { Conversation, MessageList } from "./conversation";
+export { HtmlBlock } from "./html-block";
 export type { ImageAttachment } from "./image";
 export {
+  dataUrlBytes,
   extractImageFiles,
   fileToImageAttachment,
   isFileDrag,
@@ -35,20 +46,23 @@ export {
   SUPPORTED_IMAGE_TYPES
 } from "./image";
 export { ImageThumb } from "./image-thumb";
+export type { CardProps } from "./interaction-cards";
 export { ApprovalCard, InteractionCard, QuestionCard } from "./interaction-cards";
 export type { AssistantLocale } from "./locales";
 export { en, locales, zhCN } from "./locales";
 export type { MarkdownProps } from "./markdown";
 export { Markdown } from "./markdown";
-export type { MessageProps } from "./message";
-export { Message } from "./message";
+export { MermaidBlock } from "./mermaid-block";
+export type { MessagePartProps, MessageProps } from "./message";
+export { Message, MessagePart } from "./message";
 export type { ModelSwitcherProps } from "./model-switcher";
 export { ModelChip, ModelSwitcher } from "./model-switcher";
+export { NoticeBanner } from "./notice-banner";
 export { Reasoning } from "./reasoning";
 export { SessionMenu } from "./session-menu";
 export { Shimmer } from "./shimmer";
 export { Sources } from "./sources";
 export { Suggestions } from "./suggestions";
 
-export type { ToolCardHeaderProps, ToolPartView } from "./tool-card";
+export type { ToolCardHeaderProps } from "./tool-card";
 export { ToolCard, ToolCardHeader, ToolCardInput, ToolCardOutput } from "./tool-card";

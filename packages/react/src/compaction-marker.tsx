@@ -1,16 +1,18 @@
-// The compaction seam: a quiet centered divider. The summary (when the server derived one, i.e.
-// after a reload) sits behind a spoiler; a seam inserted live has no text yet.
+// The compaction seam: a quiet centered divider where earlier context was folded — into a
+// summary (its memo behind a spoiler) or by truncation (nothing to show).
+
+import type { CompactionMode } from "@coldsmirk/drawboy-core";
 
 import { Group, Spoiler, Text } from "@mantine/core";
 
 import { useAssistantLocale } from "./context";
 import { IconCompress } from "./icons";
 
-export function CompactionMarker({ text }: { text: string }) {
+export function CompactionMarker({ mode, memo }: { mode: CompactionMode; memo?: string }) {
   const locale = useAssistantLocale();
 
   return (
-    <div className="drawboy-compaction">
+    <div className="drawboy-compaction" data-mode={mode}>
       <Group className="drawboy-compaction-rule" gap="sm" wrap="nowrap">
         <div className="drawboy-hairline" />
 
@@ -18,14 +20,14 @@ export function CompactionMarker({ text }: { text: string }) {
           <IconCompress className="drawboy-tone-muted" size={13} />
 
           <Text c="dimmed" size="xs">
-            {locale.compactionSeam}
+            {locale.compactionSeams[mode]}
           </Text>
         </Group>
 
         <div className="drawboy-hairline" />
       </Group>
 
-      {text.trim() === ""
+      {memo === undefined || memo.trim() === ""
         ? null
         : (
             <Spoiler
@@ -35,7 +37,7 @@ export function CompactionMarker({ text }: { text: string }) {
               styles={{ control: { fontSize: "var(--mantine-font-size-xs)" } }}
             >
               <Text c="dimmed" className="drawboy-compaction-summary" mt={4} size="xs">
-                {text}
+                {memo}
               </Text>
             </Spoiler>
           )}

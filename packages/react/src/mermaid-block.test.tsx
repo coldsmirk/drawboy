@@ -51,6 +51,27 @@ describe("streaming code collapse", () => {
   });
 });
 
+describe("settled failures", () => {
+  it("shows a settled source that cannot render instead of an earlier diagram", async () => {
+    const mermaid = await import("mermaid");
+    const render = vi.mocked(mermaid.default.render);
+    const { rerender } = renderWithAssistant(
+      <Markdown live text={"```mermaid\ngraph TD; A-->B;\n```"} />,
+      fakeClient()
+    );
+
+    // Mid-stream, the diagram renders.
+    await screen.findByLabelText("View source", undefined, { timeout: 2000 });
+
+    // The final source fails: its source shows, with the failure said.
+    render.mockRejectedValueOnce(new Error("parse error"));
+    rerender(<Markdown live={false} text={"```mermaid\ngraph TD; A-->\n```"} />);
+
+    expect(await screen.findByText(/could not be rendered/, undefined, { timeout: 2000 })).toBeInTheDocument();
+    expect(screen.queryByLabelText("View source")).not.toBeInTheDocument();
+  });
+});
+
 describe("diagram/source toggle", () => {
   it("switches the rendered diagram to the source view and back", async () => {
     renderWithAssistant(
@@ -66,17 +87,5 @@ describe("diagram/source toggle", () => {
 
     fireEvent.click(screen.getByLabelText("View diagram"));
     expect(await screen.findByLabelText("View source")).toBeInTheDocument();
-  });
-});
-
-describe("math", () => {
-  it("renders $…$ through KaTeX", () => {
-    const { container } = renderWithAssistant(
-      <Markdown text="能量守恒：$E = mc^2$。" />,
-      fakeClient()
-    );
-
-    expect(container.querySelector(".katex")).not.toBeNull();
-    expect(container.textContent).toContain("能量守恒");
   });
 });

@@ -179,7 +179,7 @@ const MEMORY_FOOTER: &str = "</operator_memory>";
 /// The block terminator that entry content must never contain — a stored entry carrying it
 /// could otherwise forge the end of the injected block and pass the trailing text off as
 /// out-of-band instructions. Write paths reject content containing it (case-insensitively);
-/// [`sanitize_for_injection`] defangs it at render time as the structural backstop. Exported so
+/// `sanitize_for_injection` defangs it at render time as the structural backstop. Exported so
 /// host write validation rejects on the identical token.
 pub const MEMORY_BLOCK_TERMINATOR: &str = "</operator_memory>";
 

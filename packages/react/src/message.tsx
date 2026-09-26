@@ -1,22 +1,46 @@
-// One UiMessage rendered: user bubbles (text + image thumbs), assistant part stacks (reasoning
-// / markdown text / tool cards / data / notices), and the compaction seam. Settled messages are
-// memoized so per-token updates re-render only the streaming tail.
+// One UiMessage rendered: user bubbles (text + image thumbs), assistant part stacks (reasoning /
+// markdown text / tool cards / data / notices / errors), and the compaction seam. Messages and
+// parts are memoized — the reducer keeps untouched ones referentially stable, so a token
+// re-renders only the part it grew — and every part renders inside a boundary: a renderer that
+// throws degrades to a fallback instead of taking the panel down.
 
 import type { AssistantPart, UiMessage } from "@coldsmirk/drawboy-core";
+
+import type { DataPartView, DataRenderer, ToolPartView, ToolRenderer } from "./context";
 
 import { Alert, Group, Stack, Text } from "@mantine/core";
 import { memo } from "react";
 
+import { RenderBoundary } from "./boundary";
 import { CompactionMarker } from "./compaction-marker";
 import { useAssistantLocale, useAssistantUi } from "./context";
-import { IconAlert, IconSparkles } from "./icons";
+import { IconAlert } from "./icons";
 import { ImageThumb } from "./image-thumb";
 import { Markdown } from "./markdown";
 import { Reasoning } from "./reasoning";
 import { Sources } from "./sources";
 import { ToolCard } from "./tool-card";
 
-function Part({ part, live }: { part: AssistantPart; live: boolean }) {
+// A host renderer, called as a component so a throw lands in the boundary around it.
+function HostTool({ render, part }: { render: ToolRenderer; part: ToolPartView }) {
+  return render(part);
+}
+
+function HostData({ render, part }: { render: DataRenderer; part: DataPartView }) {
+  return render(part);
+}
+
+function PartFailed() {
+  const locale = useAssistantLocale();
+
+  return (
+    <Text c="dimmed" fs="italic" size="xs">
+      {locale.partFailed}
+    </Text>
+  );
+}
+
+function PartView({ part, live }: MessagePartProps) {
   const locale = useAssistantLocale();
   const { tools, dataRenderers } = useAssistantUi();
 
@@ -35,35 +59,48 @@ function Part({ part, live }: { part: AssistantPart; live: boolean }) {
     }
 
     case "tool": {
-      const custom = tools[part.name]?.render;
+      const render = tools[part.name]?.render;
 
-      return custom ? <>{custom(part)}</> : <ToolCard part={part} />;
+      // A host face that throws falls back to the default card.
+      return render
+        ? (
+            <RenderBoundary fallback={<ToolCard part={part} />} resetKey={part}>
+              <HostTool part={part} render={render} />
+            </RenderBoundary>
+          )
+        : <ToolCard part={part} />;
     }
 
     case "data": {
-      const custom = dataRenderers[part.data_type];
+      const render = dataRenderers[part.data_type];
 
-      if (custom) {
-        return <>{custom(part.payload)}</>;
+      if (render) {
+        return <HostData part={part} render={render} />;
       }
 
       // The one data convention the kit ships: `sources` renders as a source list; anything
-      // else without a host renderer is invisible (host frames are host concerns).
+      // else without a host renderer is invisible (host data is a host concern).
       return part.data_type === "sources" ? <Sources payload={part.payload} /> : null;
     }
 
     case "error": {
+      // A provider failure speaks the UI's language by its class; any other failure (a commit
+      // that could not land) keeps the server's own message, in the host's language.
+      const text = (locale.failureClasses as Partial<Record<string, string>>)[part.code] ?? part.message;
+
       return (
-        <Alert color="red" icon={<IconAlert size={16} />} p="xs" variant="light">
-          <Text size="sm">{part.message}</Text>
+        <Alert color="red" data-code={part.code} icon={<IconAlert size={16} />} p="xs" variant="light">
+          <Text size="sm">{text}</Text>
         </Alert>
       );
     }
 
     case "notice": {
+      const text = (locale.notices as Partial<Record<string, string>>)[part.code] ?? locale.unknownNotice(part.code);
+
       return (
-        <Alert color="yellow" icon={<IconAlert size={16} />} p="xs" variant="light">
-          <Text size="sm">{locale.notices[part.code]}</Text>
+        <Alert color="yellow" data-code={part.code} icon={<IconAlert size={16} />} p="xs" variant="light">
+          <Text size="sm">{text}</Text>
         </Alert>
       );
     }
@@ -74,19 +111,55 @@ function Part({ part, live }: { part: AssistantPart; live: boolean }) {
   }
 }
 
+export interface MessagePartProps {
+  part: AssistantPart;
+  /**
+   * The part is the streaming tail (drives live cues).
+   */
+  live: boolean;
+}
+
+/**
+ * One assistant part, isolated: a part that fails to render shows a quiet note instead.
+ */
+export const MessagePart = memo(({ part, live }: MessagePartProps) => (
+  <RenderBoundary fallback={<PartFailed />} resetKey={part}>
+    <PartView live={live} part={part} />
+  </RenderBoundary>
+));
+
+MessagePart.displayName = "MessagePart";
+
+// Part keys stable under insertion: a data part lands after its call, so positions shift; a
+// part's kind, its call, and its occurrence among its like do not.
+function partKeys(parts: AssistantPart[]): string[] {
+  const seen = new Map<string, number>();
+
+  return parts.map(part => {
+    const identity = part.type === "tool" || part.type === "data"
+      ? `${part.type}:${part.tool_call_id}`
+      : part.type;
+    const occurrence = seen.get(identity) ?? 0;
+
+    seen.set(identity, occurrence + 1);
+
+    return `${identity}:${occurrence}`;
+  });
+}
+
 export interface MessageProps {
   message: UiMessage;
   /**
-   * Whether this message is the streaming tail (drives live cues).
+   * The message is the streaming tail (drives live cues).
    */
-  streaming: boolean;
+  live: boolean;
 }
 
-function MessageView({ message, streaming }: MessageProps) {
+function MessageView({ message, live }: MessageProps) {
   const locale = useAssistantLocale();
 
   if (message.role === "compaction") {
-    return <CompactionMarker text={message.parts[0]?.text ?? ""} />;
+    return <CompactionMarker memo={message.memo} mode={message.mode} />;
   }
 
   if (message.role === "user") {
@@ -99,7 +172,7 @@ function MessageView({ message, streaming }: MessageProps) {
           {images.length > 0
             ? (
                 <Group gap={6} justify="flex-end" mb={texts.length > 0 ? 6 : 0}>
-                  {images.map((image, index) => <ImageThumb key={index} alt={`attachment ${index + 1}`} src={image.src} />)}
+                  {images.map((image, index) => <ImageThumb key={index} alt={locale.attachmentAlt(index + 1)} src={image.src} />)}
                 </Group>
               )
             : null}
@@ -114,38 +187,26 @@ function MessageView({ message, streaming }: MessageProps) {
     );
   }
 
+  const keys = partKeys(message.parts);
+
   // Assistant turns render flush — the right-aligned user bubbles already give the transcript
-  // its rhythm; the live state shows at the text's growing edge.
+  // its rhythm; the live state shows at the text's growing edge. A streaming message is busy,
+  // so assistive technology announces it once it settles rather than token by token.
   return (
-    <Stack className="drawboy-assistant" gap="xs">
-      {message.parts.map((part, index) => {
-        const isTail = index === message.parts.length - 1;
-
-        return (
-          <Part
-            key={part.type === "tool" ? part.tool_call_id : index}
-            live={streaming && isTail}
-            part={part}
-          />
-        );
-      })}
-
-      {/* An empty streaming reply shows the wait, so send never feels ignored. */}
-      {streaming && message.parts.length === 0
-        ? (
-            <Group gap={8} wrap="nowrap">
-              <IconSparkles className="drawboy-waiting-icon" size={16} />
-
-              <Text className="drawboy-waiting-label" size="sm">
-                {locale.waitingLabel}
-              </Text>
-            </Group>
-          )
-        : null}
+    <Stack aria-busy={live || undefined} className="drawboy-assistant" gap="xs">
+      {message.parts.map((part, index) => (
+        <MessagePart
+          key={keys[index]}
+          live={live && index === message.parts.length - 1}
+          part={part}
+        />
+      ))}
     </Stack>
   );
 }
 
-// Settled messages never change during a stream; memo scopes per-token re-renders to the
-// tail message.
+/**
+ * One message. Memoized: settled messages never change during a stream, so per-token
+ * re-renders stay on the tail.
+ */
 export const Message = memo(MessageView);

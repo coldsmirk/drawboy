@@ -1,79 +1,106 @@
-// The golden-fixture gate: the Rust side writes protocol/fixtures/*.json (see
-// crates/drawboy/tests/protocol_fixtures.rs); this suite parses the same files and asserts the
-// reducer produces the identical UiMessage — drift protection across the two implementations
-// without codegen.
+// The golden-fixture gate: the Rust side records protocol/fixtures (every frame kind, and real
+// turns over HTTP — see crates/drawboy/tests/protocol_fixtures.rs); this suite replays the same
+// files: every recorded turn's frames must reduce to exactly the messages the server derived
+// from the committed transcript.
 
 import type { Frame, UiMessage } from "./protocol";
 
 import { describe, expect, it } from "vitest";
 
-// The Rust suite writes these; resolveJsonModule imports them straight into the tests.
 import framesFixture from "../../../protocol/fixtures/frames.json";
-import turnFixture from "../../../protocol/fixtures/turn.json";
+import auditUnavailable from "../../../protocol/fixtures/turns/audit_unavailable.json";
+import compaction from "../../../protocol/fixtures/turns/compaction.json";
+import denied from "../../../protocol/fixtures/turns/denied.json";
+import providerError from "../../../protocol/fixtures/turns/provider_error.json";
+import toolRounds from "../../../protocol/fixtures/turns/tool_rounds.json";
+import truncated from "../../../protocol/fixtures/turns/truncated.json";
 import { parseFrame } from "./protocol";
-import { applyFrame, finalizeTurn, startTurn, userMessage } from "./reducer";
+import { applyFrame, startTurn } from "./reducer";
+
+interface RecordedTurn {
+  frames: Frame[];
+  messages: UiMessage[];
+}
+
+const TURNS: Record<string, unknown> = {
+  audit_unavailable: auditUnavailable,
+  compaction,
+  denied,
+  provider_error: providerError,
+  tool_rounds: toolRounds,
+  truncated
+};
+
+const FRAME_KINDS: Array<Frame["type"]> = [
+  "turn_start",
+  "step_start",
+  "step_end",
+  "text_start",
+  "text_delta",
+  "text_end",
+  "reasoning_start",
+  "reasoning_delta",
+  "reasoning_end",
+  "tool_input_start",
+  "tool_input_delta",
+  "tool_input_available",
+  "tool_output_available",
+  "tool_output_error",
+  "tool_output_denied",
+  "tool_output_interrupted",
+  "interaction_request",
+  "interaction_resolved",
+  "data",
+  "usage",
+  "compaction_start",
+  "compaction_end",
+  "retry",
+  "error",
+  "abort",
+  "finish"
+];
 
 describe("protocol fixtures", () => {
-  it("parses every pinned frame kind", () => {
-    const frames = framesFixture as unknown[];
-
-    expect(frames.length).toBeGreaterThanOrEqual(20);
-
+  it("pins and parses every frame kind", () => {
     const kinds = new Set<string>();
 
-    for (const raw of frames) {
+    for (const raw of framesFixture as unknown[]) {
       const frame = parseFrame(JSON.stringify(raw));
 
       expect(frame, `frame must parse: ${JSON.stringify(raw)}`).not.toBeNull();
-      kinds.add((frame as Frame).type);
+      kinds.add(frame?.type ?? "");
     }
 
-    // Every kind the TypeScript union names is pinned by the Rust side.
-    for (const kind of [
-      "turn_start",
-      "step_start",
-      "step_end",
-      "text_start",
-      "text_delta",
-      "text_end",
-      "reasoning_start",
-      "reasoning_delta",
-      "reasoning_end",
-      "tool_input_available",
-      "tool_output_available",
-      "tool_output_error",
-      "tool_output_denied",
-      "interaction_request",
-      "interaction_resolved",
-      "usage",
-      "compaction_start",
-      "compaction_end",
-      "data",
-      "error",
-      "abort",
-      "finish"
-    ]) {
-      expect(kinds, `fixture must pin '${kind}'`).toContain(kind);
-    }
+    expect([...kinds].toSorted()).toEqual(FRAME_KINDS.toSorted());
   });
 
-  it("reduces the full-turn stream to the server-derived UiMessages", () => {
-    const turn = turnFixture as unknown as {
-      frames: Frame[];
-      user_text: string;
-      ui_messages: UiMessage[];
-    };
+  it("skips a frame this client does not know, or one missing a field it needs", () => {
+    expect(parseFrame(JSON.stringify({ type: "hologram", id: "h1" }))).toBeNull();
+    expect(parseFrame(JSON.stringify({ type: "text_delta", id: "t1" }))).toBeNull();
+    expect(parseFrame("not json")).toBeNull();
+    expect(parseFrame(JSON.stringify({
+      type: "text_delta",
+      id: "t1",
+      delta: ""
+    }))).not.toBeNull();
+  });
 
-    let reduction = startTurn([], userMessage(turn.user_text));
+  it.each(Object.entries(TURNS))("reduces the recorded %s turn to the server's messages", (_name, fixture) => {
+    const turn = fixture as RecordedTurn;
+    const user = turn.messages.find(message => message.role === "user");
+
+    expect(user).toBeDefined();
+
+    let reduction = startTurn([], user as UiMessage);
 
     for (const frame of turn.frames) {
-      reduction = applyFrame(reduction, frame);
+      const parsed = parseFrame(JSON.stringify(frame));
+
+      expect(parsed).not.toBeNull();
+      reduction = applyFrame(reduction, parsed as Frame);
     }
 
-    const reduced = finalizeTurn(reduction.messages);
-
-    // One shape, two sources: the live reduction equals the stored-transcript derivation,
-    // byte for byte.
-    expect(reduced).toEqual(turn.ui_messages);
+    // One shape, two sources: the live reduction equals the stored-transcript derivation.
+    expect(reduction.messages).toStrictEqual(turn.messages);
   });
 });

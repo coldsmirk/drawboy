@@ -13,16 +13,26 @@
 //!    marker and dispatches. Each turn carries its own scenario, so switching the picker affects
 //!    only the *next* turn — no shared server state, no races.
 //!
-//! The director is a stateless OpenAI-compatible endpoint: it sees the full message list on
-//! every call and derives the turn *phase* (how many tool results already trail the last user
-//! message) to know which round it is producing. Non-streaming requests are the compaction
-//! summarizer's call and get a JSON completion.
+//! The director is an OpenAI-compatible endpoint that sees the full message list on every call
+//! and derives the turn *phase* (how many tool results already trail the last user message) to
+//! know which round it is producing — stateless, but for the one thing a retry needs: the
+//! `retry` scenario remembers which requests it has already failed once. Non-streaming requests
+//! are the compaction summarizer's call and get a JSON completion.
+
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use axum::Json;
+use axum::body::Body;
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use drawboy::mock::{
     finish_chunk, finish_chunk_with_usage, reasoning_chunk, sse, text_chunk, tool_call_chunk,
 };
+use futures::StreamExt;
 use serde_json::{Value, json};
 
 /// The marker the playground host writes into the context document and the director scans for.
@@ -82,8 +92,38 @@ const CATALOG: &[ScenarioMeta] = &[
     ScenarioMeta {
         id: "abort",
         label: "Abort — tool timeout",
-        description: "A tool that hangs; the runtime aborts the turn (abort: tool_timeout).",
-        hint: "Send anything, then wait ~4s.",
+        description: "A state-changing tool that hangs: it runs out its budget and the runtime aborts the turn (abort: tool_timeout). A cancel never cuts a running side effect in half, so Stop waits for the budget too.",
+        hint: "Send anything, then wait ~3s.",
+    },
+    ScenarioMeta {
+        id: "slow",
+        label: "Slow reply — stop it",
+        description: "A long reply streamed slowly; Stop cancels it mid-stream (abort: cancelled) and keeps what streamed.",
+        hint: "Send anything, then press Stop while it streams.",
+    },
+    ScenarioMeta {
+        id: "retry",
+        label: "Retry — transient provider failure",
+        description: "The provider answers 503 once; the turn shows the retry, waits, and succeeds.",
+        hint: "Send anything; watch the retry notice, then the reply.",
+    },
+    ScenarioMeta {
+        id: "provider_error",
+        label: "Provider error",
+        description: "The provider refuses the request (401); the turn fails with an error part.",
+        hint: "Send anything.",
+    },
+    ScenarioMeta {
+        id: "truncated",
+        label: "Truncated reply (length)",
+        description: "The reply stops at the output limit (finish: length) and says so.",
+        hint: "Send anything.",
+    },
+    ScenarioMeta {
+        id: "markdown",
+        label: "Rich markdown",
+        description: "Tables, links, math, a mermaid diagram, an HTML preview, and a remote image the URL policy keeps from loading.",
+        hint: "Send anything; try the diagram and the HTML preview.",
     },
     ScenarioMeta {
         id: "ask",
@@ -148,6 +188,12 @@ pub async fn completions(Json(body): Json<Value>) -> axum::response::Response {
     // unique call ids and the transcript keys tool results by them.
     let call_id = format!("call_{}", messages.len());
 
+    if let Some(failure) = scripted_failure(scenario, &messages) {
+        return failure;
+    }
+    if scenario == "slow" {
+        return slow_stream(slow());
+    }
     let chunks = respond(scenario, phase, &messages, &call_id);
     let drawboy::mock::ScriptedResponse::Sse(payload) = sse(&chunks) else {
         unreachable!("sse always builds an Sse response");
@@ -176,11 +222,9 @@ fn summarizer_completion() -> axum::response::Response {
     .into_response()
 }
 
-/// The scenario id carried by this turn's request. The marker rides the context document,
-/// which rig places into every round's request (its context docs are "always provided when
-/// prompted"), but exactly *where* — a system message, a preamble, a documents block — is
-/// rig's business; scanning the whole serialized body finds it wherever it lands, at any phase.
-/// `plain` when absent or unknown.
+/// The scenario id carried by this turn's request. The marker rides the context document, which
+/// drawboy attaches to the turn's user message in every round's request; scanning the whole
+/// serialized body finds it at any phase. `plain` when absent or unknown.
 fn selected_scenario(body: &Value) -> &'static str {
     let haystack = body.to_string();
     let Some(index) = haystack.find(SCENARIO_MARKER) else {
@@ -244,6 +288,67 @@ fn streamed_text(reply: &str) -> Vec<Value> {
     }
 }
 
+/// The pause between a slow stream's chunks.
+const SLOW_CHUNK: Duration = Duration::from_millis(250);
+
+/// `chunks` as an SSE body that trickles in — time enough to press Stop mid-reply.
+fn slow_stream(chunks: Vec<Value>) -> axum::response::Response {
+    let events = chunks
+        .into_iter()
+        .map(|chunk| format!("data: {chunk}\n\n"))
+        .chain(std::iter::once("data: [DONE]\n\n".to_owned()));
+    let body = futures::stream::iter(events).then(|event| async move {
+        tokio::time::sleep(SLOW_CHUNK).await;
+        Ok::<_, Infallible>(event)
+    });
+    (
+        [("content-type", "text/event-stream")],
+        Body::from_stream(body),
+    )
+        .into_response()
+}
+
+/// Requests the `retry` scenario has failed once, by fingerprint — so the retry succeeds.
+static FAILED_ONCE: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// The HTTP failure a scenario scripts instead of a stream: `provider_error` always refuses;
+/// `retry` fails each distinct request once, then lets it through.
+fn scripted_failure(scenario: &str, messages: &[Value]) -> Option<axum::response::Response> {
+    match scenario {
+        "provider_error" => Some(
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": {
+                    "message": "Authentication Fails (the playground's scripted refusal)",
+                    "type": "authentication_error",
+                } })),
+            )
+                .into_response(),
+        ),
+        "retry" => {
+            let mut hasher = DefaultHasher::new();
+            Value::Array(messages.to_vec())
+                .to_string()
+                .hash(&mut hasher);
+            let first_attempt = FAILED_ONCE
+                .lock()
+                .expect("the retry ledger is never poisoned")
+                .insert(hasher.finish());
+            first_attempt.then(|| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({ "error": {
+                        "message": "The server is overloaded (the playground's scripted hiccup)",
+                        "type": "server_error",
+                    } })),
+                )
+                    .into_response()
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Produce the chunks for `scenario` at `phase`.
 fn respond(scenario: &str, phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
     match scenario {
@@ -258,6 +363,9 @@ fn respond(scenario: &str, phase: usize, messages: &[Value], call_id: &str) -> V
         "memory" => memory(phase, messages, call_id),
         "compaction" => compaction(),
         "usage" => usage(messages),
+        "retry" => retried(),
+        "truncated" => truncated(),
+        "markdown" => markdown(),
         // "plain" and anything unknown.
         _ => plain(),
     }
@@ -331,8 +439,13 @@ fn approval(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
             finish_chunk("tool_calls"),
         ];
     }
+    // A declined approval reads as an error value saying so.
     let denied = last_tool_result(messages)
-        .and_then(|value| value.get("denied").and_then(Value::as_bool))
+        .and_then(|value| {
+            value["error"]
+                .as_str()
+                .map(|error| error.contains("declined"))
+        })
         .unwrap_or(false);
     let reply = if denied {
         "好的，你拒绝了保存，没有做任何更改。"
@@ -357,8 +470,9 @@ fn failure(phase: usize, call_id: &str) -> Vec<Value> {
 }
 
 fn abort(call_id: &str) -> Vec<Value> {
-    // The stall tool hangs; the host's short tool-runtime budget aborts the turn (tool_timeout).
-    // The director is never called again, so there is no phase-1 branch.
+    // The stall tool (state-changing) hangs; the host's short tool-runtime budget leaves its
+    // effect unknown and aborts the turn (tool_timeout). The director is never called again, so
+    // there is no phase-1 branch.
     vec![
         tool_call_chunk("stall", call_id, "{}"),
         finish_chunk("tool_calls"),
@@ -431,16 +545,10 @@ fn memory_ids(messages: &[Value]) -> (Vec<String>, std::collections::HashSet<Str
         let Ok(value) = serde_json::from_str::<Value>(content) else {
             continue;
         };
-        if let Some(id) = value
-            .pointer("/saved/id")
-            .and_then(Value::as_str)
-        {
+        if let Some(id) = value.pointer("/saved/id").and_then(Value::as_str) {
             saved.push(id.to_owned());
         }
-        if let Some(id) = value
-            .pointer("/forgotten/id")
-            .and_then(Value::as_str)
-        {
+        if let Some(id) = value.pointer("/forgotten/id").and_then(Value::as_str) {
             forgotten.insert(id.to_owned());
         }
     }
@@ -491,17 +599,91 @@ fn memory(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
 }
 
 fn compaction() -> Vec<Value> {
-    // Report occupancy above the 85% post-turn auto-fold threshold (window ~1M) so the kit
-    // folds this exchange and streams compaction_start / compaction_end + a fresh usage frame.
+    // Report occupancy past the fold threshold (the window less the reply reserve — ~983k of the
+    // 1M window) so the turn folds what precedes this exchange and streams compaction_start /
+    // compaction_end with the memo, then a fresh usage frame.
     let mut chunks = streamed_text("这一回合会触发上下文压缩：结束后较早的对话被折叠为摘要。");
-    chunks.push(finish_chunk_with_usage("stop", 902_000, 2_000));
+    chunks.push(finish_chunk_with_usage("stop", 990_000, 2_000));
+    chunks
+}
+
+fn slow() -> Vec<Value> {
+    let mut chunks: Vec<Value> = (1..=40)
+        .map(|index| text_chunk(&format!("第 {index} 段缓慢流出的内容；")))
+        .collect();
+    chunks.push(finish_chunk_with_usage("stop", 3_900, 400));
+    chunks
+}
+
+fn retried() -> Vec<Value> {
+    let mut chunks = streamed_text("第一次请求遇到了 503，重试后成功返回了这段回复。");
+    chunks.push(finish_chunk_with_usage("stop", 3_100, 40));
+    chunks
+}
+
+fn truncated() -> Vec<Value> {
+    let mut chunks =
+        streamed_text("这段回复写到一半就达到了输出上限，于是在这里被截断，后面的内容");
+    chunks.push(finish_chunk_with_usage("length", 3_300, 4_096));
+    chunks
+}
+
+/// Rich prose for the renderer: every markdown feature the kit handles, including the ones its
+/// URL policy constrains (a link opens in a new tab; a remote image renders as a link).
+const MARKDOWN: &str = r#"## 富文本渲染
+
+一段带 **加粗**、*斜体*、`行内代码` 和[外部链接](https://example.com/docs)的文字；参考式链接见[协议文档][protocol]。
+
+| 场景 | 渲染方式 |
+| --- | --- |
+| 表格 | 在 ScrollArea 内横向平移 |
+| 公式 | KaTeX 按需加载 |
+| 图表 | mermaid 进入视口时渲染 |
+
+费用在 $5 到 $10 之间（单个美元符号是货币，不是公式）；行内公式 $$E = mc^2$$，块级公式：
+
+$$
+\int_0^1 x^2 \, dx = \frac{1}{3}
+$$
+
+```mermaid
+graph LR
+  用户 --> 助手
+  助手 --> 工具
+  工具 --> 助手
+```
+
+```html
+<button onclick="this.textContent = '已点击：脚本在沙箱里运行'">点我</button>
+<p style="color: teal">这段 HTML 在无网络权限的沙箱 iframe 中预览。</p>
+```
+
+![远程图片默认不加载](https://example.com/chart.png)
+
+```rust
+fn main() {
+    println!("代码块在流式结束后才高亮一次");
+}
+```
+
+[protocol]: https://example.com/protocol
+"#;
+
+fn markdown() -> Vec<Value> {
+    // Many small deltas: the fences and the math visibly stream in before they settle.
+    let characters: Vec<char> = MARKDOWN.chars().collect();
+    let mut chunks: Vec<Value> = characters
+        .chunks(48)
+        .map(|piece| text_chunk(&piece.iter().collect::<String>()))
+        .collect();
+    chunks.push(finish_chunk_with_usage("stop", 5_200, 420));
     chunks
 }
 
 fn usage(messages: &[Value]) -> Vec<Value> {
-    // Escalate reported usage per send, capped below the 85% fold threshold so this stays a pure
+    // Escalate reported usage per send, capped below the fold threshold so this stays a pure
     // gauge demo (calm → warm tones).
-    let used = (180_000 * user_turns(messages) as u64).min(820_000);
+    let used = (180_000 * user_turns(messages) as u64).min(900_000);
     let mut chunks = streamed_text("这一回合上报了较高的用量，用于验证上下文仪表的进度与配色。");
     chunks.push(finish_chunk_with_usage("stop", used, 500));
     chunks

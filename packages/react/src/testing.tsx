@@ -4,6 +4,10 @@
 import type {
   AssistantClient,
   AssistantClientState,
+  AssistantStatus,
+  InteractionAnswer,
+  QueuedMessage,
+  SessionList,
   UiMessage
 } from "@coldsmirk/drawboy-core";
 import type { ReactElement, ReactNode } from "react";
@@ -15,6 +19,20 @@ import { render } from "@testing-library/react";
 
 import { AssistantProvider } from "./context";
 
+export const STATUS: AssistantStatus = {
+  enabled: true,
+  provider: "deepseek",
+  model: "deepseek-v4-pro",
+  vision: false,
+  context_window: 131_072,
+  limits: {
+    max_message_chars: 32_000,
+    max_attachments: 8,
+    max_attachment_bytes: 4 * 1024 * 1024,
+    max_answer_bytes: 6000
+  }
+};
+
 const IDLE_STATE: AssistantClientState = {
   sessionId: null,
   messages: [],
@@ -23,21 +41,45 @@ const IDLE_STATE: AssistantClientState = {
   compacting: false,
   compactingSession: null,
   loadingSession: false,
-  pendingInteraction: null
+  pendingInteraction: null,
+  answering: false,
+  retry: null,
+  cancelling: false,
+  queue: [],
+  notice: null,
+  assistant: null
 };
 
 export interface FakeClient extends AssistantClient {
   setState: (patch: Partial<AssistantClientState>) => void;
-  answered: Array<Record<string, unknown>>;
+  answered: InteractionAnswer[];
+  sent: string[];
+  opened: string[];
+  deleted: string[];
+  /**
+   * What `fetchSessions` answers (a rejection when an Error).
+   */
+  sessionPages: Array<SessionList | Error>;
 }
 
-export function fakeClient(initial: Partial<AssistantClientState> = {}): FakeClient {
+export function fakeClient(initial: Partial<AssistantClientState> = {}, status: AssistantStatus = STATUS): FakeClient {
   let state: AssistantClientState = { ...IDLE_STATE, ...initial };
   const listeners = new Set<() => void>();
-  const answered: Array<Record<string, unknown>> = [];
 
-  return {
-    answered,
+  function setState(patch: Partial<AssistantClientState>): void {
+    state = { ...state, ...patch };
+
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+
+  const client: FakeClient = {
+    answered: [],
+    sent: [],
+    opened: [],
+    deleted: [],
+    sessionPages: [],
     getState: () => state,
     subscribe: listener => {
       listeners.add(listener);
@@ -46,44 +88,58 @@ export function fakeClient(initial: Partial<AssistantClientState> = {}): FakeCli
         listeners.delete(listener);
       };
     },
-    setState: patch => {
-      state = { ...state, ...patch };
+    setState,
+    send: text => {
+      client.sent.push(text);
 
-      for (const listener of listeners) {
-        listener();
-      }
+      return Promise.resolve("completed");
     },
-    send: () => Promise.resolve("completed"),
-    cancel: () => undefined,
-    newSession: () => undefined,
-    openSession: () => Promise.resolve(),
-    answerInteraction: response => {
-      answered.push(response);
-      state = { ...state, pendingInteraction: null };
+    dequeue: id => {
+      setState({ queue: state.queue.filter(message => message.id !== id) });
+    },
+    cancel: () => {
+      const withdrawn: QueuedMessage[] = state.queue;
 
-      for (const listener of listeners) {
-        listener();
-      }
+      setState({ queue: [], cancelling: true });
+
+      return Promise.resolve(withdrawn);
+    },
+    newSession: () => {
+      setState({ sessionId: null, messages: [] });
+    },
+    openSession: id => {
+      client.opened.push(id);
+
+      return Promise.resolve();
+    },
+    answerInteraction: answer => {
+      client.answered.push(answer);
+      setState({ pendingInteraction: null });
+
+      return Promise.resolve();
     },
     compactSession: () => Promise.resolve(),
-    fetchStatus: () => Promise.resolve({
-      enabled: true,
-      provider: "deepseek",
-      model: "deepseek-v4-pro",
-      vision: false,
-      context_window: 131_072
-    }),
-    fetchSessions: () => Promise.resolve([]),
-    deleteSession: () => Promise.resolve(),
-    fetchConfig: () => Promise.resolve({
-      providers: [],
-      source: null,
-      enabled: false,
-      active: null,
-      configs: {}
-    }),
-    setActiveProvider: () => Promise.reject(new Error("not scripted"))
+    deleteSession: id => {
+      client.deleted.push(id);
+
+      return Promise.resolve(true);
+    },
+    refreshStatus: () => {
+      setState({ assistant: status });
+
+      return Promise.resolve(status);
+    },
+    fetchSessions: () => {
+      const page = client.sessionPages.shift() ?? { sessions: [], next_cursor: null };
+
+      return page instanceof Error ? Promise.reject(page) : Promise.resolve(page);
+    },
+    dismissNotice: () => {
+      setState({ notice: null });
+    }
   };
+
+  return client;
 }
 
 export function renderWithAssistant(
@@ -92,8 +148,9 @@ export function renderWithAssistant(
   overrides: Partial<Omit<AssistantProviderProps, "client" | "children">> = {}
 ) {
   function Wrapper({ children }: { children: ReactNode }) {
+    // Mantine's test environment: no transitions, no portals.
     return (
-      <MantineProvider>
+      <MantineProvider env="test">
         <AssistantProvider client={client} {...overrides}>
           {children}
         </AssistantProvider>

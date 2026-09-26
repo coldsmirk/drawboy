@@ -1,12 +1,24 @@
-// The wire contract (docs/PROTOCOL.md), hand-written and fixture-verified: the Rust side pins
-// every frame kind and a full-turn transcript into protocol/fixtures/*.json; the fixture tests
-// here parse the same files, so the two sides cannot drift silently.
+// The wire contract (docs/PROTOCOL.md, version 2), hand-written and fixture-verified: the Rust
+// side records real turns (protocol/fixtures/turns/*.json), every frame kind
+// (protocol/fixtures/frames.json), and every REST response (protocol/fixtures/rest/*.json); the
+// tests here replay the same files, so the two sides cannot drift silently.
+
+/**
+ * The protocol version this client speaks.
+ */
+export const PROTOCOL_VERSION = 2;
+
+/**
+ * The response header carrying the server's protocol version — on every response, errors
+ * included, so a refusal from drawboy itself is told apart from a gateway's.
+ */
+export const PROTOCOL_HEADER = "x-drawboy-protocol";
 
 /**
  * One streamed protocol frame (PROTOCOL.md §3).
  */
 export type Frame
-  = | { type: "turn_start"; session_id: string; message_id: string }
+  = | { type: "turn_start"; session_id: string; message_id: string; position: number }
     | { type: "step_start" }
     | { type: "step_end" }
     | { type: "text_start"; id: string }
@@ -15,37 +27,83 @@ export type Frame
     | { type: "reasoning_start"; id: string }
     | { type: "reasoning_delta"; id: string; delta: string }
     | { type: "reasoning_end"; id: string }
+    | { type: "tool_input_start"; id: string; name: string }
+    | { type: "tool_input_delta"; id: string; delta: string }
     | { type: "tool_input_available"; id: string; name: string; input: unknown }
     | { type: "tool_output_available"; id: string; name: string; summary: string }
     | { type: "tool_output_error"; id: string; name: string; summary: string }
     | { type: "tool_output_denied"; id: string; name: string; summary: string }
+    | { type: "tool_output_interrupted"; id: string; name: string; summary: string }
     | {
       type: "interaction_request";
       id: string;
-      tool_call_id: string | null;
+      tool_call_id: string;
       kind: InteractionKind;
       name: string;
       payload: unknown;
     }
-    | { type: "interaction_resolved"; id: string; tool_call_id: string | null }
+    | { type: "interaction_resolved"; id: string; tool_call_id: string }
+    | { type: "data"; tool_call_id: string; data_type: string; payload: unknown }
     | { type: "usage"; used: number; max: number; source: UsageSource }
     | { type: "compaction_start" }
-    | { type: "compaction_end"; mode: CompactionMode; failed: boolean }
-    | { type: "data"; data_type: string; payload: unknown }
-    | { type: "error"; message: string }
+    | { type: "compaction_end"; mode: CompactionMode; failed: boolean; memo?: string }
+    | { type: "retry"; attempt: number; max_attempts: number; delay_ms: number; code: FailureClass }
+    | { type: "error"; code: string; message: string }
     | { type: "abort"; reason: AbortReason }
-    | { type: "finish" };
+    | { type: "finish"; reason: FinishReason };
 
 export type InteractionKind = "question" | "approval";
 export type UsageSource = "reported" | "estimated";
 export type CompactionMode = "summary" | "truncate";
-export type AbortReason = "superseded" | "stalled" | "tool_timeout" | "audit_unavailable";
+
+/**
+ * Why the runtime ended a turn (an `abort` frame).
+ */
+export type AbortReason
+  = | "cancelled"
+    | "superseded"
+    | "tool_timeout"
+    | "audit_unavailable"
+    | "shutdown"
+    | "internal";
+
+/**
+ * How a turn ended (the `finish` frame).
+ */
+export type FinishReason
+  = | "stop"
+    | "length"
+    | "content_filter"
+    | "max_rounds"
+    | "error"
+    | "aborted";
+
+/**
+ * Why a provider request failed (a `retry` frame's code, and an `error` frame's code for a
+ * failed turn).
+ */
+export type FailureClass
+  = | "context_overflow"
+    | "rate_limited"
+    | "overloaded"
+    | "server_error"
+    | "timeout"
+    | "network"
+    | "authentication"
+    | "permission_denied"
+    | "quota_exceeded"
+    | "invalid_request"
+    | "content_filtered"
+    | "empty_response"
+    | "truncated"
+    | "other";
 
 /**
  * The tool part's state machine (PROTOCOL.md §4).
  */
 export type ToolState
-  = | "input_available"
+  = | "input_streaming"
+    | "input_available"
     | "approval_requested"
     | "approval_responded"
     | "output_available"
@@ -58,10 +116,8 @@ export type UserPart
     | { type: "image"; src: string };
 
 /**
- * One part of an assistant message. The first four shapes are the server contract (the session
- * detail derives them); the last three are **client-only** — ephemeral live-view parts the
- * reducer appends for host data frames, turn errors, and aborts. They are never persisted and
- * never appear in a restored session (PROTOCOL.md §6).
+ * One part of an assistant message, in stream order (PROTOCOL.md §6). The server derives every
+ * shape from the transcript; the client produces the same shapes from the frames.
  */
 export type AssistantPart
   = | { type: "step_start" }
@@ -75,71 +131,35 @@ export type AssistantPart
       state: ToolState;
       summary?: string;
     }
-    | { type: "data"; data_type: string; payload: unknown }
-    | { type: "error"; message: string }
-    | { type: "notice"; code: NoticeCode };
+    | { type: "data"; tool_call_id: string; data_type: string; payload: unknown }
+    | { type: "notice"; code: NoticeCode }
+    | { type: "error"; code: string; message: string };
 
 /**
- * A client-appended connection-outcome note (rendered from the UI's locale, never prose from
- * the core): what the send-outcome reconciliation concluded after a transport failure, or why
- * the runtime ended the turn.
+ * Why a turn stopped short, as a notice part: the server's codes (an interruption's cause, or a
+ * reply the output limit or the content filter cut), and the client's own verdict when a broken
+ * stream left the outcome unknowable. Codes, never prose — the UI's locale renders them.
  */
 export type NoticeCode
-  = | "delivered_interrupted"
-    | "turn_still_running"
-    | "outcome_unknown"
-    | AbortReason;
+  = | AbortReason
+    | "client_gone"
+    | "max_rounds"
+    | "length"
+    | "content_filter"
+    | ClientNoticeCode;
 
 /**
- * One display message (PROTOCOL.md §6) — the shape both the reducer and the server produce.
+ * The client's own notice: its send's stream broke and the server could not be read back.
+ */
+export type ClientNoticeCode = "outcome_unknown";
+
+/**
+ * One display message — the shape both the reducer and the server produce.
  */
 export type UiMessage
   = | { role: "user"; parts: UserPart[] }
     | { role: "assistant"; parts: AssistantPart[] }
-    | { role: "compaction"; parts: [{ type: "text"; text: string }] };
-
-/**
- * The lean session listing row.
- */
-export interface SessionSummary {
-  id: string;
-  title: string;
-  created_at: string;
-  updated_at: string;
-}
-
-/**
- * `GET /sessions/{id}` (PROTOCOL.md §7.2).
- */
-export interface SessionDetail {
-  id: string;
-  title: string;
-  created_at: string;
-  updated_at: string;
-  turn_active: boolean;
-  turn_message_id: string | null;
-  last_message_id: string | null;
-  messages: UiMessage[];
-  context: { tokens: number | null; window: number | null };
-}
-
-/**
- * `POST /sessions/{id}/compact`.
- */
-export interface CompactResponse {
-  compacted: boolean;
-  mode?: CompactionMode;
-  messages?: UiMessage[];
-  context?: { tokens: number; window: number; source: UsageSource };
-}
-
-/**
- * One inline image attachment on a chat request (base64, no data-URL prefix).
- */
-export interface ChatAttachment {
-  media_type: string;
-  data: string;
-}
+    | { role: "compaction"; mode: CompactionMode; memo?: string };
 
 /**
  * The context gauge.
@@ -151,11 +171,116 @@ export interface ContextUsage {
 }
 
 /**
- * A parked interaction awaiting the user, as the client store exposes it.
+ * One inline image attachment on a chat request (base64, no data-URL prefix).
+ */
+export interface ChatAttachment {
+  media_type: string;
+  data: string;
+}
+
+/**
+ * `POST /chat`.
+ */
+export interface ChatRequest {
+  session_id?: string;
+  message: string;
+  attachments?: ChatAttachment[];
+  context?: unknown;
+  message_id?: string;
+}
+
+/**
+ * Every error response (PROTOCOL.md §7).
+ */
+export interface ErrorBody {
+  error: { code: string; message: string };
+}
+
+/**
+ * One session in a list.
+ */
+export interface SessionSummary {
+  id: string;
+  title: string;
+  turn_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * `GET /sessions` — a page, most recently active first.
+ */
+export interface SessionList {
+  sessions: SessionSummary[];
+  next_cursor: string | null;
+}
+
+/**
+ * A session's context gauge as a read reports it.
+ */
+export interface SessionContext {
+  tokens: number | null;
+  window: number | null;
+  /**
+   * Whether `tokens` is the provider's report or the server's estimate (`null` with no tokens).
+   */
+  source: UsageSource | null;
+}
+
+/**
+ * `GET /sessions/{id}?since=` (PROTOCOL.md §7.2).
+ */
+export interface SessionDetail {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  length: number;
+  since: number;
+  turn_active: boolean;
+  turn_message_id: string | null;
+  last_message_id: string | null;
+  messages: UiMessage[];
+  context: SessionContext;
+}
+
+/**
+ * `POST /sessions/{id}/compact`.
+ */
+export interface CompactResponse {
+  compacted: boolean;
+  mode: CompactionMode | null;
+  memo: string | null;
+  context: SessionContext;
+}
+
+/**
+ * `POST /sessions/{id}/cancel`.
+ */
+export interface CancelResponse {
+  status: "requested" | "idle";
+}
+
+/**
+ * `POST /sessions/{id}/interactions/{interaction_id}`.
+ */
+export interface AnswerResponse {
+  delivery: "delivered" | "relayed";
+}
+
+/**
+ * The answer to an interaction card: exactly one of the two shapes.
+ */
+export type InteractionAnswer
+  = | { approved: boolean }
+    | { answers: Array<{ question: string; selected: string[] }> };
+
+/**
+ * A card awaiting the user, as the client store exposes it.
  */
 export interface PendingInteraction {
   id: string;
-  toolCallId: string | null;
+  toolCallId: string;
   kind: InteractionKind;
   name: string;
   payload: unknown;
@@ -170,54 +295,248 @@ export interface AssistantStatus {
   model: string | null;
   vision: boolean;
   context_window: number | null;
+  limits: ClientLimits;
 }
 
 /**
- * One provider this build speaks (the server catalog — PROTOCOL.md §7.4).
+ * What the server refuses beyond — checked before sending, so a foreseeable refusal never
+ * happens.
  */
-export interface ProviderDescriptor {
+export interface ClientLimits {
+  /**
+   * Characters in one message.
+   */
+  max_message_chars: number;
+  /**
+   * Image attachments on one message.
+   */
+  max_attachments: number;
+  /**
+   * Bytes of one decoded image attachment.
+   */
+  max_attachment_bytes: number;
+  /**
+   * Bytes of one interaction answer (its JSON, UTF-8).
+   */
+  max_answer_bytes: number;
+}
+
+/**
+ * The reasoning-effort levels.
+ */
+export type ReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/**
+ * List prices in US dollars per million tokens.
+ */
+export interface Rates {
+  input: number;
+  output: number;
+  cache_read?: number;
+  cache_write?: number;
+}
+
+export interface Pricing extends Rates {
+  tiers?: Array<Rates & { above_prompt_tokens: number }>;
+}
+
+/**
+ * Everything the server resolved about a configured model.
+ */
+export interface ModelProfile {
+  window: number;
+  max_output?: number;
+  supports_vision: boolean;
+  reasoning: boolean;
+  effort_levels?: ReasoningEffort[];
+  thinking?: "adaptive" | "budget";
+  accepts_temperature?: boolean;
+  tool_call?: boolean;
+  pricing?: Pricing;
+  source: "manual" | "probed" | "catalog" | "exact" | "fuzzy" | "default";
+}
+
+/**
+ * One provider this build speaks.
+ */
+export interface ProviderInfo {
   id: string;
   label: string;
   default_model: string;
   requires_api_key: boolean;
   default_context_window: number;
-  probes_local_instance: boolean;
+  /**
+   * Models are listed from the operator's own instance (Ollama).
+   */
+  local: boolean;
+  /**
+   * Saving measures the model's facts at the provider.
+   */
+  probes: boolean;
 }
 
 /**
- * One stored provider's redacted view (the key never leaves the server).
+ * One stored provider configuration (the key never leaves the server).
  */
-export interface ProviderConfigView {
-  provider: string;
+export interface ProviderConfig {
   model: string;
   base_url: string;
   context_window: number | null;
   vision: boolean;
+  reasoning_effort: ReasoningEffort | null;
   has_api_key: boolean;
+  profile: ModelProfile;
 }
 
 /**
- * `GET /config` — the whole provider-configuration read.
+ * `GET /config` (admin) — and every configuration change's answer.
  */
 export interface ConfigResponse {
-  providers: ProviderDescriptor[];
-  source: "database" | "environment" | null;
+  providers: ProviderInfo[];
   enabled: boolean;
   active: string | null;
-  configs: Record<string, ProviderConfigView>;
+  configs: Record<string, ProviderConfig>;
+  /**
+   * Why a save could not measure the model's facts (the save stands).
+   */
+  probe_error?: string;
 }
 
 /**
- * Parse one SSE data payload into a {@link Frame}, or null for unparseable/foreign payloads
- * (skipped — forward compatibility; unknown frame TYPES are kept and ignored downstream,
- * unknown SHAPES are dropped here).
+ * `PUT /config`, `POST /config/test`, `/config/resolve`, `/config/models` (admin): one
+ * provider's whole configuration — a save replaces it, and an absent field takes its default
+ * (`vision` false, no window or effort override, the provider's model and endpoint). The key is
+ * the exception, since it is never read back: `api_key` absent = the stored key (for the stored
+ * endpoint only), `""` = none.
+ */
+export interface ProviderDraft {
+  provider: string;
+  api_key?: string;
+  model?: string;
+  base_url?: string;
+  context_window?: number | null;
+  vision?: boolean;
+  reasoning_effort?: ReasoningEffort | null;
+}
+
+/**
+ * `POST /config/test` (admin).
+ */
+export interface ConnectionTest {
+  ok: boolean;
+  latency_ms: number | null;
+  error: string | null;
+}
+
+/**
+ * `POST /config/resolve` (admin).
+ */
+export interface ResolvedModel {
+  model: string;
+  profile: ModelProfile;
+}
+
+/**
+ * One model a configuration could use.
+ */
+export interface ModelOption {
+  id: string;
+  name?: string;
+  context?: number;
+  release_date?: string;
+}
+
+/**
+ * `POST /config/models` (admin): a listing, or why there is none.
+ */
+export interface ModelsResponse {
+  models: ModelOption[] | null;
+  source: "provider" | "catalog" | null;
+  error: string | null;
+}
+
+export type MemoryScope = "platform" | "scoped";
+export type MemoryKind = "fact" | "preference" | "lesson";
+
+/**
+ * `GET/PUT /memory/policy` (admin).
+ */
+export interface MemoryPolicy {
+  enabled: boolean;
+  platform_cap: number;
+  scoped_cap: number;
+  entry_max_chars: number;
+  inject_budget_bytes: number;
+}
+
+/**
+ * One durable memory entry (admin).
+ */
+export interface MemoryEntry {
+  id: string;
+  scope: MemoryScope;
+  scope_key: string | null;
+  kind: MemoryKind;
+  content: string;
+  source_session: string | null;
+  disabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * Every frame kind and the fields it cannot do without — the table is exhaustive over
+ * {@link Frame} by construction (`satisfies`), so a kind added to the union without an entry
+ * fails to compile.
+ */
+const REQUIRED_FIELDS = {
+  turn_start: ["session_id", "message_id", "position"],
+  step_start: [],
+  step_end: [],
+  text_start: ["id"],
+  text_delta: ["id", "delta"],
+  text_end: ["id"],
+  reasoning_start: ["id"],
+  reasoning_delta: ["id", "delta"],
+  reasoning_end: ["id"],
+  tool_input_start: ["id", "name"],
+  tool_input_delta: ["id", "delta"],
+  tool_input_available: ["id", "name", "input"],
+  tool_output_available: ["id", "name", "summary"],
+  tool_output_error: ["id", "name", "summary"],
+  tool_output_denied: ["id", "name", "summary"],
+  tool_output_interrupted: ["id", "name", "summary"],
+  interaction_request: ["id", "tool_call_id", "kind", "name", "payload"],
+  interaction_resolved: ["id", "tool_call_id"],
+  data: ["tool_call_id", "data_type", "payload"],
+  usage: ["used", "max", "source"],
+  compaction_start: [],
+  compaction_end: ["mode", "failed"],
+  retry: ["attempt", "max_attempts", "delay_ms", "code"],
+  error: ["code", "message"],
+  abort: ["reason"],
+  finish: ["reason"]
+} satisfies { [Kind in Frame["type"]]: ReadonlyArray<Exclude<keyof Extract<Frame, { type: Kind }>, "type">> };
+
+/**
+ * Parse one SSE data payload into a {@link Frame}; `null` for a payload that is not a frame this
+ * client knows, whole — a newer server's frame kinds are skipped, not fatal, and a frame missing
+ * a field it needs never reaches the reducer.
  */
 export function parseFrame(data: string): Frame | null {
-  try {
-    const frame = JSON.parse(data) as Frame;
+  let value: unknown;
 
-    return typeof frame === "object" && frame !== null && "type" in frame ? frame : null;
+  try {
+    value = JSON.parse(data);
   } catch {
     return null;
   }
+
+  if (typeof value !== "object" || value === null || !("type" in value) || typeof value.type !== "string") {
+    return null;
+  }
+
+  const required: readonly string[] | undefined = (REQUIRED_FIELDS as Partial<Record<string, readonly string[]>>)[value.type];
+
+  return required !== undefined && required.every(field => Object.hasOwn(value, field)) ? value as Frame : null;
 }
