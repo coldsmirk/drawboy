@@ -26,7 +26,8 @@
   "lint-staged": {
     "*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}": "eslint --fix",
     "{package.json,tsconfig.json,tsconfig.*.json}": "eslint --fix",
-    "*.css": "stylelint --fix"
+    "*.css": "stylelint --fix",
+    "*.rs": "rustfmt --edition 2024"
   },
   "devDependencies": {
     "@coldsmirk/commitlint-config": "^0.7.0",
