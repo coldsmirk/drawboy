@@ -3,22 +3,24 @@
 The weaver's assistant, extracted: an embeddable AI-assistant framework — the production
 assistant core of the [heddle](https://github.com/coldsmirk/heddle) integration platform,
 generalized so any host can mount it. The host owns the domain (tools, prompt, storage,
-approval policy); drawboy owns the conversation (the rig-based multi-provider agent loop, the
-record-before-execute audit invariant, fenced turn leases, approval/question cards, history
+authentication); drawboy owns the conversation (the multi-provider tool loop, the
+record-before-execute audit invariant, fenced turn leases, approval and question cards, context
 compaction, durable memory, the SSE protocol, and a Mantine chat UI).
 
 ## Artifacts
 
 | artifact | what it is |
 | --- | --- |
-| [`drawboy`](crates/drawboy) | The orchestration core: `run_turn`, `Tool`/`ToolSet`, deferred tool groups, interactions, history/compaction/memory, the model-intelligence stack, protocol frames. No axum, no database. |
-| [`drawboy-axum`](crates/drawboy-axum) | The host kit: storage **port traits**, the fenced turn lifecycle, and the full REST + SSE router (chat, sessions, interactions, provider config, memory). |
-| [`drawboy-postgres`](crates/drawboy-postgres) | sqlx implementations of the ports, idempotent DDL bootstrap, and the NOTIFY cross-replica interaction relay. |
-| [`@coldsmirk/drawboy-core`](packages/core) | Framework-free client: protocol types, SSE parsing, the `UiMessage` reducer, and `createAssistantClient(adapters)` with full send-outcome reconciliation. |
-| [`@coldsmirk/drawboy-react`](packages/react) | Mantine 9 compound components + the formed `<AssistantPanel>`/`<AssistantDrawer>`, `--drawboy-*` theming, English + zh-CN locales. |
+| [`drawboy`](crates/drawboy) | The core: the turn engine that owns the tool loop (rig-core is only the provider transport), `Tool` / `ToolSet`, interactions, the versioned transcript and provider-aware replay, compaction, memory, the model-knowledge stack, protocol frames. No web framework, no database. |
+| [`drawboy-host`](crates/drawboy-host) | The framework-agnostic runtime: storage ports, the `Host` seam, `Principal`, the fenced turn lifecycle, provider and memory services, the cross-replica relay — plus in-memory stores and a port conformance suite. |
+| [`drawboy-axum`](crates/drawboy-axum) | The HTTP adapter: `chat_router` (turns, sessions, cancels, cards, status) and `admin_router` (providers, memory). |
+| [`drawboy-postgres`](crates/drawboy-postgres) | sqlx implementations of every port, versioned migrations, and the LISTEN/NOTIFY relay. |
+| [`@coldsmirk/drawboy-core`](packages/core) | Framework-free client: protocol types, SSE parsing, the `UiMessage` reducer, `createAssistantClient` (a turn state machine with send reconciliation) and `createAdminClient`. |
+| [`@coldsmirk/drawboy-react`](packages/react) | Mantine 9 compound components + the formed `<AssistantPanel>` / `<AssistantDrawer>`, `--drawboy-*` theming, English + zh-CN locales. |
 
-`docs/PROTOCOL.md` is the versioned wire contract (golden fixtures under `protocol/fixtures/`
-pin it on both sides); `docs/DESIGN.md` is the architecture record and naming ledger.
+[`docs/PROTOCOL.md`](docs/PROTOCOL.md) is the versioned wire contract (golden fixtures recorded
+from real runs pin it on both sides); [`docs/DESIGN.md`](docs/DESIGN.md) is the architecture
+record, the invariants, and the naming ledger.
 
 ## Quickstart (the offline example)
 
@@ -32,23 +34,35 @@ pnpm --filter drawboy-minimal-host-app dev       # UI on http://localhost:5330
 ```
 
 Try: 「现在有哪些笔记？」 (a read tool), 「保存一条笔记：买牛奶」 (an approval card — deny it
-too), 「帮我决定笔记的整理方式」 (an `ask_question` card).
+too), 「帮我决定笔记的整理方式」 (a question card).
 
 ## Embedding
 
 ```rust
-let assistant = Assistant::builder(MyHost)          // impl drawboy_axum::Host
+let pool = drawboy_postgres::connect(&database_url).await?;
+drawboy_postgres::migrate(&pool).await?;                // versioned; safe on every replica
+
+let assistant = Assistant::builder(MyHost)              // impl drawboy_host::Host
     .sessions(PostgresSessionStore::new(pool.clone()))
     .providers(PostgresProviderStore::new(pool.clone()))
     .memories(PostgresMemoryStore::new(pool.clone()))
-    .relay(PostgresRelay::new(pool.clone()))        // NullRelay is the single-replica default
+    .relay(PostgresRelay::new(pool.clone()))            // LocalRelay for a single replica
+    .usage(PostgresUsage::new(pool))
     .build();
-RelayListener::new(pool, assistant.interaction_broker()).spawn();
-app = app.nest("/v1/assistant", assistant.router()); // auth = your middleware
+
+// Your user middleware puts a drawboy_host::Principal on each chat request; your operator
+// check guards the admin router.
+let app = Router::new()
+    .nest("/assistant", drawboy_axum::chat_router(assistant.clone()).layer(user_auth))
+    .nest("/assistant/admin", drawboy_axum::admin_router(assistant.clone()).layer(operator_auth));
+
+// On shutdown: stop taking turns, let the running ones commit.
+assistant.shutdown(Duration::from_secs(10)).await;
 ```
 
 ```tsx
-const client = createAssistantClient({ transport: (path, init) => fetch(`/v1/assistant${path}`, …) });
+const client = createAssistantClient({ transport: (path, init) => fetch(`/assistant${path}`, …) });
+
 <AssistantProvider client={client} locale={locales.zhCN}>
   <AssistantPanel />
 </AssistantProvider>
@@ -56,14 +70,15 @@ const client = createAssistantClient({ transport: (path, init) => fetch(`/v1/ass
 
 ## Commands
 
-- `cargo test` — workspace tests (the Postgres suite skips without
-  `DRAWBOY_TEST_DATABASE_URL`; it refuses databases not ending in `_test` — `docker compose up
-  -d postgres` then `CREATE DATABASE drawboy_test OWNER drawboy` on port 55435).
-- `cargo fmt --check` / `cargo clippy` — pinned toolchain 1.96.0.
+- `cargo test --workspace --all-features` — the Postgres suite skips without
+  `DRAWBOY_TEST_DATABASE_URL` and refuses databases not ending in `_test` (`docker compose up -d
+  postgres`, then `CREATE DATABASE drawboy_test OWNER drawboy` on 127.0.0.1:55435).
+- `cargo fmt --all --check` / `cargo clippy --workspace --all-targets --all-features -- -D
+  warnings` — pinned toolchain 1.96.0.
 - `pnpm -r typecheck` / `pnpm lint:check` / `pnpm lint:css:check` / `pnpm test` /
   `pnpm -r build` — Node ≥ 24, pnpm 11.10.0.
-- `UPDATE_PROTOCOL_FIXTURES=1 cargo test -p drawboy --test protocol_fixtures` — regenerate the
-  golden fixtures after a deliberate protocol change.
+- `UPDATE_PROTOCOL_FIXTURES=1 cargo test --workspace --all-features` — re-record the golden
+  fixtures after a deliberate protocol change (review the diff).
 
 ## License
 

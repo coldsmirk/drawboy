@@ -5,31 +5,38 @@
 drawboy is an embeddable AI-assistant framework extracted from heddle's production assistant.
 One repo, two workspaces:
 
-- **Rust** (Cargo workspace at the root): `crates/drawboy` (the orchestration core — rig 0.38
-  agent loop, tools/interactions, history/compaction/memory, protocol frames; no axum, no
-  database), `crates/drawboy-axum` (storage port traits + the fenced turn lifecycle + the REST/
-  SSE routers), `crates/drawboy-postgres` (sqlx adapters + NOTIFY relay),
-  `examples/minimal-host` (the offline demo host).
+- **Rust** (Cargo workspace at the root): `crates/drawboy` (the core — the turn engine that owns
+  the tool loop, tools/interactions, the versioned transcript and provider-aware replay,
+  compaction/memory, the model-knowledge stack, protocol frames; rig-core 0.42 is only the
+  provider transport; no web framework, no database), `crates/drawboy-host` (the
+  framework-agnostic runtime: storage port traits, the `Host` seam, `Principal`, the fenced turn
+  lifecycle, provider and memory services, the relay; features `in-memory` and `conformance`),
+  `crates/drawboy-axum` (the HTTP adapter: `chat_router` / `admin_router`),
+  `crates/drawboy-postgres` (sqlx adapters, migrations, NOTIFY relay), `examples/minimal-host`
+  (the offline demo host), `playground/host` (the verification bench's host).
 - **TypeScript** (pnpm workspace): `packages/core` (`@coldsmirk/drawboy-core` — protocol types,
-  SSE parser, UiMessage reducer, `createAssistantClient`), `packages/react`
+  SSE parser, UiMessage reducer, `createAssistantClient`, `createAdminClient`), `packages/react`
   (`@coldsmirk/drawboy-react` — Mantine 9 components), `examples/minimal-host/app` (the demo
-  UI).
+  UI), `playground/app` (the bench UI).
 
 `docs/PROTOCOL.md` is the wire contract — **it wins on wire questions**, and the golden
-fixtures under `protocol/fixtures/` are its executable form (Rust writes/verifies, TS parses;
-regenerate deliberately with `UPDATE_PROTOCOL_FIXTURES=1`). `docs/DESIGN.md` records the
-architecture, the port contracts, and the naming ledger — significant names get a ledger entry
-(choice + rejected alternatives + rationale), and heddle names survive wherever the general
-concept is unchanged.
+fixtures under `protocol/fixtures/` are its executable form: the Rust tests record them from real
+runs (`frames.json`, `turns/*.json`, `rest/*.json`) and the TS tests replay them; regenerate
+deliberately with `UPDATE_PROTOCOL_FIXTURES=1 cargo test` and review the diff. `docs/DESIGN.md`
+records the architecture, the port contracts, the invariants, and the naming ledger —
+significant names get a ledger entry (choice + rejected alternatives + rationale), and heddle
+names survive wherever the general concept is unchanged.
 
 ## Commands
 
-- `cargo test` — whole-workspace. The Postgres port tests **skip silently** without
-  `DRAWBOY_TEST_DATABASE_URL`, and hard-refuse any database whose name doesn't end in `_test`
-  (the suite truncates the drawboy tables wherever it runs). Local: `docker compose up -d
-  postgres` (port 55435), `CREATE DATABASE drawboy_test OWNER drawboy`, then
-  `DRAWBOY_TEST_DATABASE_URL=postgres://drawboy:drawboy@localhost:55435/drawboy_test cargo test`.
-- `cargo fmt` / `cargo clippy` — must be clean; toolchain pinned to 1.96.0.
+- `cargo test --workspace --all-features` — whole workspace. The Postgres tests **skip silently**
+  without `DRAWBOY_TEST_DATABASE_URL`, and hard-refuse any database whose name doesn't end in
+  `_test` (they drop and recreate the drawboy tables wherever they run). Local: `docker compose
+  up -d postgres` (127.0.0.1:55435), `CREATE DATABASE drawboy_test OWNER drawboy`, then
+  `DRAWBOY_TEST_DATABASE_URL=postgres://drawboy:drawboy@localhost:55435/drawboy_test cargo test
+  --workspace --all-features`.
+- `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --all-features -- -D
+  warnings` — must be clean; toolchain pinned to 1.96.0.
 - `pnpm install`; `pnpm -r typecheck`; `pnpm lint:check` / `pnpm lint` (autofix);
   `pnpm lint:css:check`; `pnpm test` (vitest, repo root); `pnpm -r build` (tsdown → dist).
 - Example host: `cargo run -p drawboy-minimal-host` (127.0.0.1:8930) +
@@ -43,20 +50,24 @@ concept is unchanged.
 
 ## Invariants (do not weaken — see DESIGN.md §6)
 
-- **Record-before-execute**: a mutating tool's pending call is durably checkpointed before it
-  runs; an unpersistable checkpoint aborts the turn before the side effect.
-- **Abort-commit**: every turn exit appends the user message + completed rounds + streamed
-  reasoning and text (interruption-marked); executed side effects never vanish from the
-  transcript.
+- **Record-before-execute**: a mutating tool's intent is durably checkpointed (through the
+  `TurnJournal`) before it runs; an unrecordable checkpoint stops the turn before the side effect.
+  `Tool::effect` is required — never default a tool to read-only.
+- **Abort-commit**: every turn exit commits the user message, every completed round, the partial
+  round (its cause recorded structurally), and a result for every call.
 - **Fenced leases**: one turn per session across replicas — stable owner token, heartbeat at
-  lease/3 under `AbortOnDrop`, claim-is-read, single-exit atomic complete before the terminal
-  frame, background commit replay to the lease horizon.
-- **Approval re-arms the lease** before the wrapped tool executes; a denial is final and wire-
-  distinct (`tool_output_denied`, judged by the `denied` key — never substring scans).
-- **Append-only transcript**: compaction moves a watermark, never rewrites history; the model
-  reads the assembled view (memo + pruned tail).
-- **One `UiMessage` shape, two sources**: the session detail's derivation and the client
-  reducer must agree — the `turn.json` fixture pins it; change both sides together.
+  `LeaseConfig::renew_every` under `AbortOnDrop`, claim-is-read, single fenced commit before the
+  terminal frame, background commit replay to the lease horizon, shutdown drains the turns.
+- **Approval re-arms the lease** before the approved tool executes; a denial is final and
+  wire-distinct (`tool_output_denied`, a structural outcome — never substring scans).
+- **Append-only transcript**: compaction appends a fold record and moves a watermark, never
+  rewrites history; the transcript format is drawboy's own and versioned — never persist a
+  dependency's types.
+- **One `UiMessage` shape, two sources**: the session detail's derivation and the client reducer
+  must agree — the engine tests' parity oracle and the recorded turn fixtures pin it; change both
+  sides together.
+- **Owner scoping**: every chat-side store call takes the request's `Principal`; another owner's
+  session is indistinguishable from a missing one.
 
 ## Conventions
 
@@ -64,27 +75,32 @@ concept is unchanged.
   DESIGN.md §7 is the table): pnpm 11.10.0, Node ≥ 24, TS ^6.0.3, canon configs
   (`@coldsmirk/eslint-config` sealed — no rule overrides; `-- reason`-annotated
   `eslint-disable` is the only escape), tsdown + root `tsdown.base.ts`, vitest at the root,
-  `@coldsmirk/tsconfig/react` extends. Do not introduce tools the siblings don't use.
+  `@coldsmirk/tsconfig/react` extends. Do not introduce tools the siblings don't use. Keep every
+  `@mantine/*` package on one version.
 - **Rust**: edition 2024, workspace.dependencies with member opt-in, `cargo fmt`/`clippy`
-  clean. sqlx (never an ORM) in drawboy-postgres; rig is pinned at 0.38 and re-exported by the
-  core — hosts never import rig.
+  clean. sqlx (never an ORM) in drawboy-postgres; rig is the transport only and never appears in
+  the core's public API — hosts never import rig.
 - **Commits**: single-line Conventional Commits (commitlint via canon; subject lowercase, ≤100
   chars, no body/footer).
 - **Language**: code/comments/commits English. The core's model-facing strings are always
   English; user-facing strings flow through `Lexicon` (Rust) / `AssistantLocale` (React) with
-  English defaults and a shipped zh-CN pack. The lexicon's persisted markers
-  (interruption/compaction) are deployment-stable — never change them on a live deployment.
+  English defaults and a shipped zh-CN pack.
 - **Styling**: plain CSS on `--drawboy-*` custom properties with Mantine-token fallbacks; no
-  Tailwind in the packages. All scrolling through Mantine `ScrollArea`.
+  Tailwind in the packages. All scrolling through Mantine `ScrollArea` (the panel foot's
+  last-resort overflow is the one documented exception).
 
 ## Gotchas
 
 - `crates/drawboy/src/models-dev.json` + `model-context-windows.json` are embedded snapshots
   regenerated by `scripts/update-models-dev.js` / `update-model-context.js` — never hand-edit.
-- The mock provider (`drawboy::mock`, feature `mock-provider`) is both the e2e harness and the
-  example's offline model — keep it speaking the DeepSeek chat-completions dialect exactly
-  (usage chunks need the cache-split fields or rig drops the whole chunk).
-- `drawboy-axum`'s `in-memory` feature ships real fenced-lease semantics without durability —
+- The mock provider (`drawboy::mock`, feature `mock-provider`) is the e2e harness, the example's
+  offline model, and the playground's director — keep it speaking the DeepSeek chat-completions
+  dialect exactly (usage chunks need the cache-split fields or rig drops the whole chunk).
+- `drawboy-host`'s `in-memory` feature ships real fenced-lease semantics without durability —
   fine for demos/tests, never for multi-replica deployments.
-- Interaction answers may land on any replica: resolution is local-first, then
-  `InteractionRelay::broadcast`; delivery is best-effort and idempotent by design.
+- Interaction answers and cancels may land on any replica: resolution is local-first, then the
+  `Relay` (durable answers + NOTIFY; listeners resync after every reconnect).
+- `drawboy-postgres` migrations are checksummed: never edit a released migration — add one.
+- Component tests render under `MantineProvider env="test"` (no transitions, no portals); jsdom
+  gets `ResizeObserver`, `IntersectionObserver`, and `document.fonts` stubs from
+  `vitest.setup.ts`.

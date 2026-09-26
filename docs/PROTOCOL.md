@@ -1,10 +1,13 @@
-# drawboy wire protocol — v1
+# drawboy wire protocol — v2
 
-**Status: shipped.** This document is the versioned contract between a drawboy server (`drawboy-axum`)
-and a drawboy client (`@coldsmirk/drawboy-core`). Every frame kind and the full REST surface are
-specified here; the golden fixtures under [`protocol/fixtures/`](../protocol/fixtures) are the
-executable form of this document — the Rust side writes and verifies them, the TypeScript side
-parses the same files, so the two implementations cannot drift silently.
+**Status: current.** This document is the versioned contract between a drawboy server
+(`drawboy-axum` over `drawboy-host`) and a drawboy client (`@coldsmirk/drawboy-core`). Every frame
+kind, the `UiMessage` shape, and the full REST surface are specified here. The golden fixtures
+under [`protocol/fixtures/`](../protocol/fixtures) are its executable form: the Rust side records
+them from real runs (every frame kind in `frames.json`, whole turns over HTTP in `turns/`, every
+REST answer in `rest/`), and the TypeScript side replays the same files — the recorded turns must
+reduce to exactly the messages the server derived — so the two implementations cannot drift
+silently. Regenerate deliberately with `UPDATE_PROTOCOL_FIXTURES=1 cargo test`.
 
 - [1. Transport](#1-transport)
 - [2. Design stance](#2-design-stance)
@@ -14,158 +17,184 @@ parses the same files, so the two implementations cannot drift silently.
 - [6. `UiMessage` — the one message shape](#6-uimessage--the-one-message-shape)
 - [7. REST surface](#7-rest-surface)
 - [8. Limits](#8-limits)
-- [9. Reserved / deliberately absent](#9-reserved--deliberately-absent)
+- [9. Evolution, and what is deliberately absent](#9-evolution-and-what-is-deliberately-absent)
 
 ## 1. Transport
 
-- **Chat is SSE**: `POST {mount}/chat` answers `text/event-stream` with **data-only frames** — every
-  frame is one `data: <json>\n\n` event, no `event:`/`id:` fields. Comment lines (`: keep-alive`)
-  may appear and must be ignored.
-- Every frame is a JSON object with a snake_case **`type` tag**. Unknown frame types MUST be
-  skipped by clients (forward compatibility); unknown *fields* on a known frame must be ignored.
-- The protocol version rides a response header on the chat stream and the session detail:
-  **`X-Drawboy-Protocol: 1`**. A client seeing a higher major version than it speaks should warn
-  and attempt best-effort parsing (additive evolution is the norm; a breaking change bumps the
-  header).
-- Exactly one **`finish`** frame terminates every stream that got as far as streaming at all —
-  including failed and aborted turns (`error` / `abort` frames precede it). A stream that dies
-  without `finish` was a transport failure; the client reconciles via
-  [send identity](#send-identity) instead of guessing.
-- Everything else is plain JSON request/response over the REST surface (§7).
+- **Chat is SSE.** `POST {chat mount}/chat` answers `text/event-stream` with **data-only frames**:
+  every frame is one `data: <json>` event, no `event:`/`id:` fields. Comment lines
+  (`: keep-alive`) may appear and are ignored. Lines end in LF, CR, or CRLF.
+- Every frame is a JSON object with a snake_case **`type` tag**. A client skips a frame whose type
+  it does not know (forward compatibility), and a frame missing a field its type requires
+  (§3); it ignores unknown fields on a known frame.
+- **Every response carries `x-drawboy-protocol: 2`** — the stream, every JSON answer, and every
+  error. A client that sees another version warns once. Because drawboy's own refusals carry the
+  header, a client tells them apart from a gateway's (§7.2 refusals).
+- Exactly one **`finish`** frame terminates every stream that reached the turn at all —
+  including failed and aborted turns (`error` / `abort` precede it). A stream that ends without
+  `finish` broke in transport: the client reads the session back instead of guessing (§7.2 send
+  identity).
+- Everything else is JSON request/response over the REST surface (§7). Request bodies refuse
+  unknown fields: a misspelled field is an error, never a silent default.
 
 ## 2. Design stance
 
-Two deliberate divergences from the Vercel AI SDK's UI Message Stream, which this protocol is
-otherwise aligned with (block-scoped streaming, tool part states, one UI message shape):
+The protocol follows the Vercel AI SDK's UI Message Stream where it can (block-scoped streaming,
+tool part states, one UI message shape) and departs from it deliberately in three places:
 
-1. **Sessions are server-authoritative.** The client sends only `session_id` + the new message
-   (+ attachments + optional context) — never the conversation history. The server owns the
-   transcript (it is the audit record of approval-gated mutations; a client-supplied history could
-   silently rewrite what the operator approved), owns context assembly (compaction memo + pruned
-   tail), and owns the turn lease that serializes turns across replicas. The AI SDK's
-   client-owned-messages model cannot express any of that.
-2. **Interactions are first-class.** A parked tool (approval card, `ask_question` card) is its own
-   frame (`interaction_request`) rather than a tool-output subtype, and the answer travels over
-   REST (`POST {mount}/interactions/{id}`), not the stream: the answer may land on a different
-   replica than the one holding the parked tool (the relay port forwards it), and an approval
-   re-arms the turn lease before the tool executes — semantics a stream-borne answer channel
-   could not carry. `ask_question` elicitation has no AI SDK equivalent at all.
+1. **Sessions are server-authoritative.** The client sends only the session id and the new
+   message (+ attachments + an optional context value) — never the conversation. The server owns
+   the transcript (it is the audit record of approval-gated side effects; a client-supplied
+   history could rewrite what was approved), owns context assembly (fold memo + tail), and owns
+   the turn lease that serializes turns across replicas.
+2. **Interactions are first-class.** A parked tool (an approval card, a question card) is its own
+   frame (`interaction_request`), and the answer travels over REST — it may land on a replica
+   other than the one holding the parked tool (the relay forwards it), and an approval re-arms
+   the turn lease before the tool runs, which a stream-borne answer could not carry.
+3. **Two mounts, two audiences.** The host mounts the **chat router** behind its user
+   authentication and the **admin router** behind its operator authorization. Every chat route
+   acts for the *principal* the host's middleware attached to the request and touches only that
+   principal's sessions — another principal's session is indistinguishable from a missing one
+   (`404`). A chat request without a principal is refused with `401`. The admin router
+   configures providers and durable memory for the whole deployment.
 
-<a id="id-conventions"></a>**Id conventions.** Every resource id on this protocol — session,
-message, interaction, memory-entry, tool-call and block ids — is an **opaque string**: compared
-by equality, never parsed for structure. Whoever creates the resource mints its id (the server
-mints UUID-formatted strings; a client-minted `client_message_id` may be any shape). A
-client-supplied id must be non-empty, at most **128 characters**, and free of control
-characters — violations are refused with `422`.
+<a id="id-conventions"></a>**Ids.** Every id — session, message, interaction, memory entry, tool
+call, block — is an **opaque string**, compared by equality and never parsed. Whoever creates the
+resource mints its id. A client may mint a **new session's id** and **its message ids** (so a send
+whose answer is lost stays reconcilable); a client-supplied id must be non-empty, at most
+**128 characters**, and free of control characters, or the request is refused with `422`.
 
 ## 3. Stream frames
 
-Order within one successful turn:
+### 3.1 Order
+
+One turn's frames, in order (`?` optional, `*` repeated, `|` alternatives):
 
 ```
 turn_start
-  ( step_start
-      ( reasoning_start reasoning_delta* reasoning_end
-      | text_start text_delta* text_end
-      | tool_input_available
-        ( interaction_request interaction_resolved? )?
-        ( tool_output_available | tool_output_error | tool_output_denied )
-      | data
-      )*
-    step_end
-  )*
-  ( compaction_start compaction_end usage? )?   # post-turn auto-fold
-  usage
+fold?                                  # the first request would not fit the context
+( retry*                               # a request failed transiently before any output
+  ( fold retry* )?                     # it overflowed the window: fold once, then retry
+  step                                 # one provider round that produced output
+  fold?                                # the next request would not fit
+)*
+( error | abort )?                     # why the turn stopped short (§3.2)
+fold?                                  # the post-turn fold (a finished turn only)
+usage
+( error | abort )?                     # the commit's verdict (§3.2)
 finish
+
+step       := step_start ( text | reasoning | tool_input )* tool_run* step_end
+text       := text_start text_delta* text_end
+reasoning  := reasoning_start reasoning_delta* reasoning_end
+tool_input := tool_input_start? tool_input_delta* tool_input_available
+tool_run   := ( interaction_request interaction_resolved? )? data*
+              ( tool_output_available | tool_output_error | tool_output_denied
+              | tool_output_interrupted )
+fold       := compaction_start compaction_end usage?     # the gauge, when the fold landed
 ```
 
-A pre-send fold (`compaction_start` / `compaction_end` / `usage`) may appear immediately after
-`turn_start`, before the first `step_start`.
+A round that produced no visible output (it failed before its first token) opens no step. A round
+the turn stopped in the middle of still closes its open block and its step before the verdict.
 
-### 3.1 Turn lifecycle
+### 3.2 Turn lifecycle
 
 | frame | payload | meaning |
 | --- | --- | --- |
-| `turn_start` | `session_id: string`, `message_id: string` | First frame of every turn. Names the session (fresh or existing) and echoes the client-minted message identity (§7.1 send identity). |
-| `step_start` | — | One provider round begins (a request to the model). |
-| `step_end` | — | The round settled (its tool calls resolved, or the model finished). |
-| `finish` | — | Terminal. Always the last frame; exactly one per stream. |
-| `error` | `message: string` | The turn failed; `message` is display-ready (provider failures, commit-retry notices). Followed by `finish`. |
-| `abort` | `reason: "superseded" \| "stalled" \| "tool_timeout" \| "audit_unavailable"` | The turn was terminated by the runtime, not by a provider failure: another turn claimed the session, the provider stream stalled past its deadline, a tool overran its runtime budget, or the audit store could not record a checkpoint (the turn stops before its next side effect). Machine-readable — the client localizes. Followed by `finish`. |
+| `turn_start` | `session_id`, `message_id`, `position: u32` | First frame of every turn: the session (fresh or existing), the send identity (§7.2), and the transcript position of the turn's first entry — `GET /sessions/{id}?since=<position>` reads back exactly this turn. |
+| `step_start` | — | One provider round's output begins. |
+| `step_end` | — | The round settled: the model finished, or every tool call it made has an outcome. |
+| `retry` | `attempt`, `max_attempts`, `delay_ms`, `code: FailureClass` | A provider request failed transiently before producing output; it is retried after `delay_ms`. |
+| `error` | `code: string`, `message: string` | The turn failed. From the engine: a provider failure, `code` its failure class. From the commit: `commit_pending` (the record is being saved in the background) or `commit_failed`. `message` is display-ready, in the host's language. |
+| `abort` | `reason: AbortReason` | The runtime terminated the turn — machine-readable; the client localizes. |
+| `finish` | `reason: FinishReason` | Terminal: always the last frame, exactly one per stream. |
 
-### 3.2 Block-scoped content
+`AbortReason`: `cancelled` (the user stopped it), `superseded` (another turn took the session's
+lease), `tool_timeout` (a tool overran its budget — its side effect may have happened),
+`audit_unavailable` (a durable checkpoint could not be written; the turn stopped before its next
+side effect), `shutdown` (the server is stopping), `internal` (an unexpected failure inside the
+server). A client that went away gets no `abort` — nobody is listening.
+
+`FinishReason`: `stop` (the model finished), `length` (the output limit cut the reply),
+`content_filter` (the provider's filter stopped it), `max_rounds` (the turn reached its round
+limit), `error` (an `error` preceded), `aborted` (an `abort` preceded).
+
+`FailureClass`: `context_overflow`, `rate_limited`, `overloaded`, `server_error`, `timeout`,
+`network`, `authentication`, `permission_denied`, `quota_exceeded`, `invalid_request`,
+`content_filtered`, `empty_response`, `truncated`, `other`.
+
+### 3.3 Blocks
 
 Text and reasoning stream in **blocks addressed by id** — the reducer appends by block id, never
-by "extend the trailing segment" heuristics. Ids are opaque strings, unique within one stream.
+by "extend the last segment" heuristics. Block ids are unique within a stream.
 
 | frame | payload |
 | --- | --- |
-| `text_start` | `id` |
-| `text_delta` | `id`, `delta: string` |
-| `text_end` | `id` |
-| `reasoning_start` | `id` |
-| `reasoning_delta` | `id`, `delta: string` |
-| `reasoning_end` | `id` |
+| `text_start` / `reasoning_start` | `id` |
+| `text_delta` / `reasoning_delta` | `id`, `delta: string` |
+| `text_end` / `reasoning_end` | `id` |
 
-A block is closed by its `*_end` frame or implicitly by the stream ending (clients must finalize
-open blocks on `finish`/`error`/`abort`).
+### 3.4 Tool calls
 
-### 3.3 Tool frames
+Tool call ids are drawboy's own — minted per call, unique within a session (the provider's ids
+are kept aside for replaying the call to it) — so every tool frame addresses its part exactly.
 
-| frame | payload |
-| --- | --- |
-| `tool_input_available` | `id` (tool call id), `name`, `input: json` | The model invoked a tool with complete arguments; execution starts now. |
-| `tool_output_available` | `id`, `name`, `summary: string` | The tool succeeded. `summary` is the display-truncated rendering of the result (JSON clipped structurally so it stays valid); the model always reads the full result server-side. |
-| `tool_output_error` | `id`, `name`, `summary: string` | The tool result is an error **value** (top-level `error` key — errors never break the turn). |
-| `tool_output_denied` | `id`, `name`, `summary: string` | The user denied the approval card; the tool never executed. |
+| frame | payload | meaning |
+| --- | --- | --- |
+| `tool_input_start` | `id`, `name` | The model began a call; its arguments stream next. |
+| `tool_input_delta` | `id`, `delta: string` | A fragment of the arguments' raw text (display only). |
+| `tool_input_available` | `id`, `name`, `input: json` | The call is complete. Calls run in order once the round's stream ends. |
+| `tool_output_available` | `id`, `name`, `summary` | The tool succeeded. |
+| `tool_output_error` | `id`, `name`, `summary` | The tool's output is an error value, or its arguments were refused before it ran (errors never break the turn). |
+| `tool_output_denied` | `id`, `name`, `summary` | The user denied the approval card; the tool never ran. The denial is final and wire-distinct. |
+| `tool_output_interrupted` | `id`, `name`, `summary` | The turn ended before the call finished: it never ran, or it was cut off mid-run (the summary says which). |
 
-### 3.4 Interaction frames
+`summary` is the display rendering of the output, clipped structurally at 16 KiB so it stays valid
+JSON; the model always reads the full output.
 
-| frame | payload |
-| --- | --- |
-| `interaction_request` | `id: string`, `tool_call_id`, `kind: "question" \| "approval"`, `name`, `payload: json` | A tool parked awaiting the user. `tool_call_id` binds it to its tool part exactly (no name matching). Payload shapes in §5. |
-| `interaction_resolved` | `id`, `tool_call_id` | The parked tool unparked (an answer arrived — on this or any replica). Clears the card in every view; the following `tool_output_*` frame carries the outcome. |
+### 3.5 Interactions
 
-### 3.5 Gauges, compaction, extensions
+| frame | payload | meaning |
+| --- | --- | --- |
+| `interaction_request` | `id`, `tool_call_id`, `kind: "question" \| "approval"`, `name`, `payload: json` | A tool parked awaiting the user. `tool_call_id` binds the card to its tool part. Payloads in §5. |
+| `interaction_resolved` | `id`, `tool_call_id` | The parked tool unparked — an answer arrived, on this replica or another. Clears the card in every view; the `tool_output_*` frame that follows carries the outcome. |
 
-| frame | payload |
-| --- | --- |
-| `usage` | `used: u64`, `max: u32`, `source: "reported" \| "estimated"` | Context-occupancy snapshot: end of every turn, and after each fold. `reported` = provider token accounting; `estimated` = byte-derived local estimate. |
-| `compaction_start` | — | A history fold began (pre-send precheck or post-turn auto-fold; manual compaction answers REST instead). |
-| `compaction_end` | `mode: "summary" \| "truncate"`, `failed: bool` | The fold settled. `summary` = an LLM memo replaced the folded past; `truncate` = the context watermark advanced without a memo (summarizer failed); `failed: true` = nothing changed. Always exactly one per `compaction_start`. |
-| `data` | `data_type: string`, `payload: json` | **Host extension frame.** Host tools stream domain events without forking the protocol; `data_type` is host-defined and namespaced by convention (`notes.saved`). Clients route by `data_type` (`dataRenderers`); unknown types are ignored. Convention shipped with the React kit: `data_type: "sources"` with payload `[{title, url}]` renders as a source list. |
+### 3.6 Data, gauges, compaction
 
-The shape is `{type: "data", data_type, payload}` rather than the AI SDK's `data-*` type pattern:
-a closed `type` vocabulary keeps the frame enum a plain tagged union on both sides (serde and TS
-discriminated unions alike), with extensibility confined to one declared field.
+| frame | payload | meaning |
+| --- | --- | --- |
+| `data` | `tool_call_id`, `data_type: string`, `payload: json` | A host extension part a running tool emitted. It is persisted with the call's result and renders right after the call's tool part. `data_type` is host-defined (namespace it: `notes.saved`); clients route by it and ignore types they do not render. The React kit ships one convention: `sources`, a `[{title, url}]` list. |
+| `usage` | `used: u64`, `max: u32`, `source: "reported" \| "estimated"` | The context gauge: after every fold, and at the end of every turn. `reported` is the provider's accounting; `estimated` a local estimate. |
+| `compaction_start` | — | A fold of the context began. |
+| `compaction_end` | `mode: "summary" \| "truncate"`, `failed: bool`, `memo?: string` | The fold settled — exactly one per `compaction_start`. `summary`: a memo now stands in for the folded past (`memo` carries it); `truncate`: the watermark advanced without a memo (the summarizer failed); `failed`: the fold was abandoned (the turn stopped mid-fold) and nothing changed. A context with nothing to fold emits no fold frames at all. |
+
+The data frame is `{type: "data", data_type, payload}` rather than the AI SDK's `data-*` type
+pattern: a closed `type` vocabulary keeps the frame enum a plain tagged union on both sides, with
+extensibility confined to one declared field.
 
 ## 4. The tool state machine
 
-Every tool part moves through these states; the reducer enforces the transitions and the ToolCard
-renders one badge per state:
-
 ```
-input_available ──────────────────────────────┬──> output_available
-      │                                       ├──> output_error
-      └──> approval_requested ──┬──> approval_responded ──┘ (either)
-                                └──────────────────> output_denied
+input_streaming ──> input_available ──┬──────────────────────────────┬──> output_available
+                                      │                              ├──> output_error
+                                      └──> approval_requested ──┬──> approval_responded ──┘
+                                                                └──> output_denied
+                        (any non-terminal state) ──> interrupted
 ```
 
-- `input_available` — announced, executing (or about to).
-- `approval_requested` — an approval `interaction_request` referenced this call.
-- `approval_responded` — `interaction_resolved` arrived; executing under an approval.
-- `output_available` / `output_error` / `output_denied` — terminal.
-- `interrupted` — terminal, assigned by the **client** when the stream ends with the part
-  unsettled, and by the **server** when deriving a stored transcript whose call has no recorded
-  result. Not a transition of the live machine — the degenerate end every non-terminal state
-  falls to when the turn dies.
+- `input_streaming` — the model is still writing the call (live only; `input` is `null`).
+- `input_available` — the call is complete, executing or about to.
+- `approval_requested` — an approval card for this call is waiting.
+- `approval_responded` — the card was approved; executing.
+- `output_available` / `output_error` / `output_denied` / `interrupted` — terminal.
 
-A question `interaction_request` does not change its tool part's state (the ask_question call
-stays `input_available`; its answers arrive as the tool output).
+A question card leaves its tool part in `input_available` (the answers arrive as its output). A
+stream that breaks leaves nothing spinning: the client reads the server's record (§7.2), in which
+every call has an outcome.
 
 ## 5. Interactions
 
-### 5.1 Question payload (`kind: "question"`)
+### 5.1 Question cards (`kind: "question"`)
 
 ```json
 {
@@ -179,166 +208,211 @@ stays `input_available`; its answers arrive as the tool output).
 }
 ```
 
-Options may be empty (free-text only); the client always offers a free-text choice of its own —
-tools must not add a catch-all option. The answer body:
+Options may be empty (free text only); the client always offers a free-text choice of its own, so
+tools do not add a catch-all option. The answer:
 
 ```json
 { "answers": [{ "question": "Which workspace?", "selected": ["erp"] }] }
 ```
 
-### 5.2 Approval payload (`kind: "approval"`)
+### 5.2 Approval cards (`kind: "approval"`)
 
-`payload` is the pending tool's input verbatim. The answer body:
+`payload` is the pending call's input verbatim. The answer:
 
 ```json
 { "approved": true }
 ```
 
-### 5.3 Answer delivery
+A denial is final: the tool never runs, it reports a denial the model is told not to retry, and
+the frame is `tool_output_denied`.
 
-`POST {mount}/interactions/{id}` with the answer body (≤ 6000 bytes — it must fit a relay
-message). `200 {"delivered": true}` = resolved on this replica; `202 {"delivered": false}` =
-relayed (or unknown/stale — deliberately indistinguishable, which is what makes double-clicks
-idempotent). The real acknowledgement is the `interaction_resolved` + `tool_output_*` frames on
-the stream; this endpoint only reports delivery.
+### 5.3 Delivery
 
-Denial is final: the denied tool returns an error value telling the model not to retry, and the
-frame is `tool_output_denied` so the UI renders the denial distinctly.
+`POST /sessions/{session_id}/interactions/{interaction_id}` with exactly one of the two answer
+shapes (anything else is `422`, as is an answer of the other card kind). The answer's JSON is at
+most **6 000 bytes** (UTF-8) — it travels through the relay. `200 {"delivery": "delivered"}`: the
+card waited on this replica; `200 {"delivery": "relayed"}`: it was handed to the replica running
+the turn. `409 stale_interaction`: no card with this id waits (answered already, or its turn
+ended). The acknowledgement that counts is on the stream — `interaction_resolved`, then the call's
+outcome.
 
 ## 6. `UiMessage` — the one message shape
 
-`GET {mount}/sessions/{id}` returns `UiMessage[]`, and the stream reducer produces `UiMessage[]`
-— **one shape, two sources, no client-side conversion layer**. A restored conversation renders
-identically to the one that streamed.
+`GET /sessions/{id}` returns `UiMessage[]`, and the client's reducer turns the stream into
+`UiMessage[]` — **one shape, two sources**. Both follow the same rules, so a restored conversation
+renders exactly as it streamed; the recorded fixtures assert it for every kind of turn.
 
 ```ts
 type UiMessage =
   | { role: "user"; parts: UserPart[] }
   | { role: "assistant"; parts: AssistantPart[] }
-  | { role: "compaction"; parts: [{ type: "text"; text: string }] };
+  | { role: "compaction"; mode: "summary" | "truncate"; memo?: string };
 
 type UserPart =
   | { type: "text"; text: string }
-  | { type: "image"; src: string };          // data URL or remote URL
+  | { type: "image"; src: string };              // a data: URL
 
 type AssistantPart =
-  | { type: "step_start" }                    // round boundary marker
+  | { type: "step_start" }                        // a round that produced output
   | { type: "text"; text: string }
   | { type: "reasoning"; text: string }
-  | {
-      type: "tool";
-      tool_call_id: string;
-      name: string;
-      input: unknown;
-      state: ToolState;                       // §4, plus "interrupted"
-      summary?: string;                       // present once terminal (except denied-before-run edge)
-    };
+  | { type: "tool"; tool_call_id: string; name: string; input: unknown; state: ToolState; summary?: string }
+  | { type: "data"; tool_call_id: string; data_type: string; payload: unknown }
+  | { type: "notice"; code: NoticeCode }          // why the reply stopped short
+  | { type: "error"; code: string; message: string };  // the turn failed
 
-type ToolState =
-  | "input_available" | "approval_requested" | "approval_responded"
-  | "output_available" | "output_error" | "output_denied" | "interrupted";
+type NoticeCode =
+  | AbortReason | "client_gone" | "max_rounds" | "length" | "content_filter"
+  | "outcome_unknown";                            // client-only: §7.2
 ```
 
-- A `compaction` message is the fold marker: its text is the memo (may be empty for a marker
-  observed live — the memo is server state and appears on reload).
-- Every assistant round begins with a `step_start` part (renderers typically skip the first).
-- Messages carry no ids: the transcript is append-only, so positional identity is stable; tool
-  parts carry `tool_call_id` where per-part identity matters.
-- The **client reducer** additionally appends three ephemeral part shapes the server never
-  derives: `{type:"data", data_type, payload}` (host extension frames), `{type:"error",
-  message}` (turn failures), and `{type:"notice", code}` (abort reasons and send-reconciliation
-  verdicts, localized by the UI). They exist only in live views — data frames and turn-level
-  errors are deliberately not persisted (the transcript's interruption markers and tool records
-  carry the durable truth).
+- A user entry is a user message. A turn's rounds merge into **one assistant message**: each round
+  with output opens with `step_start`, its parts follow in stream order, a tool part carries its
+  recorded outcome's state and summary, and the call's data parts follow it.
+- A round that stopped short ends with a `notice` (its cause) or an `error` (a provider failure).
+- A fold renders as a `compaction` message at its seam: before the turn's message when the fold
+  preceded any output, after the output when it came later.
+- Messages carry no ids: the transcript is append-only, so position is identity within a session;
+  tool and data parts carry `tool_call_id`.
+- `outcome_unknown` is the one part the server never derives: the client's verdict when a broken
+  stream left it unable to read the session back.
 
 ## 7. REST surface
 
-All paths are relative to the host's mount point (the host nests the router under e.g.
-`/v1/assistant`); **auth is host middleware** — drawboy ships none. Errors are
-`{"error": string}` with a conventional status (404/409/422/500/503).
+Paths are relative to where the host mounts each router (e.g. `/assistant` and
+`/assistant/admin`). Authentication is the host's middleware; drawboy ships none.
 
-### 7.1 Chat
+### 7.1 Errors
+
+Every error answers
+
+```json
+{ "error": { "code": "session_busy", "message": "a turn is already running for this session" } }
+```
+
+with a conventional status. `code` is stable and machine-readable; `message` is for humans.
+
+| status | codes |
+| --- | --- |
+| `400` / `415` | `invalid_request` (malformed JSON), `unsupported_media_type` |
+| `401` | `unauthenticated` — no principal on a chat request |
+| `404` | `not_found` |
+| `409` | `session_busy`, `stale_interaction`, `memory_full` |
+| `413` | `payload_too_large` |
+| `422` | `invalid_request` — validation (limits, ids, unknown fields, answer shapes) |
+| `500` | `internal`, `storage_error`, `unreadable_session` (a transcript this server version cannot read) |
+| `503` | `not_configured`, `provider_unavailable`, `storage_unavailable`, `shutting_down` |
+
+### 7.2 Chat
 
 `POST /chat` → SSE (§3). Body:
 
 ```json
 {
-  "session_id": "string | absent = new session",
+  "session_id": "absent = a new session with a server-minted id",
   "message": "text (may be empty when attachments carry the content)",
   "attachments": [{ "media_type": "image/png", "data": "<base64, no data: prefix>" }],
-  "context": { "host-defined": "value" },
-  "client_message_id": "string | absent = server-minted"
+  "context": "any JSON value, for the host",
+  "message_id": "absent = server-minted"
 }
 ```
 
-- `context` is an opaque JSON value the host's context-document hook interprets (drawboy never
-  reads it structurally, except handing it to the host for memory scoping).
-- <a id="send-identity"></a>**Send identity**: `client_message_id` is persisted with the turn and
-  echoed by the session detail (`turn_message_id` while running, `last_message_id` once the
-  message durably committed). A client whose transport died before any frame reconciles by
-  comparing ids — never message text. Any generator unique enough for the client's own
-  reconciliation works (§2 id conventions bound the shape); the shipped clients mint nanoid.
-- Refusals: `503` assistant not configured, `404` unknown session, `409` a turn (or manual
-  compaction) holds the session lease, `422` validation (limits, vision).
+- `session_id` names an existing session of the caller's, or — when no such session exists — the
+  new session to create under that id. An id another principal holds is `404`.
+- `context` is opaque to drawboy: it goes to the host's hooks (its per-turn context document, its
+  memory scope).
+- Attachments must be PNG, JPEG, WebP, or GIF whose bytes match the declared type, and the active
+  model must accept images.
+- <a id="send-identity"></a>**Send identity.** The message id is recorded with the turn and echoed
+  by the session detail: `turn_message_id` while the turn runs, `last_message_id` once the message
+  is durably recorded. A client whose send got no answer reads the session and compares ids —
+  never text — before deciding the send was lost.
+- **Refusals** happen before the turn exists — nothing of it is recorded (the turn's first act,
+  once its stream has started, is to record the message) — and carry the protocol header: `401`,
+  `404`, `409 session_busy` (a turn, or a manual compaction, holds the session), `413`, `422`,
+  `500`, `503`. A `5xx` *without* the header came from something in front of drawboy and says
+  nothing about the turn: the client reads the session back.
 
-### 7.2 Sessions
+### 7.3 Sessions
 
-| route | response |
+| route | answer |
 | --- | --- |
-| `GET /sessions` | `{"sessions": [{id, title, created_at, updated_at}]}` — lean, newest activity first. |
-| `GET /sessions/{id}` | `{id, title, created_at, updated_at, turn_active, turn_message_id, last_message_id, messages: UiMessage[], context: {tokens: u64\|null, window: u32\|null}}` |
-| `DELETE /sessions/{id}` | `204`; `409` while a turn lease is live; `404` unknown. |
-| `POST /sessions/{id}/compact` | Manual fold. `{"compacted": false}` when nothing to fold, else `{"compacted": true, mode, messages: UiMessage[], context: {tokens, window, source}}`. `409` while a turn runs. |
+| `GET /sessions?limit=&cursor=` | `{"sessions": [{id, title, turn_active, created_at, updated_at}], "next_cursor": string \| null}` — the caller's sessions, most recently active first. `limit` defaults to 50 (at most `max_page`); `next_cursor` is opaque. |
+| `GET /sessions/{id}?since=` | `{id, title, created_at, updated_at, length, since, turn_active, turn_message_id, last_message_id, messages: UiMessage[], context: {tokens, window, source}}`. `since` (a `turn_start` position, default `0`) reads the transcript from that turn on; any other position is `422`. `length` counts the entries recorded — a running turn's checkpoints included. |
+| `DELETE /sessions/{id}` | `204`; `409 session_busy` while a turn runs. |
+| `POST /sessions/{id}/compact` | Fold the context now: `{compacted, mode, memo, context}` — `compacted: false` (nothing to fold) with `mode`/`memo` `null`. `409` while a turn runs. |
+| `POST /sessions/{id}/cancel` | Stop the running turn, on whichever replica runs it: `{"status": "requested"}`, or `{"status": "idle"}` when none runs. The turn ends with `abort: cancelled`. |
+| `POST /sessions/{id}/interactions/{interaction_id}` | Answer a card — §5.3. |
 
-### 7.3 Interactions
+`context.tokens` is the occupancy after the latest turn (`source` says reported or estimated);
+`context.window` the active model's window; each is `null` when unknown.
 
-`POST /interactions/{id}` — §5.3.
+### 7.4 Status
 
-### 7.4 Status & provider configuration
+`GET /status` → `{enabled, provider, model, vision, context_window, limits}` — whether the
+assistant answers and with what, plus the limits a client checks before sending (§8):
+`{max_message_chars, max_attachments, max_attachment_bytes, max_answer_bytes}`.
 
-Mirrors the provider-configuration suite: several providers side by side, one active.
+### 7.5 Admin: providers
+
+Several providers side by side, one active. API keys never leave the server — reads carry
+`has_api_key` only.
 
 | route | behavior |
 | --- | --- |
-| `GET /status` | `{enabled, provider, model, vision, context_window}` — the feature probe. |
-| `GET /config` | `{providers: [descriptor], source: "database"\|"environment"\|null, enabled, active, configs: {<id>: redacted}}`. Keys never leave the server — reads carry `has_api_key` only. |
-| `PUT /config` | Save one provider row. `api_key` is **tri-state**: absent = keep stored, `""` = clear, other = set. |
-| `PUT /config/state` | `{enabled?, active?}` — the global toggle and the active-provider pointer (activation requires a usable config). |
-| `DELETE /config/provider/{provider}` | Remove one row (clears the pointer if it was active). |
-| `POST /config/test` | One real completion against the (possibly unsaved) draft; verdicts are results (`{ok, latency_ms}` / `{ok: false, error}`), never HTTP errors. |
-| `POST /config/resolve` | The draft model's context window + vision capability (`{model, window, supports_vision, source}`). |
-| `POST /config/models` | The curated live model listing (`{models, source: "provider"\|"catalog"}`, or `{models: null, error}`). |
+| `GET /config` | `{providers: [ProviderInfo], enabled, active, configs: {<provider>: ProviderConfig}}`. `ProviderInfo` = `{id, label, default_model, requires_api_key, default_context_window, local, probes}`; `ProviderConfig` = `{model, base_url, context_window, vision, reasoning_effort, has_api_key, profile}`, `profile` being the resolved model profile (window, max output, vision, reasoning, effort levels, pricing, source). |
+| `PUT /config` | Save one provider (`ProviderDraft`); saving measures the model's facts at the provider where it reports them (`probes`). Answers the `GET /config` shape, plus `probe_error` when measuring failed (the save stands). |
+| `PUT /config/state` | `{enabled?, active?}` — the switch and the active provider. |
+| `DELETE /config/providers/{provider}` | Remove one provider's configuration. |
+| `POST /config/test` | One real completion with a (possibly unsaved) draft: `{ok, latency_ms, error}` — a verdict, never an HTTP error. |
+| `POST /config/resolve` | `{model, profile}` — what a draft resolves to. |
+| `POST /config/models` | `{models: [{id, name?, context?, release_date?}] \| null, source: "provider" \| "catalog" \| null, error}` — a listing, or why there is none. |
 
-### 7.5 Memory
+`ProviderDraft` = `{provider, api_key?, model?, base_url?, context_window?, vision?,
+reasoning_effort?}` — the whole configuration: `PUT /config` replaces it, and an absent field
+takes its default (`model`/`base_url` `""` = the provider's, `context_window`/`reasoning_effort`
+`null` = no override, `vision` `false`). The one exception is the key, which a client can never
+read back: `api_key` absent = the stored key, `""` = none, anything else = that key. **The stored
+key is only ever sent to the stored endpoint**: a draft that changes `base_url` must bring its own
+key (`422` otherwise).
+
+### 7.6 Admin: memory
 
 | route | behavior |
 | --- | --- |
-| `GET /memory/config` / `PUT /memory/config` | The memory policy object (caps, entry length, injection budget); PUT validates, never clamps. |
-| `GET /memories` | Management view (disabled included), filterable by `scope` / `scope_key`. |
-| `POST /memories` | Create (validation + capped insert — the same core the `remember` tool uses). `409` when the bucket is full. |
-| `PUT /memories/{id}` | Full-field edit incl. the `disabled` toggle. |
-| `DELETE /memories/{id}` | Hard delete (the assistant's own `forget_memory` only soft-disables). |
+| `GET /memory/policy` / `PUT /memory/policy` | `{enabled, platform_cap, scoped_cap, entry_max_chars, inject_budget_bytes}`; `PUT` validates, never clamps. |
+| `GET /memories?scope=&scope_key=` | `{"memories": [MemoryEntry]}` — disabled entries included. |
+| `POST /memories` | `{scope, scope_key?, kind, content}` → `201` + the entry; `409 memory_full` when the scope is at its cap. |
+| `PUT /memories/{id}` | `{kind, content, disabled}` → the entry. |
+| `DELETE /memories/{id}` | `204`. (The assistant's own `forget_memory` tool only disables.) |
 
-Memory entries are scoped `"platform"` (deployment-wide) or `"scoped"` (one `scope_key` — the
-host's business-scope key), with kind `"fact" | "preference" | "lesson"`.
+`MemoryEntry` = `{id, scope: "platform" | "scoped", scope_key, kind: "fact" | "preference" |
+"lesson", content, source_session, disabled, created_at, updated_at}`. `platform` entries apply to
+the whole deployment; `scoped` ones to one `scope_key` (the host's business scope).
 
 ## 8. Limits
 
-Router defaults (host-configurable, heddle-proven numbers):
+The runtime's `Limits` (host-configurable), served by `GET /status`:
 
 | limit | default |
 | --- | --- |
-| message length | 32 000 chars |
-| attachments per message | 8 |
-| attachment size | 6 MiB base64 |
-| attachment types | png / jpeg / webp / gif, vision-gated |
-| interaction answer body | 6 000 bytes |
+| characters in a message | 32 000 |
+| image attachments per message | 8 |
+| bytes of one decoded image | 4 MiB |
+| bytes of one interaction answer | 6 000 |
+| sessions per list page | 200 |
 
-## 9. Reserved / deliberately absent
+`POST /chat` accepts a body up to what those limits admit (every attachment at its ceiling,
+base64-encoded); every other route accepts 64 KiB.
 
-- **Tool input streaming** (`tool_input_start` / `tool_input_delta`): reserved. rig 0.38 delivers
-  complete tool arguments only; the frame names are reserved so adding streaming later is
-  additive.
-- **Client-executed tools**: never. Tools run server-side under the audit checkpoint invariant.
+## 9. Evolution, and what is deliberately absent
+
+- **Versioning.** Additive changes (a new frame kind, a new optional field, a new code) keep the
+  version: clients skip what they do not know. A change that alters or removes a shape bumps it.
+- **Client-executed tools**: never. Tools run server-side under the record-before-execute
+  invariant.
 - **Client-owned history**: never (§2).
-- **Provider adapter layer**: none — rig is the provider layer, server-side.
+- **Resumable streams**: none. A turn belongs to its stream: when the client goes away the
+  server stops the turn at its next step and records it cut short (`client_gone`). A client whose
+  stream broke reads that record — or, while the server is still finishing, watches the session
+  until the turn ends (as it does for a session opened while another tab's turn runs).

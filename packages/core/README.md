@@ -1,28 +1,37 @@
 # @coldsmirk/drawboy-core
 
 Framework-free client core for the [drawboy](https://github.com/coldsmirk/drawboy) assistant
-protocol: the frame and `UiMessage` types (hand-written, pinned by the repo's golden fixtures),
-the SSE data parser, the pure frame→`UiMessage` reducer (block-id addressing, the tool state
-machine, step grouping), and `createAssistantClient(adapters)` — a hand-rolled subscription
-store carrying the full send-outcome reconciliation: a transport failure never guesses, it
-classifies the send against the server by the identity it minted.
+protocol (v2): the frame and `UiMessage` types (hand-written, pinned by the repo's golden fixtures
+recorded from real turns), the SSE data parser, the pure frame→`UiMessage` reducer, and two
+clients:
+
+- `createAssistantClient(adapters)` — a subscription store around the chat mount with an explicit
+  turn state machine (`idle` → `sending` → `streaming`, plus `observing` for a turn the server runs
+  without this view's stream). A broken stream never guesses: the client reads the session back,
+  bypassing any cache, and attributes the send by the ids it minted. Messages sent while a turn
+  runs queue behind it; `cancel()` stops the turn wherever it runs.
+- `createAdminClient(transport)` — provider configuration and durable memory, over the operator
+  mount.
 
 ```ts
 import { createAssistantClient } from "@coldsmirk/drawboy-core";
 
 const client = createAssistantClient({
-  transport: (path, init) => fetch(`/v1/assistant${path}`, {
+  transport: (path, init) => fetch(`/assistant${path}`, {
     method: init.method,
     headers: init.body === undefined ? undefined : { "content-type": "application/json" },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     signal: init.signal
   }),
-  // optional: sessionCache (TanStack Query seam), notify, onUnauthorized, onToolResult, onData
+  // optional: sessionCache (a TanStack Query seam), notify, onUnauthorized (every 401),
+  // onToolResult (cache invalidation), onData
 });
 
 client.subscribe(() => render(client.getState()));
+await client.refreshStatus();
 await client.send("现在有哪些笔记？");
 ```
 
-Zero React, zero store library, two runtime dependencies (none). The React binding lives in
-`@coldsmirk/drawboy-react`. The wire contract is `docs/PROTOCOL.md` in the repo.
+Zero React and no store library; the one runtime dependency is `nanoid` (client-minted ids). The
+React binding lives in `@coldsmirk/drawboy-react`. The wire contract is `docs/PROTOCOL.md` in the
+repo.
