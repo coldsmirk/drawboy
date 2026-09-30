@@ -89,6 +89,18 @@ export interface AssistantLocale {
   compactNow: string;
   compactExplanation: string;
   compacting: string;
+  /**
+   * The model picker's name, naming the model the next message goes to.
+   */
+  modelPickerLabel: (model: string) => string;
+  /**
+   * Marks the deployment's default in the picker.
+   */
+  modelPickerDefault: string;
+  /**
+   * The picker entry opening an operator's default-model switcher.
+   */
+  modelSwitcherOpen: string;
   modelSwitcherTitle: string;
   modelSwitcherEmpty: string;
   modelSwitcherFailed: string;
@@ -234,7 +246,10 @@ export const en: AssistantLocale = {
   compactExplanation:
     "Compress the earlier conversation into a summary to free context space. Key conclusions are kept.",
   compacting: "Compacting context…",
-  modelSwitcherTitle: "Switch model",
+  modelPickerLabel: model => `Choose a model (now ${model})`,
+  modelPickerDefault: "Default",
+  modelSwitcherOpen: "Change the default model…",
+  modelSwitcherTitle: "Default model",
   modelSwitcherEmpty: "No providers configured yet.",
   modelSwitcherFailed: "The configuration could not be loaded or changed.",
   modelSwitcherActive: "Active",
@@ -291,6 +306,7 @@ export const en: AssistantLocale = {
     compact_failed: "The context could not be compacted.",
     compact_noop: "Nothing to compact yet.",
     delete_failed: "The conversation could not be deleted.",
+    model_unavailable: "The model you chose is no longer offered; pick another and try again.",
     protocol_mismatch: "The server speaks a different protocol version; update the page or the app."
   },
   builtinToolLabels: {
@@ -387,7 +403,10 @@ export const zhCN: AssistantLocale = {
   compactNow: "立即压缩",
   compactExplanation: "将较早的对话压缩为摘要，释放上下文空间。压缩后助手仍记得关键结论。",
   compacting: "正在压缩上下文…",
-  modelSwitcherTitle: "切换模型",
+  modelPickerLabel: model => `选择模型（当前：${model}）`,
+  modelPickerDefault: "默认",
+  modelSwitcherOpen: "更改默认模型…",
+  modelSwitcherTitle: "默认模型",
   modelSwitcherEmpty: "还没有配置任何提供商。",
   modelSwitcherFailed: "配置读取或切换失败。",
   modelSwitcherActive: "当前",
@@ -441,6 +460,7 @@ export const zhCN: AssistantLocale = {
     compact_failed: "上下文压缩失败。",
     compact_noop: "暂时没有可压缩的内容。",
     delete_failed: "对话删除失败。",
+    model_unavailable: "所选模型已不再提供，请重新选择后再试。",
     protocol_mismatch: "服务端的协议版本不同，请刷新页面或更新应用。"
   },
   builtinToolLabels: {

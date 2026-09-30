@@ -15,9 +15,12 @@ clients:
   never landed, what was queued in a view that was left) collects in `handedBack` until
   `takeHandedBack()`. `subscribeFrames()` hands over every frame the view streams and
   `readSession()` reads the server's record past any cache — what the React package's devtools
-  are built on.
-- `createAdminClient(transport)` — provider configuration and durable memory, over the operator
-  mount.
+  are built on. The status lists the models the user may choose; `selectModel(id)` picks one,
+  `currentModel(state)` names the one the next turn runs on (the pick while it is offered, else
+  the default), and every send carries it — a queued message keeps the model it was sent to, and
+  opening a conversation picks the model it last ran on.
+- `createAdminClient(transport)` — provider configuration, the models offered to users
+  (`saveOffered`), and durable memory, over the operator mount.
 
 ```ts
 import { createAssistantClient } from "@coldsmirk/drawboy-core";

@@ -10,7 +10,9 @@
 //! ```
 //!
 //! Modes (all optional, env-selected):
-//! - **offline (default)** — the mock director drives every scenario; no key, no database.
+//! - **offline (default)** — the mock director drives every scenario; no key, no database. Two
+//!   models are offered (V4 Pro, the default, and V4 Flash, which reads images), so the model
+//!   picker has a choice to make.
 //! - **real provider** — set `DRAWBOY_PROVIDER` (+ `DRAWBOY_API_KEY`, `DRAWBOY_MODEL`, …); the
 //!   real turn loop runs against that vendor and the scenario picker becomes inert (a real
 //!   model ignores the scenario marker, which is data).
@@ -30,7 +32,9 @@ use drawboy::{
     TurnPolicy,
 };
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
-use drawboy_host::{Assistant, AssistantBuilder, Host, MemoryTools, Principal, TurnContext};
+use drawboy_host::{
+    Assistant, AssistantBuilder, Host, MemoryTools, OfferDraft, Principal, TurnContext,
+};
 use drawboy_postgres::{
     PostgresMemoryStore, PostgresProviderStore, PostgresRelay, PostgresSessionStore, PostgresUsage,
     connect, migrate,
@@ -126,23 +130,24 @@ async fn main() {
         .init();
 
     // Provider mode: a real vendor when DRAWBOY_* is configured, else the offline mock director.
-    let config = match AssistantConfig::from_env("DRAWBOY") {
+    let (config, offline) = match AssistantConfig::from_env("DRAWBOY") {
         Some(config) => {
             tracing::info!(provider = config.kind.id(), model = %config.model, "real-provider mode (DRAWBOY_* env)");
-            config
+            (config, false)
         }
         None => {
             let address = spawn_mock_director().await;
             tracing::info!(
                 "offline mode: mock director on http://{address} driving the scenario library"
             );
-            AssistantConfig::resolve(
+            let config = AssistantConfig::resolve(
                 ProviderKind::Deepseek,
                 "offline-playground",
                 "deepseek-v4-pro",
                 Some(format!("http://{address}")),
                 ModelSettings::default(),
-            )
+            );
+            (config, true)
         }
     };
 
@@ -167,6 +172,9 @@ async fn main() {
     };
     let builder = Assistant::builder(host).env_bootstrap(Some(config));
     let assistant = build_with_backend(builder, backend);
+    if offline {
+        offer_models(&assistant).await;
+    }
 
     // One fixed principal: the playground is a single-operator bench.
     let app = Router::new()
@@ -194,6 +202,33 @@ async fn main() {
         .await
         .expect("host serves");
     assistant.shutdown(Duration::from_secs(10)).await;
+}
+
+/// Offline, the bench offers a second model beside the default, so the model picker has a choice
+/// to make (the mock director answers whatever model a request names) — unless the store already
+/// holds an offer (a Postgres bench keeps the operator's).
+async fn offer_models(assistant: &Assistant) {
+    let providers = assistant.providers();
+    match providers.overview().await {
+        Ok(overview) if overview.offered.is_empty() => {}
+        Ok(_) => return,
+        Err(error) => {
+            tracing::warn!(%error, "reading the offered models failed");
+            return;
+        }
+    }
+    let offer = |model: &str, label: &str| OfferDraft {
+        kind: ProviderKind::Deepseek,
+        model: model.to_owned(),
+        label: label.to_owned(),
+    };
+    let offered = vec![
+        offer("deepseek-v4-pro", "V4 Pro"),
+        offer("deepseek-v4-flash", "V4 Flash"),
+    ];
+    if let Err(error) = providers.offer(offered).await {
+        tracing::warn!(%error, "offering the bench's models failed");
+    }
 }
 
 /// `GET /playground/scenarios` — the catalog the app's picker renders from.

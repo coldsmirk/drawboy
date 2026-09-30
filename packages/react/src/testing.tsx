@@ -7,6 +7,7 @@ import type {
   AssistantStatus,
   FrameLogEntry,
   InteractionAnswer,
+  ModelChoice,
   SessionDetail,
   SessionList,
   UiMessage
@@ -20,12 +21,34 @@ import { render } from "@testing-library/react";
 
 import { AssistantProvider } from "./context";
 
-export const STATUS: AssistantStatus = {
-  enabled: true,
+/**
+ * The deployment's default model: no images.
+ */
+export const PRO: ModelChoice = {
+  id: "deepseek/deepseek-v4-pro",
+  label: "deepseek-v4-pro",
   provider: "deepseek",
   model: "deepseek-v4-pro",
   vision: false,
-  context_window: 131_072,
+  context_window: 131_072
+};
+
+/**
+ * A model an operator may offer beside it: it reads images, in half the window.
+ */
+export const FLASH: ModelChoice = {
+  id: "deepseek/deepseek-v4-flash",
+  label: "V4 Flash",
+  provider: "deepseek",
+  model: "deepseek-v4-flash",
+  vision: true,
+  context_window: 65_536
+};
+
+export const STATUS: AssistantStatus = {
+  enabled: true,
+  models: [PRO],
+  default_model: PRO.id,
   limits: {
     max_message_chars: 32_000,
     max_attachments: 8,
@@ -49,7 +72,8 @@ const IDLE_STATE: AssistantClientState = {
   queue: [],
   handedBack: [],
   notice: null,
-  assistant: null
+  assistant: null,
+  model: null
 };
 
 export interface FakeClient extends AssistantClient {
@@ -124,6 +148,9 @@ export function fakeClient(initial: Partial<AssistantClientState> = {}, status: 
       setState({ handedBack: [] });
 
       return handedBack;
+    },
+    selectModel: id => {
+      setState({ model: id });
     },
     newSession: () => {
       setState({ sessionId: null, messages: [] });

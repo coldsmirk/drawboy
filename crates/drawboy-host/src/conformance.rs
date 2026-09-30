@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use drawboy::{
     CompactionMode, FoldRecord, InteractionAnswer, MemoryKind, MemoryScope, MemorySettings,
-    ModelSettings, Occupancy, StoredEntry, UsageSource,
+    ModelFacts, ModelSettings, Occupancy, StoredEntry, UsageSource,
 };
 use uuid::Uuid;
 
@@ -24,8 +24,8 @@ use crate::principal::Principal;
 use crate::store::{
     AssistantState, CancelOutcome, ClaimOutcome, ClaimRequest, CompleteOutcome, DeleteOutcome,
     FoldRow, InsertOutcome, KeyUpdate, Lease, LeaseStatus, MemoryStore, NewMemory, NewSession,
-    ProviderStore, ProviderUpdate, Relay, RelayedAnswer, SessionCursor, SessionStart, SessionStore,
-    TurnCommit,
+    OfferedModel, ProviderStore, ProviderUpdate, Relay, RelayedAnswer, SessionCursor, SessionStart,
+    SessionStore, StoreError, TurnCommit,
 };
 
 /// A generous lease: long enough that no check races its expiry.
@@ -617,6 +617,56 @@ where
         .map(|record| record.provider)
         .collect();
     assert_eq!(listed.len(), 2);
+
+    assert!(
+        store.offered().await.unwrap().is_empty(),
+        "offered: nothing offered yet"
+    );
+    let offer = |provider: &str, model: &str, label: &str| OfferedModel {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        label: label.to_owned(),
+        facts: ModelFacts {
+            window: Some(128_000),
+            ..ModelFacts::default()
+        },
+    };
+    let offered = vec![
+        offer("deepseek", "deepseek-v4-flash", "Fast"),
+        offer("openai", "gpt-5.6", "GPT"),
+        offer("deepseek", "deepseek-v4-pro", "Deep"),
+    ];
+    store.set_offered(&offered).await.unwrap();
+    assert_eq!(
+        store.offered().await.unwrap(),
+        offered,
+        "set_offered: the list round-trips in order, facts included"
+    );
+    let unknown = [offer("anthropic", "claude-fable-5-1", "Claude")];
+    assert!(
+        matches!(
+            store.set_offered(&unknown).await,
+            Err(StoreError::Permanent(_))
+        ),
+        "set_offered: an entry must name a stored provider"
+    );
+    let twice = [
+        offer("openai", "gpt-5.6", "GPT"),
+        offer("openai", "gpt-5.6", "GPT again"),
+    ];
+    assert!(
+        matches!(
+            store.set_offered(&twice).await,
+            Err(StoreError::Permanent(_))
+        ),
+        "set_offered: a (provider, model) pair appears once"
+    );
+    assert_eq!(
+        store.offered().await.unwrap(),
+        offered,
+        "set_offered: a refused list changes nothing"
+    );
+
     let state = AssistantState {
         enabled: true,
         active_provider: Some("deepseek".to_owned()),
@@ -631,6 +681,16 @@ where
         "delete: the active pointer clears with its provider"
     );
     assert!(store.get("deepseek").await.unwrap().is_none());
+    assert_eq!(
+        store.offered().await.unwrap(),
+        [offer("openai", "gpt-5.6", "GPT")],
+        "delete: the provider's offered models go with it"
+    );
+    store.set_offered(&[]).await.unwrap();
+    assert!(
+        store.offered().await.unwrap().is_empty(),
+        "set_offered: an empty list withdraws every offer"
+    );
 }
 
 /// Every [`MemoryStore`] contract.

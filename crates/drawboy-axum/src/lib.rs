@@ -70,11 +70,12 @@ pub fn chat_router(assistant: Assistant) -> Router {
         .with_state(assistant)
 }
 
-/// Provider configuration and durable memory — for operators.
+/// Provider configuration, the models offered to users, and durable memory — for operators.
 pub fn admin_router(assistant: Assistant) -> Router {
     Router::new()
         .route("/config", get(admin::config).put(admin::save_provider))
         .route("/config/state", put(admin::set_state))
+        .route("/config/offered", put(admin::offer_models))
         .route(
             "/config/providers/{provider}",
             delete(admin::delete_provider),

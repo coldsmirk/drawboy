@@ -17,7 +17,7 @@ export type {
   TurnStatus
 } from "./client";
 
-export { createAssistantClient } from "./client";
+export { createAssistantClient, currentModel } from "./client";
 export type {
   AbortReason,
   AnswerResponse,
@@ -30,6 +30,7 @@ export type {
   ClientLimits,
   ClientNoticeCode,
   CompactionMode,
+  CompactRequest,
   CompactResponse,
   ConfigResponse,
   ConnectionTest,
@@ -44,10 +45,13 @@ export type {
   MemoryKind,
   MemoryPolicy,
   MemoryScope,
+  ModelChoice,
   ModelOption,
   ModelProfile,
   ModelsResponse,
   NoticeCode,
+  OfferDraft,
+  OfferedModel,
   PendingInteraction,
   Pricing,
   ProviderConfig,

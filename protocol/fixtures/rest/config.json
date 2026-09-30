@@ -30,6 +30,33 @@
     }
   },
   "enabled": true,
+  "offered": [
+    {
+      "id": "deepseek/deepseek-v4-flash",
+      "label": "Flash",
+      "model": "deepseek-v4-flash",
+      "profile": {
+        "accepts_temperature": true,
+        "effort_levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "max_output": 393216,
+        "pricing": {
+          "cache_read": 0.003,
+          "input": 0.15,
+          "output": 0.6
+        },
+        "reasoning": true,
+        "source": "catalog",
+        "supports_vision": true,
+        "tool_call": true,
+        "window": 1000000
+      },
+      "provider": "deepseek"
+    }
+  ],
   "providers": [
     {
       "default_context_window": 131072,

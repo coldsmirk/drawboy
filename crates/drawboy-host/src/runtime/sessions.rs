@@ -10,6 +10,7 @@ use drawboy::{
 use uuid::Uuid;
 
 use crate::principal::Principal;
+use crate::providers::{Unchosen, choice_id};
 use crate::runtime::Inner;
 use crate::runtime::journal::{AbortOnDrop, heartbeat};
 use crate::runtime::turn::{Settled, fold_row, history, record_usage, release, settle};
@@ -26,7 +27,7 @@ const MAX_INTERACTION_ID_CHARS: usize = 128;
 pub struct ContextGauge {
     /// Occupancy after the latest turn, when known.
     pub occupancy: Option<Occupancy>,
-    /// The active model's window, when the assistant is configured.
+    /// The window of the model the session continues on, when the assistant is configured.
     pub window: Option<u32>,
 }
 
@@ -47,6 +48,10 @@ pub struct SessionView {
     pub turn_message_id: Option<String>,
     /// The most recent user message durably recorded — a client compares its own send's id.
     pub last_message_id: Option<String>,
+    /// The model the latest reply among `messages` ran on, as a choice id
+    /// ([`crate::ModelChoice::id`]) — offered or not any longer; `None` when the read holds no
+    /// reply.
+    pub model: Option<String>,
     pub messages: Vec<UiMessage>,
     pub context: ContextGauge,
 }
@@ -93,8 +98,18 @@ pub(crate) async fn read(
         .map(|row| FoldRecord::decode(&row.record))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| SessionError::Unreadable(error.to_string()))?;
-    let window = match inner.providers.effective().await {
-        Ok(config) => config.map(|config| config.profile.window),
+    let model = entries.iter().rev().find_map(|entry| match entry {
+        Entry::Assistant(reply) => Some(choice_id(&reply.origin.provider, &reply.origin.model)),
+        _ => None,
+    });
+    // The gauge measures against the model the session continues on: its latest reply's while
+    // that one is offered, the default's otherwise.
+    let window = match inner.providers.catalog().await {
+        Ok(catalog) => model
+            .as_deref()
+            .and_then(|id| catalog.find(id))
+            .or_else(|| catalog.default_id().and_then(|id| catalog.find(id)))
+            .map(|choice| choice.context_window),
         Err(error) => {
             tracing::warn!(%error, "reading the configuration for the gauge failed");
             None
@@ -102,6 +117,7 @@ pub(crate) async fn read(
     };
     let meta = read.meta;
     Ok(SessionView {
+        model,
         messages: derive_ui_messages(&entries, since, &folds, &inner.lexicon),
         context: ContextGauge {
             occupancy: meta.occupancy,
@@ -135,6 +151,9 @@ pub struct Compaction {
 pub enum CompactError {
     #[error("the assistant is not configured")]
     NotConfigured,
+    /// The request names a model that is not offered (any longer).
+    #[error("the model '{0}' is not offered")]
+    ModelUnavailable(String),
     #[error("{0}")]
     Unavailable(String),
     #[error("the assistant is shutting down")]
@@ -155,15 +174,21 @@ pub(crate) async fn compact(
     inner: &Arc<Inner>,
     principal: &Principal,
     session_id: &str,
+    model: Option<&str>,
 ) -> Result<Compaction, CompactError> {
     if inner.shutdown.is_cancelled() {
         return Err(CompactError::ShuttingDown);
     }
-    let config = inner
-        .providers
-        .effective()
-        .await?
-        .ok_or(CompactError::NotConfigured)?;
+    let config =
+        inner
+            .providers
+            .catalog()
+            .await?
+            .choose(model)
+            .map_err(|unchosen| match unchosen {
+                Unchosen::Off => CompactError::NotConfigured,
+                Unchosen::NotOffered(id) => CompactError::ModelUnavailable(id),
+            })?;
     let transport = Transport::connect(&config, &inner.http)
         .map_err(|failure| CompactError::Unavailable(failure.detail))?;
     // Detached from the caller: the claim, the fold, and the commit always run to their end.

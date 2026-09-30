@@ -16,7 +16,8 @@ import { ContextGauge } from "./context-gauge";
 import { Conversation } from "./conversation";
 import { IconPlus, IconSparkles } from "./icons";
 import { InteractionCard } from "./interaction-cards";
-import { ModelChip, ModelSwitcher } from "./model-switcher";
+import { ModelPicker } from "./model-picker";
+import { ModelSwitcher } from "./model-switcher";
 import { NoticeBanner } from "./notice-banner";
 import { SessionMenu } from "./session-menu";
 import { Suggestions } from "./suggestions";
@@ -35,8 +36,9 @@ export interface AssistantPanelProps {
    */
   emptyState?: ReactNode;
   /**
-   * An operator's admin client: the model chip then opens the model switcher. Without one the
-   * chip only names the model.
+   * An operator's admin client: the model picker then also opens the default-model switcher.
+   * Without one it offers the user's choice among the models on offer (or only names the model,
+   * when there is one).
    */
   admin?: AdminClient;
   /**
@@ -78,7 +80,6 @@ export function AssistantPanel({
   const client = useAssistant();
   const locale = useAssistantLocale();
   const hasMessages = useAssistantSelector(state => state.messages.length > 0);
-  const model = useAssistantSelector(state => state.assistant?.model ?? null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
 
   return (
@@ -130,10 +131,7 @@ export function AssistantPanel({
           getContext={getContext}
           toolbar={(
             <>
-              {model === null
-                ? null
-                : <ModelChip model={model} onClick={admin ? () => setSwitcherOpen(true) : undefined} />}
-
+              <ModelPicker onSwitchDefault={admin ? () => setSwitcherOpen(true) : undefined} />
               <ContextGauge />
               {toolbar}
             </>

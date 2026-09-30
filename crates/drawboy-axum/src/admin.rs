@@ -9,7 +9,7 @@ use drawboy_host::{Assistant, MemoryDraft};
 
 use crate::dto::{
     ConfigBody, MemoryBody, MemoryEditBody, MemoryList, MemoryParams, ModelsBody, NewMemoryBody,
-    ProviderBody, ResolvedBody, StateBody, TestBody, provider_kind,
+    OfferBody, ProviderBody, ResolvedBody, StateBody, TestBody, provider_kind,
 };
 use crate::error::{ApiError, Body, Params};
 
@@ -27,6 +27,16 @@ pub(crate) async fn save_provider(
     Body(body): Body<ProviderBody>,
 ) -> Result<Json<ConfigBody>, ApiError> {
     let saved = assistant.providers().save(body.draft()?).await?;
+    Ok(Json(ConfigBody::new(saved.overview, saved.probe_error)))
+}
+
+/// `PUT /config/offered`: the models offered to users beside the default (each one's facts are
+/// measured with it).
+pub(crate) async fn offer_models(
+    State(assistant): State<Assistant>,
+    Body(body): Body<OfferBody>,
+) -> Result<Json<ConfigBody>, ApiError> {
+    let saved = assistant.providers().offer(body.drafts()?).await?;
     Ok(Json(ConfigBody::new(saved.overview, saved.probe_error)))
 }
 

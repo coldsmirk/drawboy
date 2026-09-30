@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{FromRequest, FromRequestParts, Query, Request};
+use axum::extract::{FromRequest, FromRequestParts, OptionalFromRequest, Query, Request};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
@@ -73,6 +73,14 @@ fn not_configured() -> ApiError {
     )
 }
 
+fn model_unavailable(id: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "model_unavailable",
+        format!("the model '{id}' is not offered"),
+    )
+}
+
 fn unavailable(message: String) -> ApiError {
     ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -110,6 +118,7 @@ impl From<TurnRefusal> for ApiError {
     fn from(refusal: TurnRefusal) -> Self {
         match refusal {
             TurnRefusal::NotConfigured => not_configured(),
+            TurnRefusal::ModelUnavailable(id) => model_unavailable(&id),
             TurnRefusal::Unavailable(message) => unavailable(message),
             TurnRefusal::ShuttingDown => shutting_down(),
             TurnRefusal::Invalid(message) => Self::invalid(message),
@@ -139,6 +148,7 @@ impl From<CompactError> for ApiError {
     fn from(error: CompactError) -> Self {
         match error {
             CompactError::NotConfigured => not_configured(),
+            CompactError::ModelUnavailable(id) => model_unavailable(&id),
             CompactError::Unavailable(message) => unavailable(message),
             CompactError::ShuttingDown => shutting_down(),
             CompactError::NotFound => Self::not_found("no such session"),
@@ -192,26 +202,40 @@ impl From<MemoryError> for ApiError {
     }
 }
 
-/// A JSON request body; its rejections answer in the protocol's error shape.
+/// A JSON request body; its rejections answer in the protocol's error shape. As an `Option`, a
+/// request without a `Content-Type` has none (one that declares a type must be JSON).
 pub struct Body<T>(pub T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
-        Json::<T>::from_request(request, state)
+        <Json<T> as FromRequest<S>>::from_request(request, state)
             .await
             .map(|Json(value)| Body(value))
-            .map_err(|rejection| {
-                let status = rejection.status();
-                let code = match &rejection {
-                    JsonRejection::MissingJsonContentType(_) => "unsupported_media_type",
-                    _ if status == StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
-                    _ => "invalid_request",
-                };
-                ApiError::new(status, code, rejection.body_text())
-            })
+            .map_err(json_rejection)
     }
+}
+
+impl<T: DeserializeOwned, S: Send + Sync> OptionalFromRequest<S> for Body<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Option<Self>, ApiError> {
+        <Json<T> as OptionalFromRequest<S>>::from_request(request, state)
+            .await
+            .map(|body| body.map(|Json(value)| Body(value)))
+            .map_err(json_rejection)
+    }
+}
+
+fn json_rejection(rejection: JsonRejection) -> ApiError {
+    let status = rejection.status();
+    let code = match &rejection {
+        JsonRejection::MissingJsonContentType(_) => "unsupported_media_type",
+        _ if status == StatusCode::PAYLOAD_TOO_LARGE => "payload_too_large",
+        _ => "invalid_request",
+    };
+    ApiError::new(status, code, rejection.body_text())
 }
 
 /// Query parameters; their rejections answer in the protocol's error shape.

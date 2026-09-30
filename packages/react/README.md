@@ -3,7 +3,7 @@
 Mantine 9 chat UI for the [drawboy](https://github.com/coldsmirk/drawboy) assistant protocol:
 compound components (`Conversation`, `Message` / `MessagePart`, `Composer`,
 `ToolCard` with Header/Input/Output, `ApprovalCard` / `QuestionCard`, `Reasoning`,
-`ContextGauge`, `ModelSwitcher`, `CompactionMarker`, `NoticeBanner`, `SessionMenu`,
+`ContextGauge`, `ModelPicker`, `ModelSwitcher`, `CompactionMarker`, `NoticeBanner`, `SessionMenu`,
 `Suggestions`, `Sources`, `Actions`, `CodeBlock`, `MermaidBlock`, `HtmlBlock`, `ImageThumb`,
 `Shimmer`) and the formed `<AssistantPanel>` / `<AssistantDrawer>` composed from them. Plain CSS
 on `--drawboy-*` custom properties with Mantine-token fallbacks — no Tailwind required. English
@@ -47,7 +47,12 @@ import "@coldsmirk/drawboy-react/styles.css";
   currency); an `html` fence runs only on request, sandboxed — no access to the page, no fetches —
   and a preview that navigates away is closed.
   `markdown.allowImage` admits images you trust.
-- **`admin`** (an `AdminClient`, operators only) turns the model chip into the model switcher.
+- **Models**: the composer names the model the next message goes to. When the operator offers
+  more than one (`PUT /config/offered`), it becomes a menu the user picks from; the pick holds for
+  the view, and opening a conversation picks the model it last ran on. Image input and the
+  context gauge follow the picked model.
+- **`admin`** (an `AdminClient`, operators only) adds the switcher for the deployment's default
+  model to that control.
 - The panel's slots: `headerActions`, `toolbar`, `messageActions`, `emptyState`, `settingsLink`,
   and `notices={false}` when the host surfaces the client's notices itself (`notify`).
 

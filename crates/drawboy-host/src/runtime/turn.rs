@@ -28,6 +28,7 @@ use uuid::Uuid;
 use crate::host::TurnContext;
 use crate::memory::MemoryTools;
 use crate::principal::Principal;
+use crate::providers::Unchosen;
 use crate::runtime::journal::{AbortOnDrop, StoreJournal, heartbeat};
 use crate::runtime::{Inner, Limits};
 use crate::store::{
@@ -65,6 +66,8 @@ pub struct ChatRequest {
     /// The client-minted id of this message — what send reconciliation compares. Minted here
     /// when absent.
     pub message_id: Option<String>,
+    /// The model to answer with — a [`crate::ModelChoice`] id; `None`: the default.
+    pub model: Option<String>,
 }
 
 /// One inline image.
@@ -81,6 +84,9 @@ pub struct Attachment {
 pub enum TurnRefusal {
     #[error("the assistant is not configured")]
     NotConfigured,
+    /// The request names a model that is not offered (any longer).
+    #[error("the model '{0}' is not offered")]
+    ModelUnavailable(String),
     /// The configured provider cannot be reached as configured (display-ready).
     #[error("{0}")]
     Unavailable(String),
@@ -135,10 +141,14 @@ pub(crate) async fn start(
     }
     let config = inner
         .providers
-        .effective()
+        .catalog()
         .await
         .map_err(TurnRefusal::Store)?
-        .ok_or(TurnRefusal::NotConfigured)?;
+        .choose(request.model.as_deref())
+        .map_err(|unchosen| match unchosen {
+            Unchosen::Off => TurnRefusal::NotConfigured,
+            Unchosen::NotOffered(id) => TurnRefusal::ModelUnavailable(id),
+        })?;
     let prepared = prepare(request, &config, &inner.limits)?;
     let transport = Transport::connect(&config, &inner.http)
         .map_err(|failure| TurnRefusal::Unavailable(failure.detail))?;
@@ -186,9 +196,10 @@ fn prepare(
         None => Uuid::new_v4().to_string(),
     };
     if !request.attachments.is_empty() && !config.profile.supports_vision {
-        return Err(invalid(
-            "the configured model does not accept images".to_owned(),
-        ));
+        return Err(invalid(format!(
+            "the model '{}' does not accept images",
+            config.model
+        )));
     }
     if request.attachments.len() > limits.max_attachments {
         return Err(invalid(format!(

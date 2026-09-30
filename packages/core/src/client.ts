@@ -17,11 +17,13 @@ import type {
   CancelResponse,
   ChatAttachment,
   ChatRequest,
+  CompactRequest,
   CompactResponse,
   ContextUsage,
   FailureClass,
   Frame,
   InteractionAnswer,
+  ModelChoice,
   PendingInteraction,
   SessionContext,
   SessionDetail,
@@ -110,6 +112,7 @@ export type AssistantNoticeCode
     | "compact_failed"
     | "compact_noop"
     | "delete_failed"
+    | "model_unavailable"
     | "protocol_mismatch";
 
 /**
@@ -196,6 +199,12 @@ export interface AssistantClientState {
    * The server's latest status report ({@link AssistantClient.refreshStatus}).
    */
   assistant: AssistantStatus | null;
+  /**
+   * The model the user picked ({@link AssistantClient.selectModel}), as a {@link ModelChoice}
+   * id; `null` follows the deployment's default. What the view's next turn runs on is
+   * {@link currentModel}.
+   */
+  model: string | null;
 }
 
 /**
@@ -216,6 +225,11 @@ export interface SendOptions {
    * The opaque host context for this turn.
    */
   context?: unknown;
+  /**
+   * The model to answer with (a {@link ModelChoice} id); absent: {@link currentModel} as the
+   * message is sent — a queued message keeps the model it was sent to.
+   */
+  model?: string;
 }
 
 /**
@@ -260,6 +274,12 @@ export interface AssistantClient {
    * Collect the messages handed back to the user, leaving none.
    */
   takeHandedBack: () => QueuedMessage[];
+  /**
+   * Pick the model the view's next turns run on (a {@link ModelChoice} id; `null`: the
+   * deployment's default). Opening a conversation picks the model it last ran on, while that
+   * one is offered.
+   */
+  selectModel: (id: string | null) => void;
   /**
    * An empty view for a new conversation.
    */
@@ -316,7 +336,8 @@ const INITIAL_STATE: AssistantClientState = {
   queue: [],
   handedBack: [],
   notice: null,
-  assistant: null
+  assistant: null,
+  model: null
 };
 
 /**
@@ -391,6 +412,23 @@ function isolate(callback: () => void): void {
 
 function sessionPath(id: string): string {
   return `/sessions/${encodeURIComponent(id)}`;
+}
+
+/**
+ * The model the view's next turn runs on: the user's pick while the server offers it, else the
+ * deployment's default — `null` before the status is read, or while the assistant is off.
+ */
+export function currentModel(state: AssistantClientState): ModelChoice | null {
+  const models = state.assistant?.models ?? [];
+
+  return models.find(choice => choice.id === state.model)
+    ?? models.find(choice => choice.id === state.assistant?.default_model)
+    ?? null;
+}
+
+// A refusal naming a model the server no longer offers: the status the view chose from is stale.
+function modelUnavailable(error: unknown): boolean {
+  return error instanceof TransportError && error.code === "model_unavailable";
 }
 
 function usageOf(context: SessionContext): ContextUsage | null {
@@ -483,13 +521,14 @@ export function createAssistantClient(
     }
   }
 
-  // A fresh view, keeping what outlives views: what was queued in the old one goes back to the
-  // user rather than out into the new one.
+  // A fresh view, keeping what outlives views (the status, the model picked): what was queued in
+  // the old one goes back to the user rather than out into the new one.
   function viewReset(): AssistantClientState {
     return {
       ...INITIAL_STATE,
       compactingSession: state.compactingSession,
       assistant: state.assistant,
+      model: state.model,
       handedBack: [...state.handedBack, ...state.queue]
     };
   }
@@ -547,6 +586,18 @@ export function createAssistantClient(
   // A session read that bypasses every cache (reconciliation needs the server's word).
   async function readSession(id: string): Promise<SessionDetail> {
     return await call<SessionDetail>(sessionPath(id), { method: "GET" });
+  }
+
+  async function readStatus(): Promise<AssistantStatus | null> {
+    try {
+      const report = await call<AssistantStatus>("/status", { method: "GET" });
+
+      setState({ assistant: report });
+
+      return report;
+    } catch {
+      return null;
+    }
   }
 
   function invalidate(id: string): void {
@@ -986,7 +1037,8 @@ export function createAssistantClient(
         message_id: messageId,
         message: text,
         ...(attachments.length > 0) && { attachments },
-        ...sendOptions.context !== undefined && { context: sendOptions.context }
+        ...sendOptions.context !== undefined && { context: sendOptions.context },
+        ...sendOptions.model !== undefined && { model: sendOptions.model }
       };
       let response: Response;
 
@@ -1018,8 +1070,13 @@ export function createAssistantClient(
           rollBack();
 
           if (!turn.cancelled) {
-            fail("send_rejected", refusal);
+            fail(modelUnavailable(refusal) ? "model_unavailable" : "send_rejected", refusal);
           }
+        }
+
+        if (modelUnavailable(refusal)) {
+          // The model was withdrawn since the status was read: read what is on offer now.
+          void readStatus();
         }
 
         return "rolled_back";
@@ -1108,6 +1165,10 @@ export function createAssistantClient(
         return "refused";
       }
 
+      // The model the message goes to is the one shown as it is sent — a queued message keeps it.
+      const model = sendOptions.model ?? currentModel(state)?.id;
+      const options: SendOptions = model === undefined ? sendOptions : { ...sendOptions, model };
+
       if (state.status !== "idle") {
         setState({
           queue: [
@@ -1115,7 +1176,7 @@ export function createAssistantClient(
             {
               id: nanoid(),
               text: trimmed,
-              options: sendOptions
+              options
             }
           ]
         });
@@ -1123,7 +1184,7 @@ export function createAssistantClient(
         return "queued";
       }
 
-      const resolution = await runTurn(trimmed, sendOptions);
+      const resolution = await runTurn(trimmed, options);
 
       drainQueue();
 
@@ -1177,6 +1238,12 @@ export function createAssistantClient(
       return handedBack;
     },
 
+    selectModel: id => {
+      if (id !== state.model) {
+        setState({ model: id });
+      }
+    },
+
     newSession: () => {
       leaveView();
       setState(viewReset());
@@ -1219,12 +1286,18 @@ export function createAssistantClient(
       }
 
       observed = detail.turn_active ? detail.turn_message_id : null;
+
+      // The conversation goes on with the model it last ran on, while that one is offered (the
+      // status may not be read yet: the send finds out).
+      const resumed = detail.model !== null && (state.assistant?.models.some(choice => choice.id === detail.model) ?? true);
+
       setState({
         sessionId: detail.id,
         messages: detail.messages,
         usage: usageOf(detail.context),
         loadingSession: false,
-        status: detail.turn_active ? "observing" : "idle"
+        status: detail.turn_active ? "observing" : "idle",
+        model: (resumed ? detail : state).model
       });
 
       if (detail.turn_active) {
@@ -1275,8 +1348,14 @@ export function createAssistantClient(
 
       setState({ compactingSession: sessionId });
 
+      // The fold is sized for the model the next turn runs on.
+      const model = currentModel(state)?.id;
+
       try {
-        const result = await call<CompactResponse>(`${sessionPath(sessionId)}/compact`, { method: "POST" });
+        const result = await call<CompactResponse>(
+          `${sessionPath(sessionId)}/compact`,
+          { method: "POST", body: model === undefined ? undefined : { model } satisfies CompactRequest }
+        );
 
         invalidate(sessionId);
 
@@ -1302,7 +1381,11 @@ export function createAssistantClient(
         }
       } catch (error) {
         if (state.sessionId === sessionId) {
-          fail("compact_failed", error);
+          fail(modelUnavailable(error) ? "model_unavailable" : "compact_failed", error);
+        }
+
+        if (modelUnavailable(error)) {
+          void readStatus();
         }
       } finally {
         if (state.compactingSession === sessionId) {
@@ -1330,17 +1413,7 @@ export function createAssistantClient(
       return true;
     },
 
-    refreshStatus: async () => {
-      try {
-        const report = await call<AssistantStatus>("/status", { method: "GET" });
-
-        setState({ assistant: report });
-
-        return report;
-      } catch {
-        return null;
-      }
-    },
+    refreshStatus: readStatus,
 
     fetchSessions: async (cursor, limit) => {
       const query = new URLSearchParams();

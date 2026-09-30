@@ -2,6 +2,10 @@
 //! at every use — configuration is runtime state, so replicas never disagree and a save needs no
 //! propagation.
 //!
+//! The active provider's configured model is the deployment's default; the operator may offer
+//! users more models beside it, each riding a configured provider. Users choose among those
+//! ([`ModelChoice`]) and nothing else: a model nobody offered is never reachable from a request.
+//!
 //! A stored API key stays bound to the endpoint it was saved with: a draft that points somewhere
 //! else — a connection test, a model listing, or a save — must bring its own key, so a settings
 //! call can never carry the stored secret to an address of its choosing.
@@ -16,7 +20,8 @@ use drawboy::{
 };
 
 use crate::store::{
-    AssistantState, KeyUpdate, ProviderRecord, ProviderStore, ProviderUpdate, StoreError,
+    AssistantState, KeyUpdate, OfferedModel, ProviderRecord, ProviderStore, ProviderUpdate,
+    StoreError,
 };
 
 /// One provider this build speaks, as a settings form renders it.
@@ -43,14 +48,53 @@ pub struct ProviderView {
     pub profile: ModelProfile,
 }
 
-/// The whole configuration: what the build speaks, the switch, the active provider, and every
-/// stored configuration.
+/// One offered model, the way a settings form reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OfferedView {
+    /// Its choice id ([`ModelChoice::id`]).
+    pub id: String,
+    pub kind: ProviderKind,
+    pub model: String,
+    pub label: String,
+    /// What the model resolves to on its provider's configuration.
+    pub profile: ModelProfile,
+}
+
+/// The whole configuration: what the build speaks, the switch, the active provider, every
+/// stored configuration, and the models offered to users.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProviderOverview {
     pub providers: Vec<ProviderInfo>,
     pub enabled: bool,
     pub active: Option<ProviderKind>,
     pub configs: Vec<ProviderView>,
+    /// In the operator's order.
+    pub offered: Vec<OfferedView>,
+}
+
+/// One model users may choose: the deployment's default — the active provider's configured
+/// model — or one the operator offers beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelChoice {
+    /// `provider/model` (the provider id, a slash, the model id): what a request names.
+    pub id: String,
+    /// What users see: the operator's label, or the model id.
+    pub label: String,
+    pub kind: ProviderKind,
+    pub model: String,
+    /// Whether the model accepts images.
+    pub vision: bool,
+    /// The model's context window (tokens).
+    pub context_window: u32,
+}
+
+/// One entry of the models offered to users, as a settings form holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferDraft {
+    pub kind: ProviderKind,
+    pub model: String,
+    /// Empty: the model id.
+    pub label: String,
 }
 
 /// A configuration a settings form holds (possibly unsaved).
@@ -133,30 +177,129 @@ impl ProviderService {
         Self { store, env, http }
     }
 
-    /// The configuration in effect right now: `None` when the assistant is switched off, no
-    /// provider is active, or the active one is unusable (logged — an active provider that
-    /// silently does nothing is the failure to avoid).
-    pub async fn effective(&self) -> Result<Option<AssistantConfig>, StoreError> {
+    /// The models users may choose right now, each resolved to the configuration a turn runs
+    /// on. Empty when the assistant is switched off, no provider is active, or the active one
+    /// is unusable (logged — an active provider that silently does nothing is the failure to
+    /// avoid): the assistant is on exactly when it has a default.
+    pub(crate) async fn catalog(&self) -> Result<Catalog, StoreError> {
         let Some(state) = self.state().await? else {
-            return Ok(None);
+            return Ok(Catalog::default());
         };
         if !state.enabled {
-            return Ok(None);
+            return Ok(Catalog::default());
         }
         let Some(active) = state.active_provider else {
-            return Ok(None);
+            return Ok(Catalog::default());
         };
-        let Some(record) = self.store.get(&active).await? else {
+        let records = self.store.list().await?;
+        let Some(record) = records.iter().find(|record| record.provider == active) else {
             tracing::warn!(provider = %active, "the active provider has no stored configuration; the assistant stays off");
-            return Ok(None);
+            return Ok(Catalog::default());
         };
-        Ok(usable_config(&record))
+        let Some(default) = usable_config(record) else {
+            return Ok(Catalog::default());
+        };
+        let default_id = choice_id(default.kind.id(), &default.model);
+        let mut choices = Vec::new();
+        for offered in self.store.offered().await? {
+            let Some(kind) = ProviderKind::from_id(&offered.provider) else {
+                continue;
+            };
+            let id = choice_id(kind.id(), &offered.model);
+            // The default keeps its own configuration wherever the operator lists it.
+            let config = if id == default_id {
+                default.clone()
+            } else {
+                let Some(record) = records
+                    .iter()
+                    .find(|record| record.provider == offered.provider)
+                    .filter(|record| !lacks_key(kind, record))
+                else {
+                    continue;
+                };
+                offered_config(kind, record, &offered)
+            };
+            choices.push((choice(id, offered.label, &config), config));
+        }
+        if !choices.iter().any(|(choice, _)| choice.id == default_id) {
+            let label = default.model.clone();
+            choices.insert(0, (choice(default_id.clone(), label, &default), default));
+        }
+        Ok(Catalog {
+            choices,
+            default: Some(default_id),
+        })
+    }
+
+    /// Replace the models offered to users beside the default, measuring each one's facts at
+    /// its provider — with that provider's stored key, at its stored endpoint. Every entry names
+    /// a configured provider that can be used, once; an empty label is the model id.
+    pub async fn offer(&self, drafts: Vec<OfferDraft>) -> Result<SavedProvider, ProviderError> {
+        self.state().await?;
+        let records = self.store.list().await?;
+        let mut offered: Vec<OfferedModel> = Vec::with_capacity(drafts.len());
+        let mut probe_errors = Vec::new();
+        for draft in drafts {
+            let kind = draft.kind;
+            let model = draft.model.trim().to_owned();
+            if model.is_empty() {
+                return Err(ProviderError::Invalid(
+                    "every offered model needs a model id".to_owned(),
+                ));
+            }
+            let record = records
+                .iter()
+                .find(|record| record.provider == kind.id())
+                .ok_or_else(|| {
+                    ProviderError::Invalid(format!("provider '{}' is not configured", kind.id()))
+                })?;
+            if lacks_key(kind, record) {
+                return Err(ProviderError::Invalid(format!(
+                    "provider '{}' has no API key configured",
+                    kind.id()
+                )));
+            }
+            let id = choice_id(kind.id(), &model);
+            if offered
+                .iter()
+                .any(|entry| choice_id(&entry.provider, &entry.model) == id)
+            {
+                return Err(ProviderError::Invalid(format!("'{id}' is offered twice")));
+            }
+            let base_url = Some(record.base_url.trim()).filter(|url| !url.is_empty());
+            let facts = match probe_model(&self.http, kind, base_url, record.api_key.trim(), &model)
+                .await
+            {
+                Ok(facts) => facts,
+                Err(error) => {
+                    tracing::warn!(model = %id, %error, "the model probe failed; offering it without facts");
+                    probe_errors.push(format!("{id}: {error}"));
+                    ModelFacts::default()
+                }
+            };
+            let label = match draft.label.trim() {
+                "" => model.clone(),
+                label => label.to_owned(),
+            };
+            offered.push(OfferedModel {
+                provider: record.provider.clone(),
+                model,
+                label,
+                facts,
+            });
+        }
+        self.store.set_offered(&offered).await?;
+        Ok(SavedProvider {
+            overview: self.overview().await?,
+            probe_error: (!probe_errors.is_empty()).then(|| probe_errors.join("; ")),
+        })
     }
 
     /// The whole configuration.
     pub async fn overview(&self) -> Result<ProviderOverview, StoreError> {
         let state = self.state().await?;
         let records = self.store.list().await?;
+        let offered = self.store.offered().await?;
         Ok(ProviderOverview {
             providers: ProviderKind::ALL
                 .into_iter()
@@ -172,6 +315,22 @@ impl ProviderService {
                 .and_then(|state| state.active_provider)
                 .and_then(|id| ProviderKind::from_id(&id)),
             configs: records.iter().filter_map(view).collect(),
+            offered: offered
+                .iter()
+                .filter_map(|entry| {
+                    let kind = ProviderKind::from_id(&entry.provider)?;
+                    let record = records
+                        .iter()
+                        .find(|record| record.provider == entry.provider)?;
+                    Some(OfferedView {
+                        id: choice_id(kind.id(), &entry.model),
+                        kind,
+                        model: entry.model.clone(),
+                        label: entry.label.clone(),
+                        profile: offered_config(kind, record, entry).profile,
+                    })
+                })
+                .collect(),
         })
     }
 
@@ -260,7 +419,7 @@ impl ProviderService {
             let record = self.store.get(kind.id()).await?.ok_or_else(|| {
                 ProviderError::Invalid(format!("provider '{}' is not configured", kind.id()))
             })?;
-            if record.api_key.trim().is_empty() && kind.requires_api_key() {
+            if lacks_key(kind, &record) {
                 return Err(ProviderError::Invalid(format!(
                     "provider '{}' has no API key configured",
                     kind.id()
@@ -456,8 +615,7 @@ fn usable_config(record: &ProviderRecord) -> Option<AssistantConfig> {
         tracing::warn!(provider = %record.provider, "the stored provider is unknown to this build; the assistant stays off");
         return None;
     };
-    let api_key = record.api_key.trim();
-    if api_key.is_empty() && kind.requires_api_key() {
+    if lacks_key(kind, record) {
         tracing::warn!(
             provider = kind.id(),
             "the active provider has no API key; the assistant stays off"
@@ -468,17 +626,26 @@ fn usable_config(record: &ProviderRecord) -> Option<AssistantConfig> {
 }
 
 fn record_config(kind: ProviderKind, record: &ProviderRecord) -> AssistantConfig {
-    let model = match record.model.trim() {
-        "" => kind.default_model(),
-        model => model.to_owned(),
-    };
     AssistantConfig::resolve(
         kind,
         record.api_key.trim(),
-        model,
+        configured_model(kind, record),
         Some(record.base_url.clone()),
         record.settings.clone(),
     )
+}
+
+/// The model a stored configuration runs: its own, or the provider's default.
+fn configured_model(kind: ProviderKind, record: &ProviderRecord) -> String {
+    match record.model.trim() {
+        "" => kind.default_model(),
+        model => model.to_owned(),
+    }
+}
+
+/// A stored configuration without the key its provider needs cannot be used.
+fn lacks_key(kind: ProviderKind, record: &ProviderRecord) -> bool {
+    record.api_key.trim().is_empty() && kind.requires_api_key()
 }
 
 fn view(record: &ProviderRecord) -> Option<ProviderView> {
@@ -492,4 +659,94 @@ fn view(record: &ProviderRecord) -> Option<ProviderView> {
         has_api_key: !record.api_key.trim().is_empty(),
         profile: config.profile,
     })
+}
+
+/// A model's choice id: the provider id, a slash, the model id. Provider ids hold no slash, so
+/// the first slash always separates the two (model ids may hold more).
+pub(crate) fn choice_id(provider: &str, model: &str) -> String {
+    format!("{provider}/{model}")
+}
+
+fn choice(id: String, label: String, config: &AssistantConfig) -> ModelChoice {
+    ModelChoice {
+        id,
+        label,
+        kind: config.kind,
+        model: config.model.clone(),
+        vision: config.profile.supports_vision,
+        context_window: config.profile.window,
+    }
+}
+
+/// An offered model as it runs: its provider's endpoint, key, and settings, with the model's own
+/// reported facts. The operator's image-input declaration names the configured model, so it
+/// carries over only to that model.
+fn offered_config(
+    kind: ProviderKind,
+    record: &ProviderRecord,
+    offered: &OfferedModel,
+) -> AssistantConfig {
+    let configured = configured_model(kind, record) == offered.model;
+    AssistantConfig::resolve(
+        kind,
+        record.api_key.trim(),
+        offered.model.clone(),
+        Some(record.base_url.clone()),
+        ModelSettings {
+            vision: configured && record.settings.vision,
+            facts: offered.facts.clone(),
+            ..record.settings.clone()
+        },
+    )
+}
+
+/// The models users may choose now ([`ProviderService::catalog`]): the default first when the
+/// operator did not list it, then the offered ones in the operator's order.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Catalog {
+    choices: Vec<(ModelChoice, AssistantConfig)>,
+    /// The default's id; `None` exactly when the assistant is off (and `choices` is empty).
+    default: Option<String>,
+}
+
+/// Why a request's model could not be chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Unchosen {
+    /// The assistant is off.
+    Off,
+    /// The named model is not offered (any longer).
+    NotOffered(String),
+}
+
+impl Catalog {
+    pub(crate) fn choices(&self) -> Vec<ModelChoice> {
+        self.choices
+            .iter()
+            .map(|(choice, _)| choice.clone())
+            .collect()
+    }
+
+    pub(crate) fn default_id(&self) -> Option<&str> {
+        self.default.as_deref()
+    }
+
+    /// The configuration a request runs on: the model it names, or the default when it names
+    /// none.
+    pub(crate) fn choose(&self, requested: Option<&str>) -> Result<AssistantConfig, Unchosen> {
+        let default = self.default.as_deref().ok_or(Unchosen::Off)?;
+        let id = requested.unwrap_or(default);
+        self.choices
+            .iter()
+            .find(|(choice, _)| choice.id == id)
+            .map(|(_, config)| config.clone())
+            .ok_or_else(|| Unchosen::NotOffered(id.to_owned()))
+    }
+
+    /// The choice `id` names, when it is offered.
+    pub(crate) fn find(&self, id: &str) -> Option<&ModelChoice> {
+        self.choices
+            .iter()
+            .map(|(choice, _)| choice)
+            .find(|choice| choice.id == id)
+    }
 }

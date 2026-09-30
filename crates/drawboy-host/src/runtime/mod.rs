@@ -9,16 +9,14 @@ mod turn;
 use std::sync::Arc;
 use std::time::Duration;
 
-use drawboy::{
-    AssistantConfig, InteractionBroker, Lexicon, ProviderKind, SummaryDirectives, TurnPolicy,
-};
+use drawboy::{AssistantConfig, InteractionBroker, Lexicon, SummaryDirectives, TurnPolicy};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::host::Host;
 use crate::memory::MemoryService;
 use crate::principal::Principal;
-use crate::providers::ProviderService;
+use crate::providers::{ModelChoice, ProviderService};
 use crate::store::{
     CancelOutcome, DeleteOutcome, LocalRelay, MemoryStore, NoUsage, ProviderStore, Relay,
     SessionCursor, SessionSearchHit, SessionStore, SessionSummary, StoreError, UsageRecorder,
@@ -88,14 +86,14 @@ impl Default for LeaseConfig {
     }
 }
 
-/// Whether the assistant answers, and with what.
+/// Whether the assistant answers, and with which models.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub enabled: bool,
-    pub provider: Option<ProviderKind>,
-    pub model: Option<String>,
-    pub vision: bool,
-    pub context_window: Option<u32>,
+    /// The models users may choose — the default among them. Empty while the assistant is off.
+    pub models: Vec<ModelChoice>,
+    /// The id of the model a request naming none runs on; `None` while the assistant is off.
+    pub default_model: Option<String>,
 }
 
 /// The assistant: one per deployment, cheap to clone.
@@ -202,13 +200,15 @@ impl Assistant {
         self.inner.sessions.delete(principal, session_id).await
     }
 
-    /// Fold a session's context now, between turns.
+    /// Fold a session's context now, between turns, for the model its next turn runs on (the
+    /// one `model` names, or the default).
     pub async fn compact(
         &self,
         principal: &Principal,
         session_id: &str,
+        model: Option<&str>,
     ) -> Result<Compaction, CompactError> {
-        sessions::compact(&self.inner, principal, session_id).await
+        sessions::compact(&self.inner, principal, session_id, model).await
     }
 
     /// Stop the session's turn `message_id` started, on whichever replica runs it — `Idle` when
@@ -233,23 +233,13 @@ impl Assistant {
         sessions::answer(&self.inner, principal, session_id, interaction_id, answer).await
     }
 
-    /// Whether the assistant answers now, and with which model.
+    /// Whether the assistant answers now, and with which models.
     pub async fn status(&self) -> Result<Status, StoreError> {
-        Ok(match self.inner.providers.effective().await? {
-            Some(config) => Status {
-                enabled: true,
-                provider: Some(config.kind),
-                vision: config.profile.supports_vision,
-                context_window: Some(config.profile.window),
-                model: Some(config.model),
-            },
-            None => Status {
-                enabled: false,
-                provider: None,
-                model: None,
-                vision: false,
-                context_window: None,
-            },
+        let catalog = self.inner.providers.catalog().await?;
+        Ok(Status {
+            enabled: catalog.default_id().is_some(),
+            default_model: catalog.default_id().map(str::to_owned),
+            models: catalog.choices(),
         })
     }
 

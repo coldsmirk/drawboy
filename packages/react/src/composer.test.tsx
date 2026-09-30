@@ -7,7 +7,7 @@ import "@testing-library/jest-dom/vitest";
 import { describe, expect, it } from "vitest";
 
 import { Composer } from "./composer";
-import { fakeClient, renderWithAssistant, STATUS } from "./testing";
+import { fakeClient, FLASH, PRO, renderWithAssistant, STATUS } from "./testing";
 
 function input(): HTMLTextAreaElement {
   return screen.getByRole("textbox");
@@ -133,7 +133,7 @@ describe("Composer", () => {
   it("holds overlapping image intakes to the server's count limit together", async () => {
     const client = fakeClient({}, {
       ...STATUS,
-      vision: true,
+      models: [{ ...PRO, vision: true }],
       limits: { ...STATUS.limits, max_attachments: 2 }
     });
 
@@ -166,5 +166,28 @@ describe("Composer", () => {
     });
 
     expect(await screen.findByText("The current model does not accept images.")).toBeInTheDocument();
+  });
+
+  it("holds images the model picked after them cannot read", async () => {
+    const client = fakeClient({}, { ...STATUS, models: [PRO, FLASH] });
+
+    renderWithAssistant(<Composer />, client);
+    await screen.findByPlaceholderText(/Ask something/);
+    act(() => client.selectModel(FLASH.id));
+
+    const zone = document.querySelector(".drawboy-composer-zone") as HTMLElement;
+
+    fireEvent.drop(zone, { dataTransfer: { files: [gif("a.gif")], types: ["Files"] } });
+    expect(await screen.findByRole("button", { name: "Remove image" })).toBeInTheDocument();
+
+    // Back to a model that reads no images: the image stays, the send waits.
+    act(() => client.selectModel(null));
+    expect(await screen.findByText("The current model does not accept images.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove image" }));
+    type("fine");
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(client.sent).toEqual(["fine"]);
   });
 });

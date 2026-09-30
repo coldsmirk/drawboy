@@ -254,10 +254,23 @@ async fn the_rest_surface_is_pinned() {
     .await
     .expect("the card was answered");
     record("answer.json", answer);
+    // The operator offers a second model; the next turn runs on it.
+    let offered = http
+        .put(format!("{base}/admin/config/offered"))
+        .json(&json!({ "models": [{ "provider": "deepseek", "model": "deepseek-v4-flash", "label": "Flash" }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(offered.status(), 200);
     converse(
         &http,
         &base,
-        json!({ "session_id": "session-1", "message_id": "message-2", "message": "Now write at length" }),
+        json!({
+            "session_id": "session-1",
+            "message_id": "message-2",
+            "message": "Now write at length",
+            "model": "deepseek/deepseek-v4-flash"
+        }),
         None,
     )
     .await;
@@ -272,6 +285,7 @@ async fn the_rest_surface_is_pinned() {
     record("session_since.json", turn);
     let compaction: Value = http
         .post(format!("{base}/assistant/sessions/session-1/compact"))
+        .json(&json!({ "model": "deepseek/deepseek-v4-flash" }))
         .send()
         .await
         .unwrap()

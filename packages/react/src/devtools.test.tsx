@@ -47,6 +47,7 @@ function detail(messages: UiMessage[]): SessionDetail {
     turn_active: false,
     turn_message_id: null,
     last_message_id: "m1",
+    model: "deepseek/deepseek-v4-pro",
     messages,
     context: {
       tokens: null,

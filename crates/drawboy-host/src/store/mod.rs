@@ -12,7 +12,9 @@ mod usage;
 use std::time::Duration;
 
 pub use memories::{InsertOutcome, MemoryRecord, MemoryStore, NewMemory};
-pub use providers::{AssistantState, KeyUpdate, ProviderRecord, ProviderStore, ProviderUpdate};
+pub use providers::{
+    AssistantState, KeyUpdate, OfferedModel, ProviderRecord, ProviderStore, ProviderUpdate,
+};
 pub use relay::{LocalRelay, Published, Relay, RelayedAnswer};
 pub use sessions::{
     CancelOutcome, ClaimOutcome, ClaimRequest, CompleteOutcome, DeleteOutcome, FoldRow, Lease,

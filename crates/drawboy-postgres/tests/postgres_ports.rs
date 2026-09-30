@@ -30,6 +30,7 @@ const TABLES: &[&str] = &[
     "drawboy_entries",
     "drawboy_folds",
     "drawboy_sessions",
+    "drawboy_offered_models",
     "drawboy_providers",
     "drawboy_settings",
     "drawboy_memories",
@@ -83,7 +84,7 @@ async fn migrations_apply_once_and_refuse_a_changed_history() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(applied, 1);
+    assert_eq!(applied, 2);
     sqlx::query("UPDATE drawboy_schema_migrations SET checksum = 'tampered' WHERE version = 1")
         .execute(&pool)
         .await

@@ -46,7 +46,8 @@ names survive wherever the general concept is unchanged.
 - Playground (the dev verification bench — see DESIGN.md §9): `cargo run -p
   drawboy-playground-host` (127.0.0.1:8940) + `pnpm --filter drawboy-playground-app dev`
   (localhost:5340). Offline by default (mock-director scenario library covering every protocol
-  state); `DRAWBOY_*` env switches to a real provider, `DRAWBOY_PLAYGROUND_DATABASE_URL` (name
+  state; two models offered, so the model picker has a choice); `DRAWBOY_*` env switches to a
+  real provider, `DRAWBOY_PLAYGROUND_DATABASE_URL` (name
   must end `_test`) switches to the Postgres stores + NOTIFY relay. Its Devtools switch shows the
   frame log and the view-vs-server parity check.
 - Evals: `DRAWBOY_PROVIDER=… DRAWBOY_API_KEY=… cargo run -p drawboy-evals [-- FILTER…]` (`--list`

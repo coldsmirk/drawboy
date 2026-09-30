@@ -1,10 +1,11 @@
-//! The provider port over `drawboy_providers` and the `assistant_state` key of
-//! `drawboy_settings`.
+//! The provider port over `drawboy_providers`, `drawboy_offered_models`, and the
+//! `assistant_state` key of `drawboy_settings`.
 
 use async_trait::async_trait;
-use drawboy::ModelSettings;
+use drawboy::{ModelFacts, ModelSettings};
 use drawboy_host::store::{
-    AssistantState, KeyUpdate, ProviderRecord, ProviderStore, ProviderUpdate, StoreError,
+    AssistantState, KeyUpdate, OfferedModel, ProviderRecord, ProviderStore, ProviderUpdate,
+    StoreError,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgRow;
@@ -170,6 +171,55 @@ impl ProviderStore for PostgresProviderStore {
         .await
         .map_err(store_error)?;
         transaction.commit().await.map_err(store_error)?;
+        // The provider's offered models went with it (ON DELETE CASCADE).
         Ok(deleted)
+    }
+
+    async fn offered(&self) -> Result<Vec<OfferedModel>, StoreError> {
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT provider, model, label, facts::text FROM drawboy_offered_models \
+             ORDER BY position",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(store_error)?;
+        rows.into_iter()
+            .map(|(provider, model, label, facts)| {
+                let facts: ModelFacts = serde_json::from_str(&facts)
+                    .map_err(|error| corrupt("offered model", error))?;
+                Ok(OfferedModel {
+                    provider,
+                    model,
+                    label,
+                    facts,
+                })
+            })
+            .collect()
+    }
+
+    async fn set_offered(&self, models: &[OfferedModel]) -> Result<(), StoreError> {
+        // One transaction: a refused entry (an unknown provider, a pair offered twice) rolls the
+        // whole list back.
+        let mut transaction = self.pool.begin().await.map_err(store_error)?;
+        sqlx::query("DELETE FROM drawboy_offered_models")
+            .execute(&mut *transaction)
+            .await
+            .map_err(store_error)?;
+        for (position, offered) in models.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO drawboy_offered_models (provider, model, label, facts, position) \
+                 VALUES ($1, $2, $3, $4::json, $5)",
+            )
+            .bind(&offered.provider)
+            .bind(&offered.model)
+            .bind(&offered.label)
+            .bind(serde_json::to_string(&offered.facts).expect("model facts always serialize"))
+            .bind(i32::try_from(position).unwrap_or(i32::MAX))
+            .execute(&mut *transaction)
+            .await
+            .map_err(store_error)?;
+        }
+        transaction.commit().await.map_err(store_error)?;
+        Ok(())
     }
 }

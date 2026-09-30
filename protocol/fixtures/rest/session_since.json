@@ -31,6 +31,7 @@
       "role": "assistant"
     }
   ],
+  "model": "deepseek/deepseek-v4-flash",
   "since": 4,
   "title": "Save a note called Hello",
   "turn_active": false,

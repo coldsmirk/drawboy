@@ -1,11 +1,11 @@
-//! Provider configurations and the assistant's selection state.
+//! Provider configurations, the assistant's selection state, and the models offered to users.
 //!
 //! Configuration is runtime state: read from the store at every use, never cached, so replicas
 //! cannot disagree and a settings save needs no propagation.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use drawboy::ModelSettings;
+use drawboy::{ModelFacts, ModelSettings};
 
 use super::StoreError;
 
@@ -49,6 +49,19 @@ pub struct ProviderUpdate {
     pub settings: ModelSettings,
 }
 
+/// One model the operator offers users besides the default. It rides a stored provider
+/// configuration — that provider's endpoint, key, and settings — and goes with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferedModel {
+    /// The provider id ([`drawboy::ProviderKind::id`]).
+    pub provider: String,
+    pub model: String,
+    /// What users see.
+    pub label: String,
+    /// What the provider reported about this model when the list was saved.
+    pub facts: ModelFacts,
+}
+
 /// Provider configurations plus the selection state.
 #[async_trait]
 pub trait ProviderStore: Send + Sync {
@@ -63,7 +76,12 @@ pub trait ProviderStore: Send + Sync {
         provider: &str,
         update: &ProviderUpdate,
     ) -> Result<ProviderRecord, StoreError>;
-    /// Delete a provider's configuration, clearing the active pointer when it named it.
-    /// `false` when there was none.
+    /// Delete a provider's configuration, clearing the active pointer when it named it and
+    /// withdrawing the models offered on it. `false` when there was none.
     async fn delete(&self, provider: &str) -> Result<bool, StoreError>;
+    /// The offered models, in the operator's order.
+    async fn offered(&self) -> Result<Vec<OfferedModel>, StoreError>;
+    /// Replace the offered models, keeping their order. Every entry names a stored provider and
+    /// a (provider, model) pair appears once — `Permanent` otherwise, and nothing changes.
+    async fn set_offered(&self, models: &[OfferedModel]) -> Result<(), StoreError>;
 }

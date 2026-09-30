@@ -21,9 +21,9 @@ use crate::runtime::RelaySink;
 use crate::store::{
     AssistantState, CancelOutcome, ClaimOutcome, ClaimRequest, CompleteOutcome, DeleteOutcome,
     FoldRow, InsertOutcome, KeyUpdate, Lease, LeaseStatus, MemoryRecord, MemoryStore, NewMemory,
-    NewSession, ProviderRecord, ProviderStore, ProviderUpdate, Published, Relay, RelayedAnswer,
-    SessionCursor, SessionMeta, SessionRead, SessionSearchHit, SessionStart, SessionStore,
-    SessionSummary, StoreError, TurnCommit, UsageRecord, UsageRecorder,
+    NewSession, OfferedModel, ProviderRecord, ProviderStore, ProviderUpdate, Published, Relay,
+    RelayedAnswer, SessionCursor, SessionMeta, SessionRead, SessionSearchHit, SessionStart,
+    SessionStore, SessionSummary, StoreError, TurnCommit, UsageRecord, UsageRecorder,
 };
 
 /// One session's state.
@@ -401,6 +401,7 @@ pub struct InMemoryProviderStore {
 struct ProviderState {
     assistant: Option<AssistantState>,
     providers: HashMap<String, ProviderRecord>,
+    offered: Vec<OfferedModel>,
 }
 
 impl InMemoryProviderStore {
@@ -486,7 +487,39 @@ impl ProviderStore for InMemoryProviderStore {
         {
             assistant.active_provider = None;
         }
+        state.offered.retain(|offered| offered.provider != provider);
         Ok(removed)
+    }
+
+    async fn offered(&self) -> Result<Vec<OfferedModel>, StoreError> {
+        Ok(self
+            .state
+            .lock()
+            .expect("provider store poisoned")
+            .offered
+            .clone())
+    }
+
+    async fn set_offered(&self, models: &[OfferedModel]) -> Result<(), StoreError> {
+        let mut state = self.state.lock().expect("provider store poisoned");
+        for (index, offered) in models.iter().enumerate() {
+            if !state.providers.contains_key(&offered.provider) {
+                return Err(StoreError::Permanent(format!(
+                    "provider '{}' has no stored configuration",
+                    offered.provider
+                )));
+            }
+            if models[..index].iter().any(|earlier| {
+                earlier.provider == offered.provider && earlier.model == offered.model
+            }) {
+                return Err(StoreError::Permanent(format!(
+                    "'{}/{}' is offered twice",
+                    offered.provider, offered.model
+                )));
+            }
+        }
+        state.offered = models.to_vec();
+        Ok(())
     }
 }
 

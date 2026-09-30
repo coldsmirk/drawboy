@@ -1,9 +1,10 @@
-// The operator's model switcher: a modal listing every configured provider so an operator can
-// flip which one answers without leaving the conversation. Selecting switches the deployment's
-// active provider — operator territory, so the switcher talks to the admin mount through an
-// AdminClient the host hands over only to operators; configuration itself (adding a provider,
-// editing keys) is the host's settings surface — only providers that already hold a config
-// appear here.
+// The operator's default-model switcher: a modal listing every configured provider so an operator
+// can flip which one answers by default without leaving the conversation. Selecting switches the
+// deployment's active provider — for every user who has not picked another model — so it is
+// operator territory: the switcher talks to the admin mount through an AdminClient the host
+// hands over only to operators. Configuration itself (adding a provider, editing keys, the
+// models offered to users) is the host's settings surface — only providers that already hold a
+// config appear here.
 
 import type { AdminClient, ConfigResponse } from "@coldsmirk/drawboy-core";
 import type { ReactNode } from "react";
@@ -186,33 +187,4 @@ export function ModelSwitcher({
       </Stack>
     </Modal>
   );
-}
-
-/**
- * The composer-side chip naming the model that answers; with `onClick` (an operator's panel),
- * it opens the switcher.
- */
-export function ModelChip({ model, onClick }: { model: string; onClick?: () => void }) {
-  const locale = useAssistantLocale();
-  const face = (
-    <>
-      <IconCpu className="drawboy-shrink0" size={13} />
-
-      <Text c="dimmed" className="drawboy-mono drawboy-truncate" size="xs">
-        {model}
-      </Text>
-    </>
-  );
-
-  return onClick
-    ? (
-        <UnstyledButton
-          aria-label={`${locale.modelSwitcherTitle}: ${model}`}
-          className="drawboy-model-chip"
-          onClick={onClick}
-        >
-          {face}
-        </UnstyledButton>
-      )
-    : <div className="drawboy-model-chip drawboy-model-chip-static">{face}</div>;
 }

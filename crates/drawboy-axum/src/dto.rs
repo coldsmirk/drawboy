@@ -12,8 +12,8 @@ use drawboy::{
 };
 use drawboy_host::store::MemoryRecord;
 use drawboy_host::{
-    Attachment, ChatRequest, Compaction, ConnectionTest, ContextGauge, Limits, ProviderDraft,
-    ProviderOverview, SessionCursor, SessionSummary, SessionView, Status,
+    Attachment, ChatRequest, Compaction, ConnectionTest, ContextGauge, Limits, OfferDraft,
+    ProviderDraft, ProviderOverview, SessionCursor, SessionSummary, SessionView, Status,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,6 +32,8 @@ pub(crate) struct ChatBody {
     #[serde(default)]
     context: Option<Value>,
     message_id: Option<String>,
+    /// A model choice id (`provider/model`); absent = the default.
+    model: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -56,8 +58,17 @@ impl From<ChatBody> for ChatRequest {
                 .collect(),
             context: body.context,
             message_id: body.message_id,
+            model: body.model,
         }
     }
+}
+
+/// `POST /sessions/{id}/compact` (optional): the model the fold is for — the one the session's
+/// next turn runs on; absent = the default.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CompactBody {
+    pub(crate) model: Option<String>,
 }
 
 /// `POST /sessions/{id}/cancel`: the turn to stop, named by the message that started it.
@@ -164,6 +175,7 @@ pub(crate) struct SessionDetail {
     turn_active: bool,
     turn_message_id: Option<String>,
     last_message_id: Option<String>,
+    model: Option<String>,
     messages: Vec<UiMessage>,
     context: Gauge,
 }
@@ -180,6 +192,7 @@ impl From<SessionView> for SessionDetail {
             turn_active: view.turn_active,
             turn_message_id: view.turn_message_id,
             last_message_id: view.last_message_id,
+            model: view.model,
             messages: view.messages,
             context: view.context.into(),
         }
@@ -208,11 +221,20 @@ impl From<Compaction> for CompactionBody {
 #[derive(Serialize)]
 pub(crate) struct StatusBody {
     enabled: bool,
-    provider: Option<&'static str>,
-    model: Option<String>,
-    vision: bool,
-    context_window: Option<u32>,
+    models: Vec<ModelChoiceBody>,
+    default_model: Option<String>,
     limits: LimitsBody,
+}
+
+/// One model users may choose.
+#[derive(Serialize)]
+struct ModelChoiceBody {
+    id: String,
+    label: String,
+    provider: &'static str,
+    model: String,
+    vision: bool,
+    context_window: u32,
 }
 
 /// What a client checks before sending, so a refusal it could foresee never happens.
@@ -228,10 +250,19 @@ impl StatusBody {
     pub(crate) fn new(status: Status, limits: &Limits) -> Self {
         Self {
             enabled: status.enabled,
-            provider: status.provider.map(ProviderKind::id),
-            model: status.model,
-            vision: status.vision,
-            context_window: status.context_window,
+            models: status
+                .models
+                .into_iter()
+                .map(|choice| ModelChoiceBody {
+                    id: choice.id,
+                    label: choice.label,
+                    provider: choice.kind.id(),
+                    model: choice.model,
+                    vision: choice.vision,
+                    context_window: choice.context_window,
+                })
+                .collect(),
+            default_model: status.default_model,
             limits: LimitsBody {
                 max_message_chars: limits.max_message_chars,
                 max_attachments: limits.max_attachments,
@@ -249,6 +280,7 @@ pub(crate) struct ConfigBody {
     enabled: bool,
     active: Option<&'static str>,
     configs: BTreeMap<&'static str, ProviderConfigBody>,
+    offered: Vec<OfferedBody>,
     /// Why the saved model's facts could not be measured (a save's answer only).
     #[serde(skip_serializing_if = "Option::is_none")]
     probe_error: Option<String>,
@@ -290,9 +322,30 @@ impl ConfigBody {
                     )
                 })
                 .collect(),
+            offered: overview
+                .offered
+                .into_iter()
+                .map(|offered| OfferedBody {
+                    id: offered.id,
+                    provider: offered.kind.id(),
+                    model: offered.model,
+                    label: offered.label,
+                    profile: offered.profile,
+                })
+                .collect(),
             probe_error,
         }
     }
+}
+
+/// One offered model, resolved on its provider's configuration.
+#[derive(Serialize)]
+struct OfferedBody {
+    id: String,
+    provider: &'static str,
+    model: String,
+    label: String,
+    profile: ModelProfile,
 }
 
 #[derive(Serialize)]
@@ -362,6 +415,37 @@ pub(crate) fn provider_kind(id: &str) -> Result<ProviderKind, ApiError> {
             known.join(", ")
         ))
     })
+}
+
+/// `PUT /config/offered`: the whole list, in order.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OfferBody {
+    models: Vec<OfferEntryBody>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfferEntryBody {
+    provider: String,
+    model: String,
+    #[serde(default)]
+    label: String,
+}
+
+impl OfferBody {
+    pub(crate) fn drafts(self) -> Result<Vec<OfferDraft>, ApiError> {
+        self.models
+            .into_iter()
+            .map(|entry| {
+                Ok(OfferDraft {
+                    kind: provider_kind(&entry.provider)?,
+                    model: entry.model,
+                    label: entry.label,
+                })
+            })
+            .collect()
+    }
 }
 
 /// `PUT /config/state`.

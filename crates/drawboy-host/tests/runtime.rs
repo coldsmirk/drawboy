@@ -12,7 +12,8 @@ use drawboy::mock::{
 };
 use drawboy::{
     AbortReason, AssistantConfig, FinishReason, Frame, InteractionAnswer, MemoryKind, MemoryScope,
-    ModelSettings, RequestPurpose, StoredEntry, Tool, ToolContext, ToolEffect, ToolSet, UiMessage,
+    ModelSettings, ProviderKind, RequestPurpose, StoredEntry, Tool, ToolContext, ToolEffect,
+    ToolSet, UiMessage,
 };
 use drawboy_host::in_memory::{
     InMemoryMemoryStore, InMemoryProviderStore, InMemoryRelay, InMemorySessionStore, InMemoryUsage,
@@ -22,9 +23,9 @@ use drawboy_host::store::{
     TurnCommit,
 };
 use drawboy_host::{
-    AnswerOutcome, Assistant, CancelOutcome, ChatRequest, DeleteOutcome, Host, LeaseConfig,
-    MemoryDraft, MemoryTools, Principal, ProviderDraft, SessionError, TurnContext, TurnRefusal,
-    TurnStream,
+    AnswerOutcome, Assistant, CancelOutcome, ChatRequest, CompactError, DeleteOutcome, Host,
+    LeaseConfig, MemoryDraft, MemoryTools, OfferDraft, Principal, ProviderDraft, ProviderError,
+    SessionError, TurnContext, TurnRefusal, TurnStream,
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
@@ -877,7 +878,10 @@ async fn a_manual_compaction_folds_and_reads_back_with_its_seam() {
         session_id = Some(session_of(&converse(&assistant, request).await));
     }
     let session_id = session_id.unwrap();
-    let compaction = assistant.compact(&alice(), &session_id).await.unwrap();
+    let compaction = assistant
+        .compact(&alice(), &session_id, None)
+        .await
+        .unwrap();
     assert!(compaction.compacted);
     assert_eq!(
         compaction.memo.as_deref(),
@@ -1003,5 +1007,289 @@ async fn provider_settings_resolve_with_their_facts() {
     assert!(
         view.has_api_key,
         "the stored key stays for its own endpoint"
+    );
+}
+
+fn offer(model: &str, label: &str) -> OfferDraft {
+    OfferDraft {
+        kind: ProviderKind::Deepseek,
+        model: model.to_owned(),
+        label: label.to_owned(),
+    }
+}
+
+fn choosing(request: ChatRequest, model: &str) -> ChatRequest {
+    ChatRequest {
+        model: Some(model.to_owned()),
+        ..request
+    }
+}
+
+/// A model no data layer knows: it resolves to the provider's conservative default window.
+const UNKNOWN_MODEL: &str = "deepseek-tiny";
+
+#[tokio::test]
+async fn the_status_offers_the_default_beside_the_operators_models() {
+    let (_provider, config) = start_mock(Vec::new()).await;
+    let assistant = Deployment::default().replica(&config);
+    let status = assistant.status().await.unwrap();
+    assert!(status.enabled);
+    assert_eq!(
+        status.default_model.as_deref(),
+        Some("deepseek/deepseek-v4-pro")
+    );
+    assert_eq!(status.models.len(), 1, "nothing offered: the default alone");
+    assert_eq!(
+        status.models[0].label, "deepseek-v4-pro",
+        "an unlabelled default reads as its model id"
+    );
+
+    assistant
+        .providers()
+        .offer(vec![offer(UNKNOWN_MODEL, "Tiny")])
+        .await
+        .unwrap();
+    let status = assistant.status().await.unwrap();
+    let listed: Vec<(&str, &str)> = status
+        .models
+        .iter()
+        .map(|choice| (choice.id.as_str(), choice.label.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("deepseek/deepseek-v4-pro", "deepseek-v4-pro"),
+            ("deepseek/deepseek-tiny", "Tiny"),
+        ],
+        "a default the operator did not list comes first"
+    );
+    assert_eq!(
+        status.models[1].context_window,
+        ProviderKind::Deepseek.profile().default_context_window,
+        "each model resolves its own profile"
+    );
+
+    assistant
+        .providers()
+        .offer(vec![
+            offer(UNKNOWN_MODEL, "Tiny"),
+            offer("deepseek-v4-pro", "Deep"),
+        ])
+        .await
+        .unwrap();
+    let status = assistant.status().await.unwrap();
+    let labels: Vec<&str> = status
+        .models
+        .iter()
+        .map(|choice| choice.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        ["Tiny", "Deep"],
+        "a listed default takes its place and its label"
+    );
+    assert_eq!(
+        status.default_model.as_deref(),
+        Some("deepseek/deepseek-v4-pro")
+    );
+
+    assistant
+        .providers()
+        .set_state(Some(false), None)
+        .await
+        .unwrap();
+    let status = assistant.status().await.unwrap();
+    assert!(!status.enabled);
+    assert!(status.models.is_empty(), "switched off: nothing to choose");
+    assert_eq!(status.default_model, None);
+}
+
+#[tokio::test]
+async fn a_turn_runs_on_the_model_it_names_and_the_session_remembers_it() {
+    let (provider, config) = start_mock(vec![reply("Tiny."), reply("Default.")]).await;
+    let deployment = Deployment::default();
+    let assistant = deployment.replica(&config);
+    assistant
+        .providers()
+        .offer(vec![offer(UNKNOWN_MODEL, "Tiny")])
+        .await
+        .unwrap();
+
+    let first = converse(&assistant, choosing(say("hi"), "deepseek/deepseek-tiny")).await;
+    assert_eq!(finish_of(&first), FinishReason::Stop);
+    let session_id = session_of(&first);
+    assert_eq!(
+        provider.requests().await[0]["model"],
+        UNKNOWN_MODEL,
+        "the turn ran on the model it named"
+    );
+    let view = assistant.session(&alice(), &session_id, 0).await.unwrap();
+    assert_eq!(view.model.as_deref(), Some("deepseek/deepseek-tiny"));
+    assert_eq!(
+        view.context.window,
+        Some(ProviderKind::Deepseek.profile().default_context_window),
+        "the gauge measures against the model the session continues on"
+    );
+    assert!(
+        deployment
+            .usage
+            .records()
+            .iter()
+            .all(|record| record.model == UNKNOWN_MODEL),
+        "usage is recorded against the model that ran"
+    );
+
+    // A turn naming no model runs on the default, and the session follows it.
+    converse(&assistant, say_in(&session_id, "again")).await;
+    assert_eq!(provider.requests().await[1]["model"], "deepseek-v4-pro");
+    let view = assistant.session(&alice(), &session_id, 0).await.unwrap();
+    assert_eq!(view.model.as_deref(), Some("deepseek/deepseek-v4-pro"));
+    assert_eq!(view.context.window, Some(1_000_000));
+}
+
+#[tokio::test]
+async fn a_model_nobody_offers_is_refused_before_the_turn_exists() {
+    let (provider, config) = start_mock(vec![reply("never")]).await;
+    let assistant = Deployment::default().replica(&config);
+    assert!(matches!(
+        assistant
+            .start_turn(&alice(), choosing(say("hi"), "deepseek/deepseek-v4-flash"))
+            .await,
+        Err(TurnRefusal::ModelUnavailable(id)) if id == "deepseek/deepseek-v4-flash"
+    ));
+    // Withdrawn after a client read the status: refused the same way.
+    assistant
+        .providers()
+        .offer(vec![offer("deepseek-v4-flash", "Fast")])
+        .await
+        .unwrap();
+    assistant.providers().offer(Vec::new()).await.unwrap();
+    assert!(matches!(
+        assistant
+            .start_turn(
+                &alice(),
+                choosing(say_in("s1", "hi"), "deepseek/deepseek-v4-flash")
+            )
+            .await,
+        Err(TurnRefusal::ModelUnavailable(_))
+    ));
+    assert_eq!(provider.calls(), 0, "nothing reached the provider");
+    assert!(
+        matches!(
+            assistant.session(&alice(), "s1", 0).await,
+            Err(SessionError::NotFound)
+        ),
+        "nothing was recorded"
+    );
+}
+
+#[tokio::test]
+async fn a_manual_compaction_folds_for_the_model_it_names() {
+    let long = "x".repeat(20_000);
+    let mut responses: Vec<ScriptedResponse> = (0..4).map(|_| reply(&long)).collect();
+    responses.push(completion("They wrote four long notes."));
+    let (provider, config) = start_mock(responses).await;
+    let assistant = Deployment::default().replica(&config);
+    assistant
+        .providers()
+        .offer(vec![offer(UNKNOWN_MODEL, "Tiny")])
+        .await
+        .unwrap();
+    let mut session_id: Option<String> = None;
+    for _ in 0..4 {
+        let request = match &session_id {
+            Some(id) => say_in(id, &long),
+            None => say(&long),
+        };
+        session_id = Some(session_of(&converse(&assistant, request).await));
+    }
+    let session_id = session_id.unwrap();
+    assert!(matches!(
+        assistant
+            .compact(&alice(), &session_id, Some("deepseek/nowhere"))
+            .await,
+        Err(CompactError::ModelUnavailable(_))
+    ));
+    let compaction = assistant
+        .compact(&alice(), &session_id, Some("deepseek/deepseek-tiny"))
+        .await
+        .unwrap();
+    assert!(compaction.compacted);
+    assert_eq!(
+        compaction.context.window,
+        Some(ProviderKind::Deepseek.profile().default_context_window),
+        "the fold is sized for the model it names"
+    );
+    assert_eq!(
+        provider.requests().await.last().unwrap()["model"],
+        UNKNOWN_MODEL,
+        "and that model writes the memo"
+    );
+}
+
+#[tokio::test]
+async fn an_offer_names_usable_providers_once() {
+    let (_provider, config) = start_mock(Vec::new()).await;
+    let assistant = Deployment::default().replica(&config);
+    let refused = async |drafts: Vec<OfferDraft>| {
+        matches!(
+            assistant.providers().offer(drafts).await,
+            Err(ProviderError::Invalid(_))
+        )
+    };
+    assert!(
+        refused(vec![OfferDraft {
+            kind: ProviderKind::Anthropic,
+            model: "claude-fable-5-1".to_owned(),
+            label: String::new(),
+        }])
+        .await,
+        "a provider with no configuration"
+    );
+    assert!(
+        refused(vec![offer("  ", "Blank")]).await,
+        "a blank model id"
+    );
+    assert!(
+        refused(vec![
+            offer("deepseek-v4-flash", "A"),
+            offer("deepseek-v4-flash", "B")
+        ])
+        .await,
+        "a model offered twice"
+    );
+    assistant
+        .providers()
+        .save(ProviderDraft {
+            kind: ProviderKind::Openai,
+            api_key: Some(String::new()),
+            model: String::new(),
+            base_url: String::new(),
+            context_window: None,
+            vision: false,
+            reasoning_effort: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        refused(vec![OfferDraft {
+            kind: ProviderKind::Openai,
+            model: "gpt-5.6".to_owned(),
+            label: String::new(),
+        }])
+        .await,
+        "a provider that has no key"
+    );
+    let saved = assistant
+        .providers()
+        .offer(vec![offer(" deepseek-v4-flash ", "  ")])
+        .await
+        .unwrap();
+    assert_eq!(saved.probe_error, None, "DeepSeek reports nothing to probe");
+    let offered = &saved.overview.offered[0];
+    assert_eq!(offered.id, "deepseek/deepseek-v4-flash");
+    assert_eq!(
+        offered.label, "deepseek-v4-flash",
+        "a blank label is the model id"
     );
 }

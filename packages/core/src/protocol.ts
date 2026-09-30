@@ -187,6 +187,10 @@ export interface ChatRequest {
   attachments?: ChatAttachment[];
   context?: unknown;
   message_id?: string;
+  /**
+   * A {@link ModelChoice} id; absent = the default.
+   */
+  model?: string;
 }
 
 /**
@@ -240,8 +244,21 @@ export interface SessionDetail {
   turn_active: boolean;
   turn_message_id: string | null;
   last_message_id: string | null;
+  /**
+   * The {@link ModelChoice} id the latest reply among `messages` ran on — offered or not any
+   * longer; `null` when the read holds no reply.
+   */
+  model: string | null;
   messages: UiMessage[];
   context: SessionContext;
+}
+
+/**
+ * `POST /sessions/{id}/compact` (optional): the model the fold is for — the one the session's
+ * next turn runs on; absent = the default.
+ */
+export interface CompactRequest {
+  model?: string;
 }
 
 /**
@@ -294,14 +311,34 @@ export interface PendingInteraction {
 }
 
 /**
- * `GET /status`.
+ * One model users may choose: the deployment's default, or one the operator offers beside it.
+ */
+export interface ModelChoice {
+  /**
+   * `provider/model` — what a request names.
+   */
+  id: string;
+  /**
+   * What users see: the operator's label, or the model id.
+   */
+  label: string;
+  provider: string;
+  model: string;
+  /**
+   * Whether the model accepts images.
+   */
+  vision: boolean;
+  context_window: number;
+}
+
+/**
+ * `GET /status`: whether the assistant answers, the models users may choose (empty while it is
+ * off), the one a request naming none runs on, and the limits checked before sending.
  */
 export interface AssistantStatus {
   enabled: boolean;
-  provider: string | null;
-  model: string | null;
-  vision: boolean;
-  context_window: number | null;
+  models: ModelChoice[];
+  default_model: string | null;
   limits: ClientLimits;
 }
 
@@ -404,9 +441,34 @@ export interface ConfigResponse {
   active: string | null;
   configs: Record<string, ProviderConfig>;
   /**
+   * The models offered to users beside the default, in order.
+   */
+  offered: OfferedModel[];
+  /**
    * Why a save could not measure the model's facts (the save stands).
    */
   probe_error?: string;
+}
+
+/**
+ * One model offered to users (admin), resolved on its provider's configuration.
+ */
+export interface OfferedModel {
+  id: string;
+  provider: string;
+  model: string;
+  label: string;
+  profile: ModelProfile;
+}
+
+/**
+ * `PUT /config/offered` (admin): one entry of the whole list — a model on a configured provider,
+ * and what users see (absent or empty = the model id).
+ */
+export interface OfferDraft {
+  provider: string;
+  model: string;
+  label?: string;
 }
 
 /**

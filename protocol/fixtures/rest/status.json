@@ -1,5 +1,5 @@
 {
-  "context_window": 1000000,
+  "default_model": "deepseek/deepseek-v4-pro",
   "enabled": true,
   "limits": {
     "max_answer_bytes": 6000,
@@ -7,7 +7,22 @@
     "max_attachments": 8,
     "max_message_chars": 32000
   },
-  "model": "deepseek-v4-pro",
-  "provider": "deepseek",
-  "vision": false
+  "models": [
+    {
+      "context_window": 1000000,
+      "id": "deepseek/deepseek-v4-pro",
+      "label": "deepseek-v4-pro",
+      "model": "deepseek-v4-pro",
+      "provider": "deepseek",
+      "vision": false
+    },
+    {
+      "context_window": 1000000,
+      "id": "deepseek/deepseek-v4-flash",
+      "label": "Flash",
+      "model": "deepseek-v4-flash",
+      "provider": "deepseek",
+      "vision": true
+    }
+  ]
 }

@@ -142,7 +142,11 @@ pub trait ProviderStore: Send + Sync {
     async fn list(&self) -> Result<Vec<ProviderRecord>, StoreError>;
     async fn get(&self, provider: &str) -> Result<Option<ProviderRecord>, StoreError>;
     async fn put(&self, provider: &str, update: &ProviderUpdate) -> Result<ProviderRecord, StoreError>;
+    /// Also clears the active pointer when it named the provider, and withdraws its offered models.
     async fn delete(&self, provider: &str) -> Result<bool, StoreError>;
+    async fn offered(&self) -> Result<Vec<OfferedModel>, StoreError>;          // in order
+    /// Whole-list replace: every entry names a stored provider, each (provider, model) once.
+    async fn set_offered(&self, models: &[OfferedModel]) -> Result<(), StoreError>;
 }
 
 #[async_trait]
@@ -177,7 +181,8 @@ pub trait UsageRecorder: Send + Sync {
 
 `ProviderRecord` carries the key as entered (never returned by any API), the model, the base URL,
 and `ModelSettings` (the operator's window/vision/effort overrides plus the provider's measured
-`ModelFacts`). `LocalRelay` and `NoUsage` are the single-replica / no-accounting defaults.
+`ModelFacts`). An `OfferedModel` is a model users may choose beside the default: its provider, the
+model id, the label users see, and the `ModelFacts` measured when the list was saved. `LocalRelay` and `NoUsage` are the single-replica / no-accounting defaults.
 
 ## 5. The host seam
 
@@ -319,6 +324,9 @@ heddle**.
 | `Conversation` (the virtualized transcript) | `Conversation` (scroll container) + `MessageList` (content) | Virtualization makes the scroll container and the list one concern: the virtualizer needs the scroll element, owns the follow-to-bottom, and measures every message — split across two components, both followed the tail and fought over it. |
 | `AssistantDevtools` / `subscribeFrames` / `readSession` | `DevtoolsPanel`, `FrameInspector`; an `onFrame` adapter option | The devtools are one more compound over the same client: the frame log is a subscription (attached by whatever mounts it, no host wiring), and the parity check reads the server's record past the session cache, as reconciliation does. |
 | `handedBack` / `takeHandedBack` | `cancel()` resolving to the withdrawn queue; an `onHandBack` adapter callback | Messages come back to the user from four places (a stop's withdrawn queue, a direct or a queued send rolled back, a view left with a queue); one state field the composer drains covers all four, at once and in order — a promise covered one, late. |
+| `ModelChoice` / choice id `provider/model` | `model` alone; minted choice ids; operator slugs (`fast`, `deep`) | What a user picks among, named by its provider and model id: unambiguous across providers, stable while the model is offered, and derivable from a transcript entry's `Origin` — so a conversation's last model is read from its record, not stored beside it. Slugs would survive a model upgrade, at the price of one more thing to configure and no way back from the record. |
+| offered models (`OfferedModel`, `ProviderService::offer`, `PUT /config/offered`) | per-user model settings; a flag on each provider config; the model list in the `Host` trait | The operator's runtime list, beside the default the active provider already names: configuration is runtime state here, and one ordered list, whole-replaced, is what a settings form edits. Each entry rides a provider configuration, so keys stay per endpoint. |
+| `ModelPicker` / `selectModel` / `currentModel` | keeping `ModelChip` (the operator's switcher trigger); a per-send model option only | The composer's model control is the user's now; the operator's switcher (the deployment default) hangs off it. The pick is view state in the client (`model`), and `currentModel` resolves it against what the status offers, falling back to the default — one rule for the chip, the composer's image input, the gauge, and every send. |
 | `useViewState` | plain `useState`; `usePersistentState`, `useRetainedState` | It is `useState` for a *view* choice (an opened card, an expanded block), kept per place in the transcript so a message remounted by the virtualizer reads it back; "persistent" would promise storage beyond the transcript. |
 | `--drawboy-*` CSS custom properties | `--dwb-*` | Matches nodeloom's full-name convention. |
 | `<AssistantPanel>` / `<AssistantDrawer>` | `<Drawboy>`, `<ChatPanel>` | Formed compositions: the panel fills its box; the drawer docks it as a non-modal side panel. |
@@ -409,6 +417,20 @@ server stays silent. A stop against a watched turn wakes the watch. And a cancel
 call while it waits — for its approval, or carried in by the lease writes before it runs — stops
 it before it runs.
 
+**Users choose among offered models.** The active provider's configured model is the default;
+the operator may offer more beside it (`PUT /config/offered`), each riding a configured provider —
+its endpoint, key, and settings, with the model's own facts measured on save — and a provider's
+delete withdraws its entries. A request names its model by choice id (`provider/model`); one the
+status does not list is refused before the turn exists (`409 model_unavailable`), so a model
+nobody offered is unreachable from a request and a withdrawn one never runs silently in another's
+place — the client reads the status again and falls back to the default. Every send carries the
+model the view shows (a queued message keeps the one it was sent to), manual compaction sizes the
+fold for it, and the gauge measures against its window. What a conversation continues on is read
+from its transcript: the latest reply's `Origin`, surfaced as the session detail's `model` —
+nothing stored beside the record. The system prompt, tools, and keys stay the deployment's;
+per-user prompts, per-tenant keys, and per-choice settings (an effort level as its own entry) are
+not modelled.
+
 **Evals grade behavior, not wording.** The behavioral evals (`evals/`) drive the engine the way
 a host does, over a small notes app: each case checks what the model did — the calls it made,
 their inputs and outcomes, a fold's executed-actions ledger — deterministically, and leaves only
@@ -444,17 +466,19 @@ Scenario selection rides `context.scenario`, so the director stays stateless.
 - No provider adapter layer of drawboy's own (rig transports); no browser-direct provider calls or
   client-held keys.
 - No client-owned history; no client-executed tools; no resumable streams.
-- No admin panels in `@coldsmirk/drawboy-react` (provider and memory settings are the host's
-  surface); the `ModelSwitcher` is an operator affordance, shown only with an `AdminClient`.
+- No admin panels in `@coldsmirk/drawboy-react` (provider, offered-model, and memory settings are
+  the host's surface); the `ModelSwitcher` (the deployment's default) is an operator affordance,
+  shown only with an `AdminClient`. Users pick among the offered models with the `ModelPicker`.
 - heddle itself is untouched; its migration onto drawboy is a later phase.
 
 ## 11. Known gaps / next steps
 
 - **heddle migration**: replace `crates/assistant` + `api/assistant.rs` + the console assistant with
   drawboy (heddle supplies its zh-CN `Lexicon`, prompt, tools, and adopts the Postgres adapters).
-- **Real-provider coverage**: the evals and the playground have run against DeepSeek; Anthropic
-  (thinking signatures), OpenAI Responses (reasoning and `fc_` item replay), Ollama, and switching
-  a session between providers are exercised by recorded fixtures only.
+- **Real-provider coverage**: the evals and the playground have run against DeepSeek — switching
+  one conversation between two DeepSeek models included; Anthropic (thinking signatures), OpenAI
+  Responses (reasoning and `fc_` item replay), Ollama, and switching a conversation between
+  providers are exercised by recorded fixtures only.
 - **First release**: rehearsed end to end on 2026-09-30 (version bump, tag check, build, packed
   contents, release notes); a real one needs the `NPM_TOKEN` secret (or npm Trusted Publishing)
   and a tag.

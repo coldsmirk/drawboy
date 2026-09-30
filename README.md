@@ -69,6 +69,11 @@ const client = createAssistantClient({ transport: (path, init) => fetch(`/assist
 </AssistantProvider>
 ```
 
+The active provider's model is the default; operators may offer users more beside it
+(`PUT /assistant/admin/config/offered`, or `assistant.providers().offer(…)` from host code), and
+the panel's model control becomes a menu users pick from — prompts, tools, and keys stay the
+deployment's.
+
 ## Commands
 
 - `cargo test --workspace --all-features` — the Postgres suite skips without

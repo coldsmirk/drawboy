@@ -1,8 +1,10 @@
 // The context gauge: an SVG ring showing window occupancy, opening a compact-confirm popover.
-// Quiet under 60%, warm between 60–85%, alarmed above. The ring must stay a gauge even when
-// compaction is unavailable (mid-turn): `disabled` would repaint it as a gray box, so the
-// button merely goes inert instead.
+// The window is the picked model's — what the next turn runs on — so picking a smaller model
+// shows how full the conversation would be there. Quiet under 60%, warm between 60–85%, alarmed
+// above. The ring must stay a gauge even when compaction is unavailable (mid-turn): `disabled`
+// would repaint it as a gray box, so the button merely goes inert instead.
 
+import { currentModel } from "@coldsmirk/drawboy-core";
 import { ActionIcon, Button, Group, Loader, Popover, Stack, Text, Tooltip } from "@mantine/core";
 import { useState } from "react";
 
@@ -25,6 +27,7 @@ export function ContextGauge() {
   const client = useAssistant();
   const locale = useAssistantLocale();
   const usage = useAssistantSelector(state => state.usage);
+  const contextWindow = useAssistantSelector(state => currentModel(state)?.context_window ?? null);
   // Compaction is offered on an idle, stored conversation.
   const interactive = useAssistantSelector(state => state.sessionId !== null && state.status === "idle");
   // The spinner covers both compaction shapes: the streaming turn's auto-fold (view state) and
@@ -45,13 +48,14 @@ export function ContextGauge() {
     return null;
   }
 
-  const percent = Math.min(100, Math.round((usage.used / Math.max(1, usage.max)) * 100));
+  const max = contextWindow ?? usage.max;
+  const percent = Math.min(100, Math.round((usage.used / Math.max(1, max)) * 100));
   const tone = percent >= 85 ? "alarm" : percent >= 60 ? "warm" : "calm";
   const radius = 6.5;
   const circumference = 2 * Math.PI * radius;
   const label = locale.contextGauge(
     formatTokens(usage.used),
-    formatTokens(usage.max),
+    formatTokens(max),
     percent,
     usage.source === "estimated"
   ) + (interactive ? locale.contextGaugeCompactHint : "");

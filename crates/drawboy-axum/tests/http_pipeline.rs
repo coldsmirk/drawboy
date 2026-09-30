@@ -500,3 +500,105 @@ async fn the_admin_side_configures_providers_and_memory() {
     assert_eq!(status, 422);
     assert_eq!(error["code"], "invalid_request");
 }
+
+#[tokio::test]
+async fn users_choose_among_the_models_an_operator_offers() {
+    let server = Server::start(vec![reply("Fast.")]).await;
+    let offer = |models: Value| {
+        server
+            .http
+            .put(server.url("/admin/config/offered"))
+            .json(&json!({ "models": models }))
+            .send()
+    };
+    let (status, error) = error_of(
+        offer(json!([{ "provider": "anthropic", "model": "claude-fable-5-1" }]))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, 422, "a provider nobody configured");
+    assert_eq!(error["code"], "invalid_request");
+    let response = offer(json!([{ "provider": "deepseek", "model": "x", "labels": "typo" }]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 422, "an unknown field");
+    let config: Value = offer(json!([
+        { "provider": "deepseek", "model": "deepseek-v4-flash", "label": "Fast" }
+    ]))
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(config["offered"][0]["id"], "deepseek/deepseek-v4-flash");
+    assert_eq!(config["offered"][0]["label"], "Fast");
+
+    let status: Value = server
+        .as_user(reqwest::Method::GET, "/assistant/status", "alice")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["default_model"], "deepseek/deepseek-v4-pro");
+    assert_eq!(status["models"][1]["id"], "deepseek/deepseek-v4-flash");
+    assert_eq!(status["models"][1]["label"], "Fast");
+
+    // A model nobody offers is refused before the turn exists.
+    let response = server
+        .as_user(reqwest::Method::POST, "/assistant/chat", "alice")
+        .json(&json!({ "message": "hi", "model": "deepseek/deepseek-v4-ultra" }))
+        .send()
+        .await
+        .unwrap();
+    let (status, error) = error_of(response).await;
+    assert_eq!(status, 409);
+    assert_eq!(error["code"], "model_unavailable");
+
+    let frames = server
+        .chat(
+            "alice",
+            json!({ "message": "hi", "model": "deepseek/deepseek-v4-flash" }),
+            None,
+        )
+        .await;
+    assert_eq!(frames.last().unwrap()["reason"], "stop");
+    let session_id = frames[0]["session_id"].as_str().unwrap();
+    let detail: Value = server
+        .as_user(
+            reqwest::Method::GET,
+            &format!("/assistant/sessions/{session_id}"),
+            "alice",
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(detail["model"], "deepseek/deepseek-v4-flash");
+
+    // A compaction names its model in an optional JSON body.
+    let compact = format!("/assistant/sessions/{session_id}/compact");
+    let response = server
+        .as_user(reqwest::Method::POST, &compact, "alice")
+        .json(&json!({ "model": "deepseek/nowhere" }))
+        .send()
+        .await
+        .unwrap();
+    let (status, error) = error_of(response).await;
+    assert_eq!(status, 409);
+    assert_eq!(error["code"], "model_unavailable");
+    let response = server
+        .as_user(reqwest::Method::POST, &compact, "alice")
+        .header("content-type", "text/plain")
+        .body("deepseek/deepseek-v4-flash")
+        .send()
+        .await
+        .unwrap();
+    let (status, error) = error_of(response).await;
+    assert_eq!(status, 415, "a body must be JSON");
+    assert_eq!(error["code"], "unsupported_media_type");
+}

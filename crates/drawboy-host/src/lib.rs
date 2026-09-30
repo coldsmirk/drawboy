@@ -12,7 +12,8 @@
 //! - **Sessions**: owner-scoped reads (whole, or one turn back via `since`), lists, search,
 //!   deletion, manual compaction, cross-replica interaction answers and cancels ([`Relay`]).
 //! - **Providers** ([`ProviderService`]): configuration as runtime state, the env bootstrap,
-//!   model probes, connection tests, model listings.
+//!   model probes, connection tests, model listings, and the models offered to users
+//!   ([`ModelChoice`]) beside the default.
 //! - **Memory** ([`MemoryService`]): the policy, the entries, and the `remember` /
 //!   `forget_memory` tools.
 //!
@@ -36,8 +37,8 @@ pub use host::{Host, TurnContext};
 pub use memory::{ForgetMemory, MemoryDraft, MemoryError, MemoryService, MemoryTools, Remember};
 pub use principal::Principal;
 pub use providers::{
-    ConnectionTest, ProviderDraft, ProviderError, ProviderInfo, ProviderOverview, ProviderService,
-    ProviderView, ResolvedModel, SavedProvider,
+    ConnectionTest, ModelChoice, OfferDraft, OfferedView, ProviderDraft, ProviderError,
+    ProviderInfo, ProviderOverview, ProviderService, ProviderView, ResolvedModel, SavedProvider,
 };
 pub use runtime::{
     AnswerError, AnswerOutcome, Assistant, AssistantBuilder, Attachment, ChatRequest, CompactError,

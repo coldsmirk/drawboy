@@ -3,7 +3,7 @@
 // field on the server side fails here.
 
 import type { AssistantClientAdapters, AssistantNotice, FrameLogEntry, ToolResult } from "./client";
-import type { Frame, SessionDetail, UiMessage } from "./protocol";
+import type { AssistantStatus, ChatRequest, Frame, SessionDetail, UiMessage } from "./protocol";
 import type { TransportInit } from "./transport";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +16,7 @@ import sessionFixture from "../../../protocol/fixtures/rest/session.json";
 import sessionsFixture from "../../../protocol/fixtures/rest/sessions.json";
 import statusFixture from "../../../protocol/fixtures/rest/status.json";
 import toolRounds from "../../../protocol/fixtures/turns/tool_rounds.json";
-import { createAssistantClient } from "./client";
+import { createAssistantClient, currentModel } from "./client";
 import { TransportError } from "./transport";
 
 interface Call {
@@ -778,5 +778,134 @@ describe("createAssistantClient", () => {
     await client.send("two");
 
     expect(notices.filter(notice => notice.code === "protocol_mismatch")).toHaveLength(1);
+  });
+});
+
+function chatModels(calls: Call[]): Array<string | undefined> {
+  return calls.filter(call => call.path === "/chat").map(call => (call.init.body as ChatRequest).model);
+}
+
+describe("model choice", () => {
+  const PRO = "deepseek/deepseek-v4-pro";
+  const FLASH = "deepseek/deepseek-v4-flash";
+  const status = statusFixture as AssistantStatus;
+
+  it("follows the default until the user picks, and falls back when the pick is gone", async () => {
+    const { adapters } = wire(() => json(status));
+    const client = createAssistantClient(adapters);
+
+    expect(currentModel(client.getState())).toBeNull();
+
+    await client.refreshStatus();
+    expect(currentModel(client.getState())?.id).toBe(PRO);
+
+    client.selectModel(FLASH);
+    expect(currentModel(client.getState())?.label).toBe("Flash");
+
+    client.selectModel("deepseek/deepseek-v3");
+    expect(currentModel(client.getState())?.id).toBe(PRO);
+  });
+
+  it("sends the model the view shows, and a queued message keeps the one it was sent to", async () => {
+    const { promise: gate, resolve: release } = Promise.withResolvers<undefined>();
+    const { adapters, calls } = wire(async path => {
+      if (path === "/status") {
+        return json(status);
+      }
+
+      if (chatModels(calls).length === 1) {
+        await gate;
+      }
+
+      return sse(recordedTurn.frames);
+    });
+    const client = createAssistantClient(adapters);
+
+    await client.refreshStatus();
+    client.selectModel(FLASH);
+
+    const first = client.send("one");
+
+    expect(await client.send("two")).toBe("queued");
+    client.selectModel(null);
+    release(undefined);
+    await first;
+    await until(() => chatModels(calls).length === 2 && client.getState().status === "idle");
+    await client.send("three");
+
+    expect(chatModels(calls)).toEqual([FLASH, FLASH, PRO]);
+  });
+
+  it("hands the message back and reads the status again when its model is no longer offered", async () => {
+    const withdrawn: AssistantStatus = { ...status, models: status.models.slice(0, 1) };
+    let statusReads = 0;
+    const { adapters, notices } = wire(path => {
+      if (path === "/status") {
+        statusReads += 1;
+
+        return json(statusReads === 1 ? status : withdrawn);
+      }
+
+      return json({ error: { code: "model_unavailable", message: `the model '${FLASH}' is not offered` } }, 409);
+    });
+    const client = createAssistantClient(adapters);
+
+    await client.refreshStatus();
+    client.selectModel(FLASH);
+
+    expect(await client.send("hello")).toBe("rolled_back");
+    expect(notices.map(notice => notice.code)).toEqual(["model_unavailable"]);
+    expect(client.takeHandedBack().map(message => message.text)).toEqual(["hello"]);
+    await until(() => client.getState().assistant?.models.length === 1);
+    expect(currentModel(client.getState())?.id).toBe(PRO);
+  });
+
+  it("opens a conversation on the model it last ran on, while that one is offered", async () => {
+    const { adapters } = wire(path => {
+      if (path === "/status") {
+        return json(status);
+      }
+
+      return json(path === "/sessions/retired"
+        ? {
+            ...sessionFixture,
+            id: "retired",
+            model: "deepseek/deepseek-v3"
+          }
+        : sessionFixture);
+    });
+    const client = createAssistantClient(adapters);
+
+    await client.refreshStatus();
+    await client.openSession("session-1");
+    expect(sessionFixture.model).toBe(FLASH);
+    expect(client.getState().model).toBe(FLASH);
+
+    client.selectModel(PRO);
+    await client.openSession("retired");
+    expect(client.getState().model).toBe(PRO);
+
+    client.newSession();
+    expect(client.getState().model).toBe(PRO);
+  });
+
+  it("compacts for the model the next turn runs on", async () => {
+    const { adapters, calls } = wire(path => {
+      if (path === "/status") {
+        return json(status);
+      }
+
+      return json(path.endsWith("/compact") ? compactionFixture : sessionFixture);
+    });
+    const client = createAssistantClient(adapters);
+    const compactions = (): Call[] => calls.filter(call => call.path.endsWith("/compact"));
+
+    await client.openSession("session-1");
+    await client.compactSession();
+    expect(compactions()[0]?.init.body).toBeUndefined();
+
+    await client.refreshStatus();
+    await client.compactSession();
+    expect(compactions()[1]?.init.body).toEqual({ model: FLASH });
   });
 });

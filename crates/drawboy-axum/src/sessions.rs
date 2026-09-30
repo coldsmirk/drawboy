@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use crate::caller::Caller;
 use crate::dto::{
-    CancelBody, ChatBody, CompactionBody, DEFAULT_PAGE, DetailParams, ListParams, SessionDetail,
-    SessionList, StatusBody, decode_cursor, encode_cursor,
+    CancelBody, ChatBody, CompactBody, CompactionBody, DEFAULT_PAGE, DetailParams, ListParams,
+    SessionDetail, SessionList, StatusBody, decode_cursor, encode_cursor,
 };
 use crate::error::{ApiError, Body, Params};
 
@@ -86,13 +86,20 @@ pub(crate) async fn delete(
     }
 }
 
-/// `POST /sessions/{id}/compact`.
+/// `POST /sessions/{id}/compact`, with an optional `{"model": …}`: the model the fold is for.
 pub(crate) async fn compact(
     State(assistant): State<Assistant>,
     Caller(principal): Caller,
     Path(id): Path<String>,
+    body: Option<Body<CompactBody>>,
 ) -> Result<Json<CompactionBody>, ApiError> {
-    Ok(Json(assistant.compact(&principal, &id).await?.into()))
+    let model = body.and_then(|Body(body)| body.model);
+    Ok(Json(
+        assistant
+            .compact(&principal, &id, model.as_deref())
+            .await?
+            .into(),
+    ))
 }
 
 /// `POST /sessions/{id}/cancel`: stop the turn `{"message_id": …}` started, wherever it runs.
@@ -128,7 +135,7 @@ pub(crate) async fn answer(
     Ok(Json(json!({ "delivery": delivery })))
 }
 
-/// `GET /status`: whether the assistant answers, and with which model. Deployment-wide, yet
+/// `GET /status`: whether the assistant answers, and with which models. Deployment-wide, yet
 /// behind the principal like every chat route: a missing authentication middleware fails closed.
 pub(crate) async fn status(
     State(assistant): State<Assistant>,

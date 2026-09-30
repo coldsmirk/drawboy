@@ -2,15 +2,16 @@
 // (attach / host tools / stop / send). While a reply runs, sending queues the message behind
 // it. Whatever the client hands back — the queue a stop withdrew, a send that never landed, what
 // was queued in a view that was left — returns to the draft, merged AHEAD of anything typed
-// meanwhile. The server's limits (message length, image count and size) are checked before
-// anything is sent. Preserves heddle's proven input behaviors: Enter sends with the WebKit-safe
-// IME guard, image-only pastes intercept, and file drags claim the drop (an unclaimed drop would
-// navigate the SPA away).
+// meanwhile. The server's limits (message length, image count and size) and the picked model's
+// image input are checked before anything is sent. Preserves heddle's proven input behaviors:
+// Enter sends with the WebKit-safe IME guard, image-only pastes intercept, and file drags claim
+// the drop (an unclaimed drop would navigate the SPA away).
 
 import type { ChangeEvent, ClipboardEvent, DragEvent, KeyboardEvent, ReactNode } from "react";
 
 import type { ImageAttachment } from "./image";
 
+import { currentModel } from "@coldsmirk/drawboy-core";
 import { ActionIcon, CloseButton, Group, Stack, Text, Textarea, Tooltip } from "@mantine/core";
 import { nanoid } from "nanoid";
 import { useEffect, useRef, useState } from "react";
@@ -67,7 +68,7 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
   const cancelling = useAssistantSelector(state => state.cancelling);
   const queue = useAssistantSelector(state => state.queue);
   const handedBack = useAssistantSelector(state => state.handedBack);
-  const vision = useAssistantSelector(state => state.assistant?.vision ?? false);
+  const vision = useAssistantSelector(state => currentModel(state)?.vision ?? false);
   const limits = useAssistantSelector(state => state.assistant?.limits ?? null);
   const composerFocus = useComposerFocus();
   const [draft, setDraft] = useState("");
@@ -97,7 +98,10 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
   const { length } = [...text];
   const tooLong = limits !== null && length > limits.max_message_chars;
   const empty = text === "" && pendingImages.length === 0;
-  const canSend = !empty && !tooLong && !loadingSession && !compactionHoldsLease;
+  // Images the picked model cannot read (it was picked after they were attached, or they came
+  // back from a send): the send waits until they are removed or a model that reads them is picked.
+  const imagesRefused = pendingImages.length > 0 && !vision;
+  const canSend = !empty && !tooLong && !imagesRefused && !loadingSession && !compactionHoldsLease;
 
   function changeImages(change: (current: PendingImage[]) => PendingImage[]) {
     images.current = change(images.current);
@@ -230,7 +234,9 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
     void addImageFiles(extractImageFiles(event.dataTransfer));
   }
 
-  const note = tooLong ? locale.composerHints.messageTooLong(length, limits.max_message_chars) : hint;
+  const note = tooLong
+    ? locale.composerHints.messageTooLong(length, limits.max_message_chars)
+    : imagesRefused ? locale.composerHints.imagesUnsupported : hint;
 
   return (
     <div

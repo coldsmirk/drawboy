@@ -1,6 +1,6 @@
 import type { AdminClient, ConfigResponse } from "@coldsmirk/drawboy-core";
 
-import { TransportError } from "@coldsmirk/drawboy-core";
+import { currentModel, TransportError } from "@coldsmirk/drawboy-core";
 import { fireEvent, screen } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AssistantDrawer, AssistantPanel } from "./assistant-panel";
 import { en, zhCN } from "./locales";
-import { fakeClient, renderWithAssistant } from "./testing";
+import { fakeClient, FLASH, PRO, renderWithAssistant, STATUS } from "./testing";
 
 const CONFIG: ConfigResponse = {
   providers: [
@@ -63,7 +63,8 @@ const CONFIG: ConfigResponse = {
         source: "probed"
       }
     }
-  }
+  },
+  offered: []
 };
 
 function unused(): Promise<never> {
@@ -83,6 +84,7 @@ function adminClient(): AdminClient & { switched: string[] } {
     },
     saveProvider: unused,
     deleteProvider: unused,
+    saveOffered: unused,
     testProvider: unused,
     resolveModel: unused,
     listModels: unused,
@@ -96,26 +98,77 @@ function adminClient(): AdminClient & { switched: string[] } {
 }
 
 describe("AssistantPanel", () => {
-  it("reads the server's status and names the model without offering to switch it", async () => {
+  it("reads the server's status and names the model, with nothing to pick among one", async () => {
     const client = fakeClient();
 
     renderWithAssistant(<AssistantPanel />, client);
 
     expect(await screen.findByText("deepseek-v4-pro")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Switch model/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Default model|Choose a model/ })).not.toBeInTheDocument();
   });
 
-  it("lets an operator switch the model through the admin client", async () => {
+  it("lets an operator switch the default model through the admin client", async () => {
     const client = fakeClient();
     const admin = adminClient();
     const refresh = vi.spyOn(client, "refreshStatus");
 
     renderWithAssistant(<AssistantPanel admin={admin} />, client);
-    fireEvent.click(await screen.findByRole("button", { name: /Switch model/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Default model/ }));
     fireEvent.click(await screen.findByText("Anthropic"));
 
     await vi.waitFor(() => expect(admin.switched).toEqual(["anthropic"]));
     await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+  });
+
+  it("lets the user pick among the models on offer", async () => {
+    const client = fakeClient({}, { ...STATUS, models: [PRO, FLASH] });
+
+    renderWithAssistant(<AssistantPanel />, client);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose a model (now deepseek-v4-pro)" }));
+
+    const options = await screen.findAllByRole("menuitemradio");
+
+    expect(options.map(option => option.textContent)).toEqual(["deepseek-v4-proDefault", "V4 Flashdeepseek-v4-flash"]);
+    expect(options[0]).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /V4 Flash/ }));
+
+    expect(currentModel(client.getState())).toBe(FLASH);
+    expect(await screen.findByRole("button", { name: "Choose a model (now V4 Flash)" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Default model/ })).not.toBeInTheDocument();
+  });
+
+  it("measures the context against the picked model's window", async () => {
+    const client = fakeClient({
+      sessionId: "s1",
+      usage: {
+        used: 32_768,
+        max: 131_072,
+        source: "reported"
+      }
+    }, {
+      ...STATUS,
+      models: [PRO, FLASH]
+    });
+
+    renderWithAssistant(<AssistantPanel />, client);
+
+    expect(await screen.findByRole("button", { name: /Context 33k \/ 131k \(25%\)/ })).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Choose a model/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /V4 Flash/ }));
+
+    expect(await screen.findByRole("button", { name: /Context 33k \/ 66k \(50%\)/ })).toBeInTheDocument();
+  });
+
+  it("gives an operator's picker the way to the default-model switcher", async () => {
+    const client = fakeClient({}, { ...STATUS, models: [PRO, FLASH] });
+
+    renderWithAssistant(<AssistantPanel admin={adminClient()} />, client);
+    fireEvent.click(await screen.findByRole("button", { name: /Choose a model/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Change the default model…" }));
+
+    expect(await screen.findByText("Anthropic")).toBeInTheDocument();
   });
 
   it("shows the client's notice with the server's word, until dismissed", () => {

@@ -1,6 +1,6 @@
-// The admin client: provider configuration and durable memory (PROTOCOL.md §7.4–7.5). The host
-// mounts the admin router behind its operator authorization; this client talks to that mount
-// through its own transport.
+// The admin client: provider configuration, the models offered to users, and durable memory
+// (PROTOCOL.md §7.5–7.6). The host mounts the admin router behind its operator authorization;
+// this client talks to that mount through its own transport.
 
 import type {
   ConfigResponse,
@@ -10,6 +10,7 @@ import type {
   MemoryPolicy,
   MemoryScope,
   ModelsResponse,
+  OfferDraft,
   ProviderDraft,
   ResolvedModel
 } from "./protocol";
@@ -28,6 +29,11 @@ export interface AdminClient {
    */
   setState: (patch: { enabled?: boolean; active?: string }) => Promise<ConfigResponse>;
   deleteProvider: (provider: string) => Promise<ConfigResponse>;
+  /**
+   * Replace the models offered to users beside the default (each one's facts are measured with
+   * it). An empty list offers the default alone.
+   */
+  saveOffered: (models: OfferDraft[]) => Promise<ConfigResponse>;
   /**
    * One real completion against the (possibly unsaved) configuration.
    */
@@ -54,6 +60,7 @@ export function createAdminClient(transport: Transport): AdminClient {
     saveProvider: async draft => await call("PUT", "/config", draft),
     setState: async patch => await call("PUT", "/config/state", patch),
     deleteProvider: async provider => await call("DELETE", `/config/providers/${encodeURIComponent(provider)}`),
+    saveOffered: async models => await call("PUT", "/config/offered", { models }),
     testProvider: async draft => await call("POST", "/config/test", draft),
     resolveModel: async draft => await call("POST", "/config/resolve", draft),
     listModels: async draft => await call("POST", "/config/models", draft),
