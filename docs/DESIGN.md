@@ -390,7 +390,13 @@ and fence, so it survives the unmount; a message's view state and measured size 
 its place, renewed when a rolled-back send vacates it. Diagrams render as soon as they mount
 (out of view, where the change of size is absorbed) and keep their render — or their failure,
 never parsed twice. Only the latest message is a live region, so history mounting on a scroll is
-never announced; transcript errors are notes, not alerts, for the same reason.
+never announced; transcript errors are notes, not alerts, for the same reason. Measured against
+the whole-transcript rendering on a 300-message session (headless Chrome, 2026-09-30): opening
+settles in 0.36 s instead of 1.3 s (the longest main-thread block 0.14 s instead of 0.74 s), the
+page holds 315 DOM nodes instead of 11,205 and 37 MB of heap instead of 121 MB, and a 10-second
+streaming reply runs without a long task where the whole transcript produced 21 (1.7 s). Scrolling
+back through history at a brisk wheel pace mounts messages without a long task; only a scroll
+far faster than a hand (24,000 px/s) meets a few (0.2 s in all), as heavy messages mount.
 
 **A stop names its turn.** `POST /sessions/{id}/cancel` carries the message id that started the
 turn, and the store records the request only against that turn — a late stop (pressed as a
@@ -449,4 +455,6 @@ Scenario selection rides `context.scenario`, so the director stays stateless.
 - **Real-provider coverage**: the evals and the playground have run against DeepSeek; Anthropic
   (thinking signatures), OpenAI Responses (reasoning and `fc_` item replay), Ollama, and switching
   a session between providers are exercised by recorded fixtures only.
-- **First release**: the release workflow has not run yet (no tag, no npm credentials).
+- **First release**: rehearsed end to end on 2026-09-30 (version bump, tag check, build, packed
+  contents, release notes); a real one needs the `NPM_TOKEN` secret (or npm Trusted Publishing)
+  and a tag.

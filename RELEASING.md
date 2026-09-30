@@ -17,13 +17,17 @@ That is all the workflow needs — `GITHUB_TOKEN` is provided automatically.
 
 > npm provenance is **not** used: provenance requires a public source repository and this repo is private. The workflow keeps `id-token: write`, so you can later switch to npm Trusted Publishing (OIDC, no stored token — works for private repos) or add `--provenance` back to the publish step if the repo becomes public.
 
-Before a first release, rehearse the publish without burning a version (no token needed):
+Before a first release, rehearse the publish without burning a version (no token needed) — pack
+each package and read what would ship:
 
 ```bash
-pnpm -r publish --access public --no-git-checks --dry-run
+for package in packages/*; do (cd "$package" && pnpm pack --pack-destination /tmp/drawboy-pack); done
+tar tzf /tmp/drawboy-pack/*.tgz
 ```
 
-It catches packaging / `files` mistakes that a real tag would otherwise publish for good.
+It catches packaging / `files` mistakes that a real tag would otherwise publish for good (pnpm's
+`publish --dry-run` only reports that it skipped the publish; it lists nothing). Check the packed
+`package.json` too: `workspace:` ranges must have become versions.
 
 ## Cutting a release
 
