@@ -12,6 +12,7 @@ import answerFixture from "../../../protocol/fixtures/rest/answer.json";
 import cancelFixture from "../../../protocol/fixtures/rest/cancel.json";
 import compactionFixture from "../../../protocol/fixtures/rest/compaction.json";
 import errorFixture from "../../../protocol/fixtures/rest/error.json";
+import messageFixture from "../../../protocol/fixtures/rest/message.json";
 import sessionFixture from "../../../protocol/fixtures/rest/session.json";
 import sessionsFixture from "../../../protocol/fixtures/rest/sessions.json";
 import statusFixture from "../../../protocol/fixtures/rest/status.json";
@@ -349,6 +350,62 @@ describe("createAssistantClient", () => {
     expect(notices.map(notice => notice.code)).toContain("send_never_landed");
   });
 
+  it("keeps a send another tab's turn followed, finding it by its id", async () => {
+    const {
+      adapters,
+      calls,
+      notices
+    } = wire(path => {
+      if (path === "/chat") {
+        throw new TypeError("the response was lost");
+      }
+
+      if (path.includes("/messages/")) {
+        return json(messageFixture);
+      }
+
+      // Another tab's turn followed this send: neither of the session's ids names it any more.
+      return json({
+        ...sessionFixture,
+        last_message_id: "another-tab",
+        turn_message_id: null
+      });
+    });
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+
+    expect(await client.send("delete one record")).toBe("completed");
+    expect(client.takeHandedBack()).toStrictEqual([]);
+    expect(notices.map(notice => notice.code)).not.toContain("send_never_landed");
+
+    const { session_id: sessionId, message_id: messageId } = calls[0]?.init.body as ChatRequest;
+
+    expect(calls.map(call => call.path)).toContain(`/sessions/${sessionId}/messages/${messageId}`);
+    expect(client.getState().messages).toStrictEqual(storedSession.messages);
+  });
+
+  it("rolls back a send the session's record does not hold", async () => {
+    const { adapters, notices } = wire(path => {
+      if (path === "/chat") {
+        throw new TypeError("the response was lost");
+      }
+
+      if (path.includes("/messages/")) {
+        return json(errorFixture, 404);
+      }
+
+      return json({
+        ...sessionFixture,
+        last_message_id: "another-tab",
+        turn_message_id: null
+      });
+    });
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+
+    expect(await client.send("hello")).toBe("rolled_back");
+    expect(client.takeHandedBack().map(message => message.text)).toStrictEqual(["hello"]);
+    expect(notices.map(notice => notice.code)).toContain("send_never_landed");
+  });
+
   it("queues a message sent during a turn and sends it after", async () => {
     const { promise: gate, resolve: release } = Promise.withResolvers<undefined>();
     const { adapters, calls } = wire(async () => {
@@ -663,6 +720,86 @@ describe("createAssistantClient", () => {
     await sending;
     expect(client.getState().pendingInteraction).toBeNull();
     expect(client.getState().answering).toBe(false);
+  });
+
+  it("keeps the live view — its stream and its card — when another conversation fails to load", async () => {
+    const live = controlledStream();
+    const { adapters, notices } = wire(path => path === "/chat"
+      ? live.response
+      : json({ error: { code: "storage_unavailable", message: "down" } }, 503));
+    const client = createAssistantClient(adapters);
+
+    void client.send("save it");
+    live.push(recordedTurn.frames[0], {
+      type: "interaction_request",
+      id: "i1",
+      tool_call_id: "c1",
+      kind: "approval",
+      name: "save_note",
+      payload: {}
+    });
+    await until(() => client.getState().pendingInteraction !== null);
+
+    const { sessionId } = client.getState();
+
+    await client.openSession("elsewhere");
+
+    const state = client.getState();
+
+    expect(notices.map(notice => notice.code)).toContain("session_load_failed");
+    expect(state.loadingSession).toBe(false);
+    expect(state.sessionId).toBe(sessionId);
+    expect(state.status).toBe("streaming");
+    expect(state.pendingInteraction?.id).toBe("i1");
+    // The stream still runs: its frames still land.
+    live.push({
+      type: "interaction_resolved",
+      id: "i1",
+      tool_call_id: "c1"
+    }, { type: "finish", reason: "stop" });
+    live.close();
+    await until(() => client.getState().status === "idle");
+    expect(client.getState().pendingInteraction).toBeNull();
+  });
+
+  it("reads the fold from the server when the view was reopened before the compaction answered", async () => {
+    const { promise: gate, resolve: answer } = Promise.withResolvers<undefined>();
+    const seam: UiMessage = {
+      role: "compaction",
+      mode: "summary",
+      memo: compactionFixture.memo ?? undefined
+    };
+    const folded = { ...sessionFixture, messages: [...storedSession.messages, seam] };
+    let compacted = false;
+    const { adapters } = wire(async path => {
+      if (path.endsWith("/compact")) {
+        compacted = true;
+        await gate;
+
+        return json(compactionFixture);
+      }
+
+      if (path === "/sessions/other") {
+        return json({ ...sessionFixture, id: "other" });
+      }
+
+      return json(compacted ? folded : sessionFixture);
+    });
+    const client = createAssistantClient(adapters);
+    const seams = (): number => client.getState().messages.filter(message => message.role === "compaction").length;
+
+    await client.openSession(sessionFixture.id);
+
+    const compacting = client.compactSession();
+
+    await until(() => compacted);
+    // Away and back while the fold is saved: the reopened view already reads it.
+    await client.openSession("other");
+    await client.openSession(sessionFixture.id);
+    expect(seams()).toBe(1);
+    answer(undefined);
+    await compacting;
+    expect(seams()).toBe(1);
   });
 
   it("drops a card the server says no longer waits", async () => {

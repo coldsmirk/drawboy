@@ -76,6 +76,12 @@ describe("protocol fixtures", () => {
 
   it("skips a frame this client does not know, or one missing a field it needs", () => {
     expect(parseFrame(JSON.stringify({ type: "hologram", id: "h1" }))).toBeNull();
+
+    // Kinds named like inherited properties are unknown kinds too, not a crash.
+    for (const type of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      expect(parseFrame(`{"type":${JSON.stringify(type)}}`)).toBeNull();
+    }
+
     expect(parseFrame(JSON.stringify({ type: "text_delta", id: "t1" }))).toBeNull();
     expect(parseFrame("not json")).toBeNull();
     expect(parseFrame(JSON.stringify({

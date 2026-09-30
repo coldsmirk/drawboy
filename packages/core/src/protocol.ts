@@ -254,6 +254,14 @@ export interface SessionDetail {
 }
 
 /**
+ * `GET /sessions/{id}/messages/{message_id}`: where the user message was recorded — a `404`
+ * says the session does not hold it (PROTOCOL.md §7.2 send identity).
+ */
+export interface MessageRecord {
+  position: number;
+}
+
+/**
  * `POST /sessions/{id}/compact` (optional): the model the fold is for — the one the session's
  * next turn runs on; absent = the default.
  */
@@ -605,7 +613,13 @@ export function parseFrame(data: string): Frame | null {
     return null;
   }
 
-  const required: readonly string[] | undefined = (REQUIRED_FIELDS as Partial<Record<string, readonly string[]>>)[value.type];
+  // Only the table's own kinds: a kind named like an inherited property (`constructor`) is as
+  // unknown as any other.
+  if (!Object.hasOwn(REQUIRED_FIELDS, value.type)) {
+    return null;
+  }
 
-  return required !== undefined && required.every(field => Object.hasOwn(value, field)) ? value as Frame : null;
+  const required: readonly string[] = (REQUIRED_FIELDS as Record<string, readonly string[]>)[value.type] ?? [];
+
+  return required.every(field => Object.hasOwn(value, field)) ? value as Frame : null;
 }

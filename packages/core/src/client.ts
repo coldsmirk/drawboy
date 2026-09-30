@@ -23,6 +23,7 @@ import type {
   FailureClass,
   Frame,
   InteractionAnswer,
+  MessageRecord,
   ModelChoice,
   PendingInteraction,
   SessionContext,
@@ -483,6 +484,8 @@ export function createAssistantClient(
   // The view's generation: bumped by every view change, so late async results can tell they
   // belong to a view that is gone.
   let view = 0;
+  // Bumped by every session opening, so a slower one cannot land over a later one.
+  let navigations = 0;
 
   function setState(patch: Partial<AssistantClientState>): void {
     state = { ...state, ...patch };
@@ -817,14 +820,38 @@ export function createAssistantClient(
     return finished;
   }
 
-  // Whether a send whose request got no answer landed: `null` when the server cannot say.
+  // Whether a send whose request got no answer landed: `null` when the server cannot say. The
+  // session's latest ids settle the common case; when neither names the message — another tab's
+  // turn may have followed it — only the record itself can tell, and only its 404 means "never".
   async function landedOf(sessionId: string, messageId: string): Promise<boolean | null> {
     try {
       const detail = await readSession(sessionId);
 
-      return detail.last_message_id === messageId || detail.turn_message_id === messageId;
+      if (detail.last_message_id === messageId || detail.turn_message_id === messageId) {
+        return true;
+      }
+
+      await call<MessageRecord>(`${sessionPath(sessionId)}/messages/${encodeURIComponent(messageId)}`, { method: "GET" });
+
+      return true;
     } catch (error) {
       return error instanceof TransportError && error.status === 404 ? false : null;
+    }
+  }
+
+  // Show the server's record of the session the view shows, when something another view of it
+  // started changed it (a compaction begun before the view was reopened).
+  async function refreshView(sessionId: string): Promise<void> {
+    const generation = view;
+
+    try {
+      const detail = await readSession(sessionId);
+
+      if (generation === view && state.status === "idle" && !detail.turn_active) {
+        setState({ messages: detail.messages, usage: usageOf(detail.context) ?? state.usage });
+      }
+    } catch {
+      // The view's next read shows it.
     }
   }
 
@@ -1255,16 +1282,12 @@ export function createAssistantClient(
         return;
       }
 
-      leaveView();
-
+      // The view stays whole — its stream, its card, its queue — until the conversation to show
+      // has loaded: a load that fails leaves the user where they were.
+      const navigation = ++navigations;
       const generation = view;
 
-      setState({
-        ...viewReset(),
-        sessionId: state.sessionId,
-        messages: state.messages,
-        loadingSession: true
-      });
+      setState({ loadingSession: true });
 
       let detail: SessionDetail;
 
@@ -1273,17 +1296,23 @@ export function createAssistantClient(
           ? await adapters.sessionCache.fetchSession(id)
           : await readSession(id);
       } catch (error) {
-        if (generation === view) {
+        if (navigation === navigations && generation === view) {
           setState({ loadingSession: false });
           fail("session_load_failed", error);
+          // What waited while the view was loading goes out after all.
+          drainQueue();
         }
 
         return;
       }
 
-      if (generation !== view) {
+      if (navigation !== navigations || generation !== view) {
         return;
       }
+
+      leaveView();
+
+      const opened = view;
 
       observed = detail.turn_active ? detail.turn_message_id : null;
 
@@ -1292,16 +1321,16 @@ export function createAssistantClient(
       const resumed = detail.model !== null && (state.assistant?.models.some(choice => choice.id === detail.model) ?? true);
 
       setState({
+        ...viewReset(),
         sessionId: detail.id,
         messages: detail.messages,
         usage: usageOf(detail.context),
-        loadingSession: false,
         status: detail.turn_active ? "observing" : "idle",
         model: (resumed ? detail : state).model
       });
 
       if (detail.turn_active) {
-        await watch(detail.id, generation);
+        await watch(detail.id, opened);
         drainQueue();
       }
     },
@@ -1350,6 +1379,7 @@ export function createAssistantClient(
 
       // The fold is sized for the model the next turn runs on.
       const model = currentModel(state)?.id;
+      const generation = view;
 
       try {
         const result = await call<CompactResponse>(
@@ -1359,7 +1389,13 @@ export function createAssistantClient(
 
         invalidate(sessionId);
 
-        if (state.sessionId !== sessionId) {
+        if (generation !== view) {
+          // The view was left meanwhile. One showing this session again may have read the fold
+          // already: it reads the server's record rather than adding the seam a second time.
+          if (state.sessionId === sessionId) {
+            await refreshView(sessionId);
+          }
+
           return;
         }
 

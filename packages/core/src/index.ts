@@ -45,6 +45,7 @@ export type {
   MemoryKind,
   MemoryPolicy,
   MemoryScope,
+  MessageRecord,
   ModelChoice,
   ModelOption,
   ModelProfile,
