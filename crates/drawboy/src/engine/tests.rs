@@ -1589,6 +1589,63 @@ async fn a_full_gauge_with_nothing_to_fold_emits_no_fold() {
 }
 
 #[tokio::test]
+async fn a_fold_into_the_turn_takes_its_entries_out_of_the_context_only() {
+    // Keeping one token verbatim, the fold after the turn cuts into the turn itself: its user
+    // entry leaves the context — never the transcript.
+    let model = Scripted::rounds(vec![vec![text("the answer"), done(990_000, 5)]])
+        .summaries(vec![MockTurn::text("the memo")]);
+    let mut policy = policy();
+    policy.compaction.keep_recent_tokens = 1;
+    let run = Harness::on(ProviderKind::Deepseek, model, 1_000_000)
+        .policy(policy)
+        .run()
+        .await;
+    let fold = run.outcome.folds.first().expect("a fold");
+    assert_eq!((fold.at, fold.upto), (2, 1));
+    assert!(matches!(
+        run.outcome.entries.as_slice(),
+        [Entry::User(_), Entry::Assistant(_)]
+    ));
+    assert!(matches!(
+        run.derived().first(),
+        Some(UiMessage::User { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_fold_inside_the_turn_leaves_every_later_checkpoint_whole() {
+    // The first round's report fills the window; the fold before the second round takes the
+    // turn's user entry out of the context, and the checkpoint before the second call must still
+    // hold the whole turn.
+    let journal = Arc::new(Journal::default());
+    let model = Scripted::rounds(vec![
+        vec![call("c1", "save", json!({})), done(990_000, 5)],
+        vec![call("c2", "save", json!({})), done(100, 5)],
+        vec![text("saved twice"), done(100, 5)],
+    ])
+    .summaries(vec![MockTurn::text("the memo")]);
+    let mut policy = policy();
+    policy.compaction.keep_recent_tokens = 1;
+    let run = Harness::on(ProviderKind::Deepseek, model, 1_000_000)
+        .tools(ToolSet::new().tool(Probe::new("save", ToolEffect::Mutating)))
+        .journal(journal.clone())
+        .policy(policy)
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert_eq!(run.outcome.folds.len(), 1);
+    let checkpoints = journal.checkpoints.lock().unwrap();
+    assert!(checkpoints.len() > 3);
+    for entries in checkpoints.iter() {
+        assert!(
+            matches!(entries.first(), Some(Entry::User(user)) if user.message_id == "m1"),
+            "a checkpoint lost the turn's user entry: {entries:?}"
+        );
+    }
+    assert!(matches!(run.outcome.entries.first(), Some(Entry::User(_))));
+}
+
+#[tokio::test]
 async fn a_context_overflow_folds_once_and_retries() {
     let overflow = provider_error(
         400,

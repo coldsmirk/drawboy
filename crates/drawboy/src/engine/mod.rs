@@ -22,6 +22,7 @@ mod calls;
 mod round;
 mod shaper;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -283,8 +284,12 @@ struct Turn {
     tail: Vec<Entry>,
     /// The watermark: the absolute position of `tail[0]`.
     watermark: u32,
-    /// Index in `tail` of the turn's first entry (its user entry, unless a fold swallowed it).
+    /// Index in `tail` of the turn's first entry still in the context (its user entry, unless a
+    /// fold took it out).
     turn_start: usize,
+    /// The turn's entries a fold took out of the context. They are still the turn's: the
+    /// transcript is append-only, so they checkpoint and commit with the rest.
+    folded_turn: Vec<Entry>,
     /// Index in `tail` from which rounds replay natively (moves past every change of the
     /// request prefix: a fold, a tool-set change).
     native_from: usize,
@@ -322,6 +327,7 @@ impl Turn {
             tail,
             watermark,
             turn_start,
+            folded_turn: Vec::new(),
             native_from: turn_start + 1,
             tools_changed: false,
             folds: Vec::new(),
@@ -331,9 +337,14 @@ impl Turn {
         }
     }
 
-    /// The turn's own entries.
-    fn turn_entries(&self) -> &[Entry] {
-        &self.tail[self.turn_start..]
+    /// The turn's own entries: those a fold took out of the context, then those still in it.
+    fn turn_entries(&self) -> Cow<'_, [Entry]> {
+        let in_context = &self.tail[self.turn_start..];
+        if self.folded_turn.is_empty() {
+            Cow::Borrowed(in_context)
+        } else {
+            Cow::Owned([self.folded_turn.as_slice(), in_context].concat())
+        }
     }
 
     /// Why the turn must stop now, if it must: the host cancelled it, or the client left.
@@ -422,9 +433,9 @@ impl Turn {
     /// the reason the turn must stop.
     async fn checkpoint(&self, pending: Option<Entry>) -> Option<InterruptReason> {
         let outcome = match pending {
-            None => self.journal.checkpoint(self.turn_entries()).await,
+            None => self.journal.checkpoint(&self.turn_entries()).await,
             Some(pending) => {
-                let mut entries = self.turn_entries().to_vec();
+                let mut entries = self.turn_entries().into_owned();
                 entries.push(pending);
                 self.journal.checkpoint(&entries).await
             }
@@ -539,8 +550,9 @@ impl Turn {
     /// Whether the turn has shown any round output yet (a fold's seam goes before the user
     /// message until it has, after the output once it has).
     fn has_output(&self) -> bool {
-        self.turn_entries()
+        self.folded_turn
             .iter()
+            .chain(&self.tail[self.turn_start..])
             .any(|entry| matches!(entry, Entry::Assistant(round) if round.is_visible()))
     }
 
@@ -823,6 +835,10 @@ impl Turn {
             });
         }
         let cut = folded.cut;
+        if cut > self.turn_start {
+            self.folded_turn
+                .extend_from_slice(&self.tail[self.turn_start..cut]);
+        }
         self.tail.drain(..cut);
         self.turn_start = self.turn_start.saturating_sub(cut);
         self.native_from = self.tail.len();
@@ -899,7 +915,7 @@ impl Turn {
         let occupancy = self.occupancy_now();
         let _ = self.frames.send(self.usage_frame()).await;
         TurnOutcome {
-            entries: self.tail[self.turn_start..].to_vec(),
+            entries: self.turn_entries().into_owned(),
             folds: self.folds,
             end,
             usage: self.usage,
