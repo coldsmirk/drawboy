@@ -375,17 +375,20 @@ the pin threshold and keeps what is being read in place while messages above it 
 in both scroll directions (its default skips a remeasure while scrolling up, exactly when a
 diagram above the reader renders). Only a scroll that *settles* away from the end drops the
 follow, so its own corrections never unpin; a viewport resize keeps a reader at the bottom by
-where they stood before it, never by the lagging follow. The message holding the reader's focus
-stays mounted wherever the transcript scrolls (a modal opened from it traps the focus, so the
-modal survives too). Measurements apply in the next animation frame:
-Mantine's ScrollArea observes its content, and a height written inside the ResizeObserver
-callback would leave that observation undelivered. A hidden panel (the drawer stays mounted
-while closed) lays out at zero, which the transcript ignores rather than taking for a size. What
-the reader chose inside a message lives in view state addressed by message, part, markdown
-block, and fence, so it survives the unmount; diagrams render as soon as they mount (out of
-view, where the change of size is absorbed) and keep their render. Only the latest message is a
-live region, so history mounting on a scroll is never announced; transcript errors are notes,
-not alerts, for the same reason.
+where they stood before it, never by the lagging follow. The messages holding the reader's focus
+or a text selection's ends stay mounted wherever the transcript scrolls (a modal opened from a
+message traps the focus, so the modal survives too). Measurements apply in the next animation
+frame: Mantine's ScrollArea observes its content, and a height written inside the
+ResizeObserver callback would leave that observation undelivered. A hidden panel (the drawer
+stays mounted while closed) lays out at zero, which the transcript ignores rather than taking
+for a size; hidden, it neither follows nor drops the follow (the virtualizer would judge a
+zero-height viewport "at the end"), and shown again it goes by the follow as it stood. What the
+reader chose inside a message lives in view state addressed by message, part, markdown block,
+and fence, so it survives the unmount; a message's view state and measured size are kept under
+its place, renewed when a rolled-back send vacates it. Diagrams render as soon as they mount
+(out of view, where the change of size is absorbed) and keep their render — or their failure,
+never parsed twice. Only the latest message is a live region, so history mounting on a scroll is
+never announced; transcript errors are notes, not alerts, for the same reason.
 
 **Markdown is untrusted.** Model output can be prompt-injected: remote images never load unless
 the host allows them, links open in a new tab without the opener or the referrer, single-dollar

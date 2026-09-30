@@ -166,6 +166,43 @@ describe("Conversation", () => {
     expect(first).not.toBeInTheDocument();
   });
 
+  it("keeps the messages a text selection starts and ends in mounted", () => {
+    const client = fakeClient({ messages: exchanges(20) });
+    const { container } = renderWithAssistant(<Conversation />, client);
+
+    act(() => {
+      document.getSelection()!.selectAllChildren(screen.getByText("Question 0"));
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    scrollTo(container, FAR_DOWN);
+
+    expect(screen.getByText("Question 0")).toBeInTheDocument();
+    expect(screen.queryByText("Question 1")).not.toBeInTheDocument();
+
+    act(() => {
+      document.getSelection()!.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+
+    expect(screen.queryByText("Question 0")).not.toBeInTheDocument();
+  });
+
+  it("gives the place a rolled-back send vacated to the next message afresh", () => {
+    const long = `\`\`\`js\n${Array.from({ length: 20 }, (_, at) => `console.log(${at});`).join("\n")}\n\`\`\``;
+    const client = fakeClient({ messages: [user, textReply(long)] });
+
+    renderWithAssistant(<Conversation />, client);
+
+    fireEvent.click(screen.getByText("Show full code"));
+    expect(screen.getByText("Show full code")).toHaveAttribute("data-hidden", "true");
+
+    // The send is rolled back, and the next one lands in the same places.
+    act(() => client.setState({ messages: [] }));
+    act(() => client.setState({ messages: [user, textReply(long)] }));
+
+    expect(screen.getByText("Show full code")).not.toHaveAttribute("data-hidden");
+  });
+
   it("keeps the reader's choices in a message scrolled away and back", async () => {
     const client = fakeClient({ messages: [user, toolReply("kept"), ...exchanges(20)] });
     const { container } = renderWithAssistant(<Conversation />, client);

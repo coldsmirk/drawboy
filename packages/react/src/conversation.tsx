@@ -7,9 +7,9 @@
 // restores it).
 //
 // A message scrolled out of reach unmounts; the reader's choices inside it survive in the view
-// state (view-state.tsx), and the message holding the reader's focus is never let go. Assistive
-// technology hears the tail: only the latest message is a live region, so history mounting on a
-// scroll is never announced as news.
+// state (view-state.tsx), and the messages holding the reader's focus or text selection are
+// never let go. Assistive technology hears the tail: only the latest message is a live region, so
+// history mounting on a scroll is never announced as news.
 
 import type { ToolState, UiMessage } from "@coldsmirk/drawboy-core";
 import type { Range, Rect, VirtualItem, Virtualizer } from "@tanstack/react-virtual";
@@ -84,6 +84,26 @@ function keepsReadingPosition(item: VirtualItem, _delta: number, instance: Trans
   const fold = (instance.scrollOffset ?? 0) + instance.scrollAdjustments;
 
   return instance.itemSizeCache.has(item.key) ? item.end <= fold : item.start < fold;
+}
+
+// The places a shrink of the transcript vacates, renewed: the message that next takes each is
+// another one (a rolled-back send is the only shrink).
+function renew(renewed: ReadonlyMap<number, number>, from: number, to: number): ReadonlyMap<number, number> {
+  const next = new Map(renewed);
+
+  for (let index = from; index < to; index++) {
+    next.set(index, (next.get(index) ?? 0) + 1);
+  }
+
+  return next;
+}
+
+// The index of the transcript slot `node` sits in, when it sits in one inside `scroller`.
+function slotOf(scroller: HTMLElement, node: Node | null): number | null {
+  const element = node instanceof Element ? node : node?.parentElement;
+  const slot = element?.closest<HTMLElement>(".drawboy-message-slot");
+
+  return slot && scroller.contains(slot) ? Number(slot.dataset.index) : null;
 }
 
 /**
@@ -184,40 +204,60 @@ function Transcript({ actions }: Required<ConversationProps>) {
   const pinnedRef = useRef(true);
   const [pinned, setPinned] = useState(true);
   const scrolling = useRef(false);
-  // The message the reader's focus last entered: a control in it, or an overlay opened from it —
-  // a modal traps the focus, and React bubbles its events through the portal. It stays mounted
-  // however far the transcript scrolls from it, since unmounting would drop the focus to the page
-  // and close the overlay under the reader. One message at most, so it is held until the focus
-  // enters another rather than tracked out.
+  // The messages the reader holds stay mounted however far the transcript scrolls from them, since
+  // unmounting one would take the reader's place with it: the one the focus last entered (a
+  // control in it, or an overlay opened from it — a modal traps the focus, and React bubbles its
+  // events through the portal), held until the focus enters another; and the ones a text
+  // selection starts and ends in.
   const [focused, setFocused] = useState<number | null>(null);
+  const [selected, setSelected] = useState<readonly number[]>([]);
+  // Hidden (the drawer stays mounted while closed), the transcript has no geometry to follow by:
+  // what arrives meanwhile is followed, or not, once it is shown again.
+  const [hidden, setHidden] = useState(false);
+  // Each message keeps its view state and measured size under its place — renewed when a
+  // rolled-back send vacates it, so the next message there inherits neither.
+  const [places, setPlaces] = useState(() => {
+    return { count: messages.length, renewed: new Map() as ReadonlyMap<number, number> };
+  });
+
+  if (messages.length !== places.count) {
+    setPlaces({
+      count: messages.length,
+      renewed: messages.length < places.count ? renew(places.renewed, messages.length, places.count) : places.renewed
+    });
+  }
 
   function follow(next: boolean) {
     pinnedRef.current = next;
     setPinned(next);
   }
 
-  const keepFocused = useCallback((range: Range) => {
+  const keyOf = useCallback((index: number) => {
+    const renewal = places.renewed.get(index);
+
+    return renewal === undefined ? String(index) : `${index}.${renewal}`;
+  }, [places.renewed]);
+
+  const keepHeld = useCallback((range: Range) => {
     const indexes = defaultRangeExtractor(range);
-
     // (A send rolled back shortens the transcript.)
-    if (focused === null || focused >= range.count || indexes.includes(focused)) {
-      return indexes;
-    }
+    const held = [focused, ...selected].filter((index): index is number => index !== null && index < range.count && !indexes.includes(index));
 
-    return focused < indexes[0]! ? [focused, ...indexes] : [...indexes, focused];
-  }, [focused]);
+    return held.length === 0 ? indexes : [...new Set([...indexes, ...held])].toSorted((a, b) => a - b);
+  }, [focused, selected]);
 
   const virtualizer = useVirtualizer({
     count: messages.length,
     getScrollElement: () => viewport.current,
     estimateSize: index => ESTIMATED_SIZE[messages[index]!.role],
+    getItemKey: keyOf,
     overscan: OVERSCAN,
-    rangeExtractor: keepFocused,
+    rangeExtractor: keepHeld,
     // Anchored at the end: while the reader is within the pin threshold, growth at the bottom (a
     // reply streaming, a message arriving) is followed as it lands; a message remeasured above
     // the viewport never shifts what is being read.
     anchorTo: "end",
-    followOnAppend: true,
+    followOnAppend: !hidden,
     scrollEndThreshold: PIN_THRESHOLD,
     // Positions and the height go straight to the DOM: a scroll, or a message growing, re-renders
     // nothing — only a change of the mounted range does.
@@ -283,6 +323,7 @@ function Transcript({ actions }: Required<ConversationProps>) {
       const before = height;
 
       height = scroller.clientHeight;
+      setHidden(height === 0);
 
       if (height === 0) {
         return;
@@ -301,6 +342,29 @@ function Transcript({ actions }: Required<ConversationProps>) {
 
     return () => observer.disconnect();
   }, [virtualizer]);
+
+  // The reader's text selection, by the messages its two ends sit in.
+  useEffect(() => {
+    const scroller = viewport.current;
+
+    if (!scroller) {
+      return;
+    }
+
+    const onSelectionChange = () => {
+      const selection = document.getSelection();
+      const ends = selection === null || selection.isCollapsed ? [] : [selection.anchorNode, selection.focusNode];
+      const next = [...new Set(ends.map(node => slotOf(scroller, node)))]
+        .filter(index => index !== null)
+        .toSorted((a, b) => a - b);
+
+      setSelected(current => current.length === next.length && current.every((index, at) => index === next[at]) ? current : next);
+    };
+
+    document.addEventListener("selectionchange", onSelectionChange);
+
+    return () => document.removeEventListener("selectionchange", onSelectionChange);
+  }, []);
 
   return (
     <ViewStateRoot>
@@ -344,7 +408,7 @@ function Transcript({ actions }: Required<ConversationProps>) {
                   role="listitem"
                   onFocus={() => setFocused(item.index)}
                 >
-                  <ViewStateScope id={String(item.index)}>
+                  <ViewStateScope id={String(item.key)}>
                     <Message live={streaming} message={message} />
                     {message.role === "assistant" && !streaming ? actions(message) : null}
                   </ViewStateScope>

@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
 
@@ -109,5 +109,34 @@ describe("kept renders", () => {
     expect(screen.getByLabelText("View source")).toBeInTheDocument();
     expect(screen.queryByText("Rendering diagram…")).not.toBeInTheDocument();
     expect(render.mock.calls).toHaveLength(renders);
+  });
+
+  it("keeps a source that does not render, without parsing it again", async () => {
+    const mermaid = await import("mermaid");
+    const render = vi.mocked(mermaid.default.render);
+    const fence = <Markdown text={"```mermaid\ngraph TD; A-->\n```"} />;
+
+    render.mockRejectedValueOnce(new Error("parse error"));
+
+    const { rerender } = renderWithAssistant(<ViewStateRoot>{fence}</ViewStateRoot>, fakeClient());
+
+    expect(await screen.findByText(/could not be rendered/, undefined, { timeout: 2000 })).toBeInTheDocument();
+
+    const renders = render.mock.calls.length;
+
+    rerender(<ViewStateRoot>{null}</ViewStateRoot>);
+    rerender(<ViewStateRoot>{fence}</ViewStateRoot>);
+
+    expect(screen.getByText(/could not be rendered/)).toBeInTheDocument();
+
+    // Any attempt would have run by now (a settled source renders at once).
+    await act(async () => {
+      await new Promise(resolve => {
+        setTimeout(resolve, 50);
+      });
+    });
+
+    expect(render.mock.calls).toHaveLength(renders);
+    expect(screen.getByText(/could not be rendered/)).toBeInTheDocument();
   });
 });

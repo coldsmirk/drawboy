@@ -79,9 +79,10 @@ of reach unmounts, so the reader's choices inside it — an opened tool card, an
 block, a diagram's source view — live in view state that comes back with it; a host renderer
 keeps its own with `useViewState` (`useState`'s signature, kept per message and part), and
 gives each of several stateful children in one part — two `JsonBlock`s, say — its own
-`ViewStateScope`. The message holding the reader's focus (a control in it, or a modal opened
-from it) stays mounted wherever the transcript scrolls. Only the latest message is a live
-region: assistive technology hears new messages, not history mounting as the reader scrolls.
+`ViewStateScope`. The messages holding the reader's focus (a control in it, or a modal opened
+from it) or the ends of a text selection stay mounted wherever the transcript scrolls. Only the
+latest message is a live region: assistive technology hears new messages, not history mounting
+as the reader scrolls.
 
 Heavy renderers load on first use: KaTeX with the first formula, mermaid with the first diagram.
 State flows through `useSyncExternalStore`; `useAssistantSelector` subscribes a component to the

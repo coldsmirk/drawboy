@@ -8,7 +8,8 @@
 // never a stale earlier diagram. Theme colors resolve from the panel's own tokens (`--drawboy-*`
 // with Mantine fallbacks) at the component's DOM node, so container-scoped host retheming
 // reaches the diagrams too. The render is view state: a diagram scrolled away and back shows at
-// once instead of rendering again.
+// once instead of rendering again, and a source that failed to render is not parsed again (a
+// library that failed to download is tried again — the next download may succeed).
 
 import type mermaidDefault from "mermaid";
 
@@ -85,20 +86,23 @@ function themeVariables(node: HTMLElement, scheme: "light" | "dark") {
 const RENDER_DEBOUNCE_MS = 250;
 
 /**
- * A rendered diagram, with what it was rendered from.
+ * The last render attempt: the source and scheme it was made from, whether that source failed to
+ * render, and the diagram to show — mid-stream, an earlier source's stands in for a half-written
+ * one.
  */
-interface Diagram {
-  svg: string;
+interface Render {
   source: string;
   scheme: "light" | "dark";
+  failed: boolean;
+  svg: string | null;
 }
 
 export function MermaidBlock({ source, live = false }: { source: string; live?: boolean }) {
   const locale = useAssistantLocale();
   const scheme = useComputedColorScheme("light");
-  // The last good render: mid-stream it stands in for a half-written source.
-  const [diagram, setDiagram] = useViewState<Diagram | null>("mermaid-diagram", null);
-  const [failed, setFailed] = useState(false);
+  const [render, setRender] = useViewState<Render | null>("mermaid-render", null);
+  // The library did not download: said for this mount only, since the next download may succeed.
+  const [unavailable, setUnavailable] = useState(false);
   const [enlarged, setEnlarged] = useState(false);
   const [showSource, setShowSource] = useViewState("mermaid-source", false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -107,8 +111,9 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
   const sequence = useRef(0);
   // useId's separator characters are invalid in the CSS selectors mermaid builds internally.
   const elementId = `drawboy-mmd-${useId().replaceAll(/[^\w-]/g, "")}`;
-  // Rendered from exactly this source in this scheme: nothing left to do.
-  const current = diagram?.source === source && diagram.scheme === scheme;
+  // Attempted from exactly this source in this scheme: nothing left to do — a source renders, or
+  // fails to, the same way every time.
+  const current = render?.source === source && render.scheme === scheme;
 
   useEffect(() => {
     if (current) {
@@ -118,14 +123,26 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
     const attempt = ++sequence.current;
     const timer = setTimeout(() => {
       void (async () => {
+        const loaded = await loadMermaid().catch(() => null);
+
+        if (attempt !== sequence.current) {
+          return;
+        }
+
+        if (loaded === null) {
+          setUnavailable(true);
+
+          return;
+        }
+
+        const mermaid = loaded.default;
+        const node = rootRef.current;
+
+        if (!node) {
+          return;
+        }
+
         try {
-          const { default: mermaid } = await loadMermaid();
-          const node = rootRef.current;
-
-          if (attempt !== sequence.current || !node) {
-            return;
-          }
-
           mermaid.initialize({
             startOnLoad: false,
             // Model output is semi-trusted: strict sanitizes tags and disables click handlers.
@@ -137,12 +154,13 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
           const rendered = await mermaid.render(elementId, source);
 
           if (attempt === sequence.current) {
-            setDiagram({
-              svg: rendered.svg,
+            setRender({
               source,
-              scheme
+              scheme,
+              failed: false,
+              svg: rendered.svg
             });
-            setFailed(false);
+            setUnavailable(false);
           }
         } catch {
           // A failed parse (usually a still-streaming fence) leaves error nodes on <body>.
@@ -150,22 +168,26 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
           document.querySelector(`#d${elementId}`)?.remove();
 
           if (attempt === sequence.current) {
-            setFailed(true);
-
-            // Mid-stream, the last good diagram stands in for a half-written source; a
-            // settled source that fails shows itself.
-            if (!live) {
-              setDiagram(null);
-            }
+            setRender(previous => {
+              return {
+                source,
+                scheme,
+                failed: true,
+                svg: previous?.svg ?? null
+              };
+            });
           }
         }
       })();
     }, live ? RENDER_DEBOUNCE_MS : 0);
 
     return () => clearTimeout(timer);
-  }, [current, source, scheme, elementId, live, setDiagram]);
+  }, [current, source, scheme, elementId, live, setRender]);
 
-  const svg = diagram?.svg ?? null;
+  // Mid-stream, the last good diagram stands in for a half-written source; a settled source that
+  // fails shows itself, never an earlier diagram.
+  const svg = render === null || (render.failed && !live) ? null : render.svg;
+  const failed = unavailable || render?.failed === true;
 
   if (svg === null) {
     return (
