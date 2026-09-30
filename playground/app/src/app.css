@@ -28,6 +28,18 @@ body {
   border-inline: 1px solid var(--mantine-color-default-border);
 }
 
+.playground-devtools {
+  display: flex;
+  flex-direction: column;
+  width: min(460px, 40vw);
+  min-height: 0;
+  border-inline-end: 1px solid var(--mantine-color-default-border);
+}
+
+.playground-devtools[hidden] {
+  display: none;
+}
+
 .playground-note-stats {
   padding: 2px 0;
 }

@@ -5,8 +5,10 @@ import type {
   AssistantClient,
   AssistantClientState,
   AssistantStatus,
+  FrameLogEntry,
   InteractionAnswer,
   QueuedMessage,
+  SessionDetail,
   SessionList,
   UiMessage
 } from "@coldsmirk/drawboy-core";
@@ -60,11 +62,20 @@ export interface FakeClient extends AssistantClient {
    * What `fetchSessions` answers (a rejection when an Error).
    */
   sessionPages: Array<SessionList | Error>;
+  /**
+   * What `readSession` answers, by session (a rejection when missing or an Error).
+   */
+  sessionDetails: Map<string, SessionDetail | Error>;
+  /**
+   * Hand an entry to the frame log's subscribers.
+   */
+  logFrame: (entry: FrameLogEntry) => void;
 }
 
 export function fakeClient(initial: Partial<AssistantClientState> = {}, status: AssistantStatus = STATUS): FakeClient {
   let state: AssistantClientState = { ...IDLE_STATE, ...initial };
   const listeners = new Set<() => void>();
+  const frameListeners = new Set<(entry: FrameLogEntry) => void>();
 
   function setState(patch: Partial<AssistantClientState>): void {
     state = { ...state, ...patch };
@@ -80,6 +91,7 @@ export function fakeClient(initial: Partial<AssistantClientState> = {}, status: 
     opened: [],
     deleted: [],
     sessionPages: [],
+    sessionDetails: new Map(),
     getState: () => state,
     subscribe: listener => {
       listeners.add(listener);
@@ -136,6 +148,23 @@ export function fakeClient(initial: Partial<AssistantClientState> = {}, status: 
     },
     dismissNotice: () => {
       setState({ notice: null });
+    },
+    subscribeFrames: listener => {
+      frameListeners.add(listener);
+
+      return () => {
+        frameListeners.delete(listener);
+      };
+    },
+    logFrame: entry => {
+      for (const listener of frameListeners) {
+        listener(entry);
+      }
+    },
+    readSession: id => {
+      const detail = client.sessionDetails.get(id) ?? new Error(`no session ${id}`);
+
+      return detail instanceof Error ? Promise.reject(detail) : Promise.resolve(detail);
     }
   };
 

@@ -1,17 +1,19 @@
 // The playground shell: the host-served scenario picker (the mock director's dispatch key),
-// assistant locale + color-scheme switches, custom-renderer registration, and the formed panel
-// — the whole protocol surface behind one dropdown.
+// assistant locale + color-scheme switches, custom-renderer registration, the formed panel —
+// the whole protocol surface behind one dropdown — and the devtools beside it (always
+// recording; the switch only shows them).
 
 import type { Transport } from "@coldsmirk/drawboy-core";
 import type { ToolFace } from "@coldsmirk/drawboy-react";
 
 import { createAdminClient, createAssistantClient } from "@coldsmirk/drawboy-core";
-import { AssistantPanel, AssistantProvider, locales } from "@coldsmirk/drawboy-react";
+import { AssistantDevtools, AssistantPanel, AssistantProvider, locales } from "@coldsmirk/drawboy-react";
 import {
   ActionIcon,
   Group,
   SegmentedControl,
   Select,
+  Switch,
   Text,
   Tooltip,
   useComputedColorScheme,
@@ -103,6 +105,7 @@ export function App() {
   const [catalogError, setCatalogError] = useState(false);
   const [scenarioId, setScenarioId] = useState("plain");
   const [localeId, setLocaleId] = useState<LocaleId>("zhCN");
+  const [devtools, setDevtools] = useState(false);
   const { setColorScheme } = useMantineColorScheme();
   const scheme = useComputedColorScheme("light");
 
@@ -155,6 +158,13 @@ export function App() {
             </Group>
 
             <Group gap="xs" wrap="nowrap">
+              <Switch
+                checked={devtools}
+                label="Devtools"
+                size="xs"
+                onChange={event => setDevtools(event.currentTarget.checked)}
+              />
+
               <SegmentedControl
                 data={[{ value: "en", label: "EN" }, { value: "zhCN", label: "中文" }]}
                 size="xs"
@@ -193,6 +203,10 @@ export function App() {
               }}
             />
           </div>
+
+          <aside className="playground-devtools" hidden={!devtools}>
+            <AssistantDevtools />
+          </aside>
         </main>
       </div>
     </AssistantProvider>

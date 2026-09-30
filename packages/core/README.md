@@ -9,7 +9,9 @@ clients:
   turn state machine (`idle` → `sending` → `streaming`, plus `observing` for a turn the server runs
   without this view's stream). A broken stream never guesses: the client reads the session back,
   bypassing any cache, and attributes the send by the ids it minted. Messages sent while a turn
-  runs queue behind it; `cancel()` stops the turn wherever it runs.
+  runs queue behind it; `cancel()` stops the turn wherever it runs. `subscribeFrames()` hands
+  over every frame the view streams and `readSession()` reads the server's record past any cache
+  — what the React package's devtools are built on.
 - `createAdminClient(transport)` — provider configuration and durable memory, over the operator
   mount.
 

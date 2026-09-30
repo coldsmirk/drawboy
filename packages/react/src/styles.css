@@ -947,6 +947,54 @@
   box-shadow: var(--mantine-shadow-md);
 }
 
+/* ---- devtools ----------------------------------------------------------------------------- */
+
+.drawboy-devtools {
+  height: 100%;
+  min-height: 0;
+  padding: var(--drawboy-pad, 12px);
+}
+
+.drawboy-devtools-log {
+  flex: 1;
+  min-height: 0;
+}
+
+.drawboy-devtools-turn {
+  padding-block: 6px;
+  border-block-end: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
+}
+
+.drawboy-devtools-turn-head,
+.drawboy-devtools-row-head {
+  display: block;
+  min-width: 0;
+  padding: 2px 4px;
+  border-radius: var(--mantine-radius-xs);
+}
+
+.drawboy-devtools-row-head {
+  width: 100%;
+}
+
+.drawboy-devtools-turn-head:hover,
+.drawboy-devtools-row-head:hover {
+  background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
+}
+
+/* A frame's kind reads whole; the summary beside it is what gives way. */
+.drawboy-devtools-kind {
+  flex-shrink: 0;
+}
+
+/* A tabular time column, so the rows' badges line up. */
+.drawboy-devtools-time {
+  flex-shrink: 0;
+  min-width: 5ch;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
 /* ---- reduced motion ----------------------------------------------------------------------- */
 
 @media (prefers-reduced-motion: reduce) {

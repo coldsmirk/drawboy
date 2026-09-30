@@ -8,6 +8,7 @@ export type {
   AssistantClientState,
   AssistantNotice,
   AssistantNoticeCode,
+  FrameLogEntry,
   QueuedMessage,
   RetryState,
   SendOptions,

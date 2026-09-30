@@ -2,7 +2,7 @@
 // answers from protocol/fixtures/rest, served through a fake transport — a renamed or reshaped
 // field on the server side fails here.
 
-import type { AssistantClientAdapters, AssistantNotice, ToolResult } from "./client";
+import type { AssistantClientAdapters, AssistantNotice, FrameLogEntry, ToolResult } from "./client";
 import type { Frame, SessionDetail, UiMessage } from "./protocol";
 import type { TransportInit } from "./transport";
 
@@ -247,6 +247,54 @@ describe("createAssistantClient", () => {
     expect(await client.send("hello")).toBe("completed");
     expect(calls.map(call => call.init.method)).toEqual(["POST", "GET", "GET"]);
     expect(client.getState().messages).toStrictEqual(storedSession.messages);
+  });
+
+  it("logs every frame it applies, and how each stream ended", async () => {
+    const started = recordedTurn.frames.slice(0, 5);
+    let broken = false;
+    const { adapters } = wire(path => {
+      if (path !== "/chat") {
+        return json(sessionFixture);
+      }
+
+      return sse(broken ? started : recordedTurn.frames);
+    });
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+    const log: FrameLogEntry[] = [];
+    const unsubscribe = client.subscribeFrames(entry => {
+      log.push(entry);
+    });
+
+    await client.send("hello");
+    broken = true;
+    await client.send("again");
+    unsubscribe();
+    await client.send("unheard");
+
+    const kinds = log.map(entry => entry.kind === "frame" ? entry.frame.type : `end:${entry.finished}`);
+
+    expect(kinds).toStrictEqual([
+      ...recordedTurn.frames.map(frame => frame.type),
+      "end:true",
+      ...started.map(frame => frame.type),
+      "end:false"
+    ]);
+  });
+
+  it("reads a session's record past the session cache", async () => {
+    const cached = vi.fn(() => Promise.resolve(storedSession));
+    const { adapters, calls } = wire(() => json(sessionFixture), {
+      sessionCache: {
+        fetchSession: cached,
+        invalidateSession: vi.fn(),
+        invalidateSessions: vi.fn()
+      }
+    });
+    const client = createAssistantClient(adapters);
+
+    await expect(client.readSession(storedSession.id)).resolves.toStrictEqual(storedSession);
+    expect(cached).not.toHaveBeenCalled();
+    expect(calls.map(call => call.path)).toStrictEqual([`/sessions/${storedSession.id}`]);
   });
 
   it("shows what the server recorded when the stream breaks mid-turn", async () => {

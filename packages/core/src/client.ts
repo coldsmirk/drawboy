@@ -211,6 +211,15 @@ export interface SendOptions {
   context?: unknown;
 }
 
+/**
+ * One entry of the frame log ({@link AssistantClient.subscribeFrames}): a frame of a turn the
+ * client streams, as it is applied, or the end of that stream — `finished` when the server's
+ * `finish` arrived, not when the stream broke off. `at` is the wall clock (ms).
+ */
+export type FrameLogEntry
+  = | { kind: "frame"; frame: Frame; at: number }
+    | { kind: "end"; finished: boolean; at: number };
+
 export interface AssistantClientOptions {
   /**
    * The pause before each read-back of a broken or watched turn (the server needs a moment to
@@ -264,6 +273,16 @@ export interface AssistantClient {
    */
   fetchSessions: (cursor?: string, limit?: number) => Promise<SessionList>;
   dismissNotice: () => void;
+  /**
+   * Every frame of every turn the view streams, as it is applied, and the end of each stream —
+   * the devtools' frame log. Returns the unsubscribe.
+   */
+  subscribeFrames: (listener: (entry: FrameLogEntry) => void) => () => void;
+  /**
+   * The server's record of a session, read past the session cache (what a view is checked
+   * against). Rejects on failure.
+   */
+  readSession: (id: string) => Promise<SessionDetail>;
 }
 
 const INITIAL_STATE: AssistantClientState = {
@@ -383,6 +402,7 @@ export function createAssistantClient(
   const reconcilePause = options.reconcilePauseMs ?? 800;
   let state = INITIAL_STATE;
   const listeners = new Set<() => void>();
+  const frameListeners = new Set<(entry: FrameLogEntry) => void>();
   let running: RunningTurn | null = null;
   let warnedProtocol = false;
   // The view's generation: bumped by every view change, so late async results can tell they
@@ -394,6 +414,12 @@ export function createAssistantClient(
 
     for (const listener of listeners) {
       isolate(listener);
+    }
+  }
+
+  function logFrame(entry: FrameLogEntry): void {
+    for (const listener of frameListeners) {
+      isolate(() => listener(entry));
     }
   }
 
@@ -642,6 +668,11 @@ export function createAssistantClient(
           const frame = parseFrame(payload);
 
           if (frame !== null && generation === view && !finished) {
+            logFrame({
+              kind: "frame",
+              frame,
+              at: Date.now()
+            });
             observe(frame);
             current = applyFrame(current, frame);
             track(current);
@@ -654,6 +685,14 @@ export function createAssistantClient(
     } finally {
       // Whatever ended the read, release the connection.
       await reader.cancel().catch(() => undefined);
+
+      if (generation === view) {
+        logFrame({
+          kind: "end",
+          finished,
+          at: Date.now()
+        });
+      }
     }
 
     return finished;
@@ -1196,6 +1235,16 @@ export function createAssistantClient(
       if (state.notice !== null) {
         setState({ notice: null });
       }
-    }
+    },
+
+    subscribeFrames: listener => {
+      frameListeners.add(listener);
+
+      return () => {
+        frameListeners.delete(listener);
+      };
+    },
+
+    readSession
   };
 }

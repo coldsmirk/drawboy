@@ -317,6 +317,7 @@ heddle**.
 | `useAssistantSelector` | only `useAssistantState` | A component subscribes to the slice it reads; whole-state subscription re-rendered every component per token. |
 | `fenceRenderers` | hard-wired mermaid/math | Fenced code renders through a registry (mermaid, sandboxed html, math source by default; a host adds or turns off languages). |
 | `Conversation` (the virtualized transcript) | `Conversation` (scroll container) + `MessageList` (content) | Virtualization makes the scroll container and the list one concern: the virtualizer needs the scroll element, owns the follow-to-bottom, and measures every message — split across two components, both followed the tail and fought over it. |
+| `AssistantDevtools` / `subscribeFrames` / `readSession` | `DevtoolsPanel`, `FrameInspector`; an `onFrame` adapter option | The devtools are one more compound over the same client: the frame log is a subscription (attached by whatever mounts it, no host wiring), and the parity check reads the server's record past the session cache, as reconciliation does. |
 | `useViewState` | plain `useState`; `usePersistentState`, `useRetainedState` | It is `useState` for a *view* choice (an opened card, an expanded block), kept per place in the transcript so a message remounted by the virtualizer reads it back; "persistent" would promise storage beyond the transcript. |
 | `--drawboy-*` CSS custom properties | `--dwb-*` | Matches nodeloom's full-name convention. |
 | `<AssistantPanel>` / `<AssistantDrawer>` | `<Drawboy>`, `<ChatPanel>` | Formed compositions: the panel fills its box; the drawer docks it as a non-modal side panel. |
@@ -426,5 +427,4 @@ Scenario selection rides `context.scenario`, so the director stays stateless.
 
 - **heddle migration**: replace `crates/assistant` + `api/assistant.rs` + the console assistant with
   drawboy (heddle supplies its zh-CN `Lexicon`, prompt, tools, and adopts the Postgres adapters).
-- **Devtools**: a frame-log inspector (the fixtures already give it a replay format).
 - **Behavioral evals**: scripted scenarios exist (playground); model-graded evals do not.

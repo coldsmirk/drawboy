@@ -34,6 +34,7 @@ export {
 export { ContextGauge } from "./context-gauge";
 export type { ConversationProps } from "./conversation";
 export { Conversation } from "./conversation";
+export { AssistantDevtools } from "./devtools";
 export { HtmlBlock } from "./html-block";
 export type { ImageAttachment } from "./image";
 export {

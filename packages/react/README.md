@@ -84,6 +84,13 @@ from it) or the ends of a text selection stay mounted wherever the transcript sc
 latest message is a live region: assistive technology hears new messages, not history mounting
 as the reader scrolls.
 
+**Devtools**: `<AssistantDevtools />` (inside the provider, beside the panel, in development)
+logs every frame of the turns the view streams — each with its time into the turn, runs of deltas
+folded into one row, each expandable to its JSON — exports a turn in the recorded fixtures' shape
+(`{ frames, messages }`), and checks the view against the server's record of the session: the
+client's reducer and the server's derivation must agree, and the first place they part is named.
+The playground mounts it behind its Devtools switch.
+
 Heavy renderers load on first use: KaTeX with the first formula, mermaid with the first diagram.
 State flows through `useSyncExternalStore`; `useAssistantSelector` subscribes a component to the
 slice it reads. Every compound is exported, so hosts can compose their own surface instead of the
