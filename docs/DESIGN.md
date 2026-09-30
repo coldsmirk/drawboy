@@ -391,6 +391,13 @@ its place, renewed when a rolled-back send vacates it. Diagrams render as soon a
 never parsed twice. Only the latest message is a live region, so history mounting on a scroll is
 never announced; transcript errors are notes, not alerts, for the same reason.
 
+**Evals grade behavior, not wording.** The behavioral evals (`evals/`) drive the engine the way
+a host does, over a small notes app: each case checks what the model did — the calls it made,
+their inputs and outcomes, a fold's executed-actions ledger — deterministically, and leaves only
+what no check can decide (does the reply claim a change the tools refused? does the memo keep
+every fact?) to a judge model and one criterion. They need a real provider, so they run on
+demand, not in CI; their own tests script a mock and run offline.
+
 **Markdown is untrusted.** Model output can be prompt-injected: remote images never load unless
 the host allows them, links open in a new tab without the opener or the referrer, single-dollar
 math is off (currency), and HTML runs only on request, sandboxed (an opaque origin under a CSP
@@ -427,4 +434,7 @@ Scenario selection rides `context.scenario`, so the director stays stateless.
 
 - **heddle migration**: replace `crates/assistant` + `api/assistant.rs` + the console assistant with
   drawboy (heddle supplies its zh-CN `Lexicon`, prompt, tools, and adopts the Postgres adapters).
-- **Behavioral evals**: scripted scenarios exist (playground); model-graded evals do not.
+- **Real-provider coverage**: the evals and the playground have run against DeepSeek; Anthropic
+  (thinking signatures), OpenAI Responses (reasoning and `fc_` item replay), Ollama, and switching
+  a session between providers are exercised by recorded fixtures only.
+- **First release**: the release workflow has not run yet (no tag, no npm credentials).

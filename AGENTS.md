@@ -13,7 +13,8 @@ One repo, two workspaces:
   lifecycle, provider and memory services, the relay; features `in-memory` and `conformance`),
   `crates/drawboy-axum` (the HTTP adapter: `chat_router` / `admin_router`),
   `crates/drawboy-postgres` (sqlx adapters, migrations, NOTIFY relay), `examples/minimal-host`
-  (the offline demo host), `playground/host` (the verification bench's host).
+  (the offline demo host), `playground/host` (the verification bench's host), `evals` (the
+  behavioral evals: real model turns through the engine, graded; not published).
 - **TypeScript** (pnpm workspace): `packages/core` (`@coldsmirk/drawboy-core` — protocol types,
   SSE parser, UiMessage reducer, `createAssistantClient`, `createAdminClient`), `packages/react`
   (`@coldsmirk/drawboy-react` — Mantine 9 components), `examples/minimal-host/app` (the demo
@@ -46,7 +47,12 @@ names survive wherever the general concept is unchanged.
   drawboy-playground-host` (127.0.0.1:8940) + `pnpm --filter drawboy-playground-app dev`
   (localhost:5340). Offline by default (mock-director scenario library covering every protocol
   state); `DRAWBOY_*` env switches to a real provider, `DRAWBOY_PLAYGROUND_DATABASE_URL` (name
-  must end `_test`) switches to the Postgres stores + NOTIFY relay.
+  must end `_test`) switches to the Postgres stores + NOTIFY relay. Its Devtools switch shows the
+  frame log and the view-vs-server parity check.
+- Evals: `DRAWBOY_PROVIDER=… DRAWBOY_API_KEY=… cargo run -p drawboy-evals [-- FILTER…]` (`--list`
+  names the cases; `DRAWBOY_JUDGE_*` picks another judge). Needs a real key and spends tokens —
+  run it after a change to the prompts, tool descriptions, or the summarizer. Its own tests run
+  offline under `cargo test`.
 
 ## Invariants (do not weaken — see DESIGN.md §6)
 

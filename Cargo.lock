@@ -503,6 +503,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "drawboy-evals"
+version = "0.1.0"
+dependencies = [
+ "drawboy",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "drawboy-host"
 version = "0.1.0"
 dependencies = [

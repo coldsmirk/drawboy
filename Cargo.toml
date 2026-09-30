@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/minimal-host", "playground/host"]
+members = ["crates/*", "evals", "examples/minimal-host", "playground/host"]
 
 [workspace.package]
 edition = "2024"

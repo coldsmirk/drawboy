@@ -16,7 +16,8 @@ compaction, durable memory, the SSE protocol, and a Mantine chat UI).
 | [`drawboy-axum`](crates/drawboy-axum) | The HTTP adapter: `chat_router` (turns, sessions, cancels, cards, status) and `admin_router` (providers, memory). |
 | [`drawboy-postgres`](crates/drawboy-postgres) | sqlx implementations of every port, versioned migrations, and the LISTEN/NOTIFY relay. |
 | [`@coldsmirk/drawboy-core`](packages/core) | Framework-free client: protocol types, SSE parsing, the `UiMessage` reducer, `createAssistantClient` (a turn state machine with send reconciliation) and `createAdminClient`. |
-| [`@coldsmirk/drawboy-react`](packages/react) | Mantine 9 compound components + the formed `<AssistantPanel>` / `<AssistantDrawer>`, `--drawboy-*` theming, English + zh-CN locales. |
+| [`@coldsmirk/drawboy-react`](packages/react) | Mantine 9 compound components + the formed `<AssistantPanel>` / `<AssistantDrawer>`, `--drawboy-*` theming, English + zh-CN locales, and `<AssistantDevtools>`. |
+| [`drawboy-evals`](evals) | Behavioral evals (not published): real model turns through the engine, graded by what the model did and by a judge model. |
 
 [`docs/PROTOCOL.md`](docs/PROTOCOL.md) is the versioned wire contract (golden fixtures recorded
 from real runs pin it on both sides); [`docs/DESIGN.md`](docs/DESIGN.md) is the architecture
@@ -79,6 +80,12 @@ const client = createAssistantClient({ transport: (path, init) => fetch(`/assist
   `pnpm -r build` — Node ≥ 24, pnpm 11.10.0.
 - `UPDATE_PROTOCOL_FIXTURES=1 cargo test --workspace --all-features` — re-record the golden
   fixtures after a deliberate protocol change (review the diff).
+- `DRAWBOY_PROVIDER=… DRAWBOY_API_KEY=… cargo run -p drawboy-evals [-- FILTER…]` — the
+  behavioral evals against a real model (`DRAWBOY_MODEL` optional; `DRAWBOY_JUDGE_*` grades with
+  another; `-- --list` names the cases). Each case runs a turn the way a host does — cards
+  answered as the case says — and passes when the calls the model made check out and the judge
+  finds its reply (or a fold's memo) meets the criterion. The harness's own tests run offline in
+  `cargo test`.
 
 ## License
 

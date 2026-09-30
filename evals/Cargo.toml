@@ -1,0 +1,19 @@
+[package]
+name = "drawboy-evals"
+description = "Behavioral evals: real model turns through drawboy's engine, graded"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+drawboy = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+drawboy = { workspace = true, features = ["mock-provider"] }
