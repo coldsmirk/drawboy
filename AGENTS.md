@@ -59,7 +59,8 @@ names survive wherever the general concept is unchanged.
 
 - **Record-before-execute**: a mutating tool's intent is durably checkpointed (through the
   `TurnJournal`) before it runs; an unrecordable checkpoint stops the turn before the side effect.
-  `Tool::effect` is required — never default a tool to read-only.
+  Every checkpoint is whole (a call not run yet carries a not-executed placeholder). `Tool::effect`
+  is required — never default a tool to read-only.
 - **Abort-commit**: every turn exit commits the user message, every completed round, the partial
   round (its cause recorded structurally), and a result for every call.
 - **Fenced leases**: one turn per session across replicas — stable owner token, heartbeat at

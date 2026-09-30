@@ -69,6 +69,22 @@ pub(crate) async fn detail(
     Ok(Json(view.into()))
 }
 
+/// `GET /sessions/{id}/messages/{message_id}`: where a user message was recorded — how a client
+/// whose send got no answer learns whether it landed.
+pub(crate) async fn message(
+    State(assistant): State<Assistant>,
+    Caller(principal): Caller,
+    Path((session_id, message_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    match assistant
+        .message_position(&principal, &session_id, &message_id)
+        .await?
+    {
+        Some(position) => Ok(Json(json!({ "position": position }))),
+        None => Err(ApiError::not_found("the session holds no such message")),
+    }
+}
+
 /// `DELETE /sessions/{id}`.
 pub(crate) async fn delete(
     State(assistant): State<Assistant>,

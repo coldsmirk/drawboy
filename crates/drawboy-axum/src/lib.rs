@@ -39,7 +39,7 @@ pub use error::ApiError;
 
 /// The response header naming the protocol version, on every response.
 pub const PROTOCOL_HEADER: &str = "x-drawboy-protocol";
-pub const PROTOCOL_VERSION: &str = "2";
+pub const PROTOCOL_VERSION: &str = "3";
 
 /// The body limit of every route but `POST /chat`.
 const SMALL_BODY: usize = 64 * 1024;
@@ -58,6 +58,10 @@ pub fn chat_router(assistant: Assistant) -> Router {
         .route(
             "/sessions/{id}",
             get(sessions::detail).delete(sessions::delete),
+        )
+        .route(
+            "/sessions/{id}/messages/{message_id}",
+            get(sessions::message),
         )
         .route("/sessions/{id}/compact", post(sessions::compact))
         .route("/sessions/{id}/cancel", post(sessions::cancel))

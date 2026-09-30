@@ -187,12 +187,13 @@ async fn main() {
         .await
         .expect("bind 127.0.0.1:8930");
     tracing::info!("drawboy minimal host on http://127.0.0.1:8930 (assistant under /assistant)");
+    // Running turns end first — interrupted by the shutdown, and committed — so their streams
+    // close and the connections drain: a turn parked on a card would hold its stream open.
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
+            assistant.shutdown(Duration::from_secs(10)).await;
         })
         .await
         .expect("host serves");
-    // Running turns finish as interrupted by the shutdown, and commit.
-    assistant.shutdown(Duration::from_secs(10)).await;
 }

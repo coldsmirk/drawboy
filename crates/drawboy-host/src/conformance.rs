@@ -15,17 +15,19 @@
 use std::time::Duration;
 
 use drawboy::{
-    CompactionMode, FoldRecord, InteractionAnswer, MemoryKind, MemoryScope, MemorySettings,
-    ModelFacts, ModelSettings, Occupancy, StoredEntry, UsageSource,
+    CompactionMode, FoldRecord, InteractionAnswer, InteractionKind, MemoryKind, MemoryScope,
+    MemorySettings, ModelFacts, ModelSettings, Occupancy, ParkedInteraction, StoredEntry,
+    UsageSource,
 };
 use uuid::Uuid;
 
 use crate::principal::Principal;
 use crate::store::{
-    AssistantState, CancelOutcome, ClaimOutcome, ClaimRequest, CompleteOutcome, DeleteOutcome,
-    FoldRow, InsertOutcome, KeyUpdate, Lease, LeaseStatus, MemoryStore, NewMemory, NewSession,
-    OfferedModel, ProviderStore, ProviderUpdate, Relay, RelayedAnswer, SessionCursor, SessionStart,
-    SessionStore, StoreError, TurnCommit,
+    Adoption, AssistantState, CancelOutcome, ClaimOutcome, ClaimRequest, CompleteOutcome,
+    DeleteOutcome, FoldRow, InsertOutcome, KeyUpdate, Lease, LeaseStatus, MeasuredModel,
+    MemoryStore, NewMemory, NewSession, OfferedModel, ProviderRecord, ProviderStore,
+    ProviderUpdate, PutOutcome, Relay, RelayedAnswer, SessionCursor, SessionStart, SessionStore,
+    StoreError, TurnCommit,
 };
 
 /// A generous lease: long enough that no check races its expiry.
@@ -152,6 +154,7 @@ where
     claims_read_from_the_latest_watermark(&make().await).await;
     releases_keep_the_entries(&make().await).await;
     cancels_reach_the_running_turn(&make().await).await;
+    parked_cards_are_fenced_and_cleared(&make().await).await;
     reads_start_where_asked(&make().await).await;
     lists_page_and_search_per_owner(&make().await).await;
     deletes_respect_the_lease_and_the_owner(&make().await).await;
@@ -446,6 +449,84 @@ async fn cancels_reach_the_running_turn(store: &impl SessionStore) {
     );
 }
 
+async fn parked_cards_are_fenced_and_cleared(store: &impl SessionStore) {
+    let card = ParkedInteraction {
+        id: "card-1".to_owned(),
+        kind: InteractionKind::Approval,
+    };
+    let parked = |store: &'static str| format!("park: {store}");
+    let token = Uuid::new_v4();
+    store
+        .create(&new_session("s1", token, LEASE))
+        .await
+        .expect("create")
+        .expect("a fresh id");
+    let meta = || async { store.meta(&owner(), "s1").await.unwrap().unwrap() };
+    assert_eq!(meta().await.parked, None, "{}", parked("no card at first"));
+    assert_eq!(
+        store.park(&lease("s1", token), Some(&card)).await.unwrap(),
+        LeaseStatus::Held
+    );
+    assert_eq!(
+        meta().await.parked,
+        Some(card.clone()),
+        "{}",
+        parked("the card reads back while the turn runs")
+    );
+    assert_eq!(
+        store
+            .park(&lease("s1", Uuid::new_v4()), None)
+            .await
+            .unwrap(),
+        LeaseStatus::Lost,
+        "{}",
+        parked("fenced on the token")
+    );
+    assert_eq!(
+        meta().await.parked,
+        Some(card.clone()),
+        "{}",
+        parked("a stale token changes nothing")
+    );
+    store.park(&lease("s1", token), None).await.unwrap();
+    assert_eq!(meta().await.parked, None, "{}", parked("None clears it"));
+
+    store.park(&lease("s1", token), Some(&card)).await.unwrap();
+    store
+        .complete(&lease("s1", token), &commit(0, &["u1"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        meta().await.parked,
+        None,
+        "{}",
+        parked("a commit clears it")
+    );
+
+    let next = Uuid::new_v4();
+    claimed(store, &claim("s1", next, Some("s1-m2"))).await;
+    store.park(&lease("s1", next), Some(&card)).await.unwrap();
+    store.release(&lease("s1", next)).await.unwrap();
+    assert_eq!(
+        meta().await.parked,
+        None,
+        "{}",
+        parked("a release clears it")
+    );
+
+    // A dead replica's card: its lease lapses, and the next claim starts without it.
+    let dead = Uuid::new_v4();
+    store
+        .create(&new_session("s2", dead, SHORT_LEASE))
+        .await
+        .unwrap()
+        .unwrap();
+    store.park(&lease("s2", dead), Some(&card)).await.unwrap();
+    tokio::time::sleep(SHORT_LEASE + Duration::from_millis(200)).await;
+    let start = claimed(store, &claim("s2", Uuid::new_v4(), Some("s2-m2"))).await;
+    assert_eq!(start.meta.parked, None, "{}", parked("a claim clears it"));
+}
+
 async fn reads_start_where_asked(store: &impl SessionStore) {
     session_with_turn(store, "s1").await;
     let token = Uuid::new_v4();
@@ -539,6 +620,24 @@ async fn deletes_respect_the_lease_and_the_owner(store: &impl SessionStore) {
     assert!(store.meta(&owner(), "s1").await.unwrap().is_none());
 }
 
+/// A put that saved.
+fn saved(outcome: PutOutcome) -> ProviderRecord {
+    match outcome {
+        PutOutcome::Saved(record) => record,
+        PutOutcome::Moved => panic!("expected the put to save"),
+    }
+}
+
+fn provider_update(api_key: KeyUpdate, model: &str, base_url: &str) -> ProviderUpdate {
+    ProviderUpdate {
+        api_key,
+        model: model.to_owned(),
+        base_url: base_url.to_owned(),
+        settings: ModelSettings::default(),
+        offered: Vec::new(),
+    }
+}
+
 /// Every [`ProviderStore`] contract.
 pub async fn providers<S, F, Fut>(make: F)
 where
@@ -556,59 +655,89 @@ where
         context_window: Some(64_000),
         ..ModelSettings::default()
     };
-    let saved = store
-        .put(
-            "openai",
-            &ProviderUpdate {
-                api_key: KeyUpdate::Set("sk-1".to_owned()),
-                model: "gpt-5.6".to_owned(),
-                base_url: String::new(),
-                settings: settings.clone(),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(saved.api_key, "sk-1");
-    assert_eq!(saved.settings, settings, "put: the settings round-trip");
-    let kept = store
-        .put(
-            "openai",
-            &ProviderUpdate {
-                api_key: KeyUpdate::Keep,
-                model: "gpt-6-sol".to_owned(),
-                base_url: String::new(),
-                settings: ModelSettings::default(),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(kept.api_key, "sk-1", "put: Keep keeps the stored key");
+    let first = saved(
+        store
+            .put(
+                "openai",
+                &ProviderUpdate {
+                    settings: settings.clone(),
+                    ..provider_update(KeyUpdate::Set("sk-1".to_owned()), "gpt-5.6", "")
+                },
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(first.api_key, "sk-1");
+    assert_eq!(first.settings, settings, "put: the settings round-trip");
+    let keep = || KeyUpdate::Keep {
+        base_url: String::new(),
+    };
+    let kept = saved(
+        store
+            .put("openai", &provider_update(keep(), "gpt-6-sol", ""))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        kept.api_key, "sk-1",
+        "put: Keep keeps the key stored with its endpoint"
+    );
     assert_eq!(kept.model, "gpt-6-sol");
-    let cleared = store
-        .put(
-            "openai",
-            &ProviderUpdate {
-                api_key: KeyUpdate::Clear,
-                model: String::new(),
-                base_url: String::new(),
-                settings: ModelSettings::default(),
-            },
-        )
-        .await
-        .unwrap();
+    // Another save moved the provider meanwhile, with a key of its own: the key a save validated
+    // for the old endpoint never lands on the new one, nor the new key on the old endpoint.
+    let other = "https://other.example/v1";
+    saved(
+        store
+            .put(
+                "openai",
+                &provider_update(KeyUpdate::Set("sk-other".to_owned()), "gpt-6-sol", other),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        store
+            .put("openai", &provider_update(keep(), "gpt-5.6", ""))
+            .await
+            .unwrap(),
+        PutOutcome::Moved,
+        "put: Keep refuses a key stored with another endpoint"
+    );
+    let record = store.get("openai").await.unwrap().unwrap();
+    assert_eq!(
+        (
+            record.api_key.as_str(),
+            record.base_url.as_str(),
+            record.model.as_str()
+        ),
+        ("sk-other", other, "gpt-6-sol"),
+        "put: a refused Keep changes nothing"
+    );
+    assert_eq!(
+        store
+            .put("anthropic", &provider_update(keep(), "", ""))
+            .await
+            .unwrap(),
+        PutOutcome::Moved,
+        "put: Keep finds no key to keep where nothing is stored"
+    );
+    assert!(store.get("anthropic").await.unwrap().is_none());
+    let cleared = saved(
+        store
+            .put("openai", &provider_update(KeyUpdate::Clear, "", ""))
+            .await
+            .unwrap(),
+    );
     assert_eq!(cleared.api_key, "", "put: Clear clears the key");
-    store
-        .put(
-            "deepseek",
-            &ProviderUpdate {
-                api_key: KeyUpdate::Set("sk-2".to_owned()),
-                model: String::new(),
-                base_url: String::new(),
-                settings: ModelSettings::default(),
-            },
-        )
-        .await
-        .unwrap();
+    saved(
+        store
+            .put(
+                "deepseek",
+                &provider_update(KeyUpdate::Set("sk-2".to_owned()), "", ""),
+            )
+            .await
+            .unwrap(),
+    );
     let listed: Vec<String> = store
         .list()
         .await
@@ -630,6 +759,7 @@ where
             window: Some(128_000),
             ..ModelFacts::default()
         },
+        measured_at: String::new(),
     };
     let offered = vec![
         offer("deepseek", "deepseek-v4-flash", "Fast"),
@@ -667,6 +797,41 @@ where
         "set_offered: a refused list changes nothing"
     );
 
+    // A save that measured the provider's offered models replaces their facts, recording where
+    // they were measured — and only theirs.
+    let moved_to = "https://deepseek.example";
+    let flash = ModelFacts {
+        window: Some(64_000),
+        vision: Some(false),
+        ..ModelFacts::default()
+    };
+    saved(
+        store
+            .put(
+                "deepseek",
+                &ProviderUpdate {
+                    offered: vec![MeasuredModel {
+                        model: "deepseek-v4-flash".to_owned(),
+                        facts: flash.clone(),
+                    }],
+                    ..provider_update(KeyUpdate::Set("sk-2".to_owned()), "", moved_to)
+                },
+            )
+            .await
+            .unwrap(),
+    );
+    let now = store.offered().await.unwrap();
+    assert_eq!(
+        (&now[0].facts, now[0].measured_at.as_str()),
+        (&flash, moved_to),
+        "put: a measured offered model takes the facts and where they were measured"
+    );
+    assert_eq!(
+        now[1..],
+        offered[1..],
+        "put: offered models the save did not measure keep what they had"
+    );
+
     let state = AssistantState {
         enabled: true,
         active_provider: Some("deepseek".to_owned()),
@@ -690,6 +855,55 @@ where
     assert!(
         store.offered().await.unwrap().is_empty(),
         "set_offered: an empty list withdraws every offer"
+    );
+
+    adoptions_initialize_only_what_was_never_saved(&make().await).await;
+}
+
+async fn adoptions_initialize_only_what_was_never_saved(store: &impl ProviderStore) {
+    let env = provider_update(KeyUpdate::Set("env-key".to_owned()), "deepseek-v4-pro", "");
+    let adopted = AssistantState {
+        enabled: true,
+        active_provider: Some("deepseek".to_owned()),
+    };
+    // A configuration an operator saved for the provider is kept; the state is initialized.
+    saved(
+        store
+            .put(
+                "deepseek",
+                &provider_update(KeyUpdate::Set("operator-key".to_owned()), "", ""),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        store.adopt("deepseek", &env, &adopted).await.unwrap(),
+        Adoption::Adopted
+    );
+    assert_eq!(store.state().await.unwrap(), Some(adopted.clone()));
+    assert_eq!(
+        store.get("deepseek").await.unwrap().unwrap().api_key,
+        "operator-key",
+        "adopt: a stored configuration stays"
+    );
+    // Once a state exists, an adoption — a slow replica's — writes nothing at all.
+    let operator = AssistantState {
+        enabled: false,
+        active_provider: Some("deepseek".to_owned()),
+    };
+    store.set_state(&operator).await.unwrap();
+    assert!(store.delete("deepseek").await.unwrap());
+    assert_eq!(
+        store.adopt("deepseek", &env, &adopted).await.unwrap(),
+        Adoption::Declined(AssistantState {
+            active_provider: None,
+            ..operator
+        }),
+        "adopt: a stored state wins"
+    );
+    assert!(
+        store.get("deepseek").await.unwrap().is_none(),
+        "adopt: a declined adoption stores no configuration"
     );
 }
 

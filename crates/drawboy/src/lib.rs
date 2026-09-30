@@ -55,7 +55,7 @@ pub use engine::{
 pub use failure::{FailureClass, ProviderFailure};
 pub use frame::{AbortReason, CompactionMode, FinishReason, Frame, InteractionKind, UsageSource};
 pub use interact::{
-    Answer, AskQuestion, InteractionAnswer, InteractionBroker, InteractionError,
+    Answer, AskQuestion, InteractionAnswer, InteractionBroker, InteractionError, ParkedInteraction,
     PendingInteraction, Question, QuestionOption, Resolution,
 };
 pub use lexicon::{FailureMessages, Lexicon, SummaryDirectives};

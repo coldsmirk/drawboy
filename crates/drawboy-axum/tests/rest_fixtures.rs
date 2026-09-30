@@ -283,6 +283,19 @@ async fn the_rest_surface_is_pinned() {
     record("session.json", detail);
     let (_, turn) = get(format!("{base}/assistant/sessions/session-1?since=4")).await;
     record("session_since.json", turn);
+    // A send that got no answer looks its message up: another message followed it, yet the
+    // record still names it.
+    let (status, message) = get(format!(
+        "{base}/assistant/sessions/session-1/messages/message-1"
+    ))
+    .await;
+    assert_eq!(status, 200);
+    record("message.json", message);
+    let (status, _) = get(format!(
+        "{base}/assistant/sessions/session-1/messages/never-sent"
+    ))
+    .await;
+    assert_eq!(status, 404);
     let compaction: Value = http
         .post(format!("{base}/assistant/sessions/session-1/compact"))
         .json(&json!({ "model": "deepseek/deepseek-v4-flash" }))

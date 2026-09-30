@@ -16,10 +16,14 @@
 //! - **The memo.** A fold's memo and ledger ([`FoldRecord::context_text`]) stand in for the
 //!   entries before the watermark, as a user message (followed by an acknowledgement when the
 //!   tail starts with a user entry, keeping roles alternating).
+//! - **The context document** (the host's per-turn "now") rides the current turn's user message —
+//!   or, once a fold took that message out of the context, the memo standing in for it: it
+//!   reaches every request of the turn, and is never persisted.
 //! - **Interruptions** render as an English note the model reads; the transcript stores only
 //!   their structured cause.
-//! - **Images** beyond the newest few — or all of them, for a model without vision — render as
-//!   a placeholder; **tool outputs** are clipped structurally to a per-output byte budget.
+//! - **Images** of earlier messages beyond the newest few — or all of them, for a model without
+//!   vision — render as a placeholder; the current message's own always go. **Tool outputs** are
+//!   clipped structurally to a per-output byte budget.
 
 use rig::completion::ToolDefinition;
 use rig::message::{
@@ -38,9 +42,9 @@ use crate::transcript::{
 use crate::transport::rig_reasoning;
 use crate::ui_message::clip_json;
 
-/// How many inline images a request keeps (newest first); older ones render as a placeholder.
-/// Image bytes dwarf everything else in a request, and an old screenshot has almost always served
-/// its purpose.
+/// How many inline images a request keeps in all (newest first) — beyond the current message's
+/// own, which always go; older ones render as a placeholder. Image bytes dwarf everything else in
+/// a request, and an old screenshot has almost always served its purpose.
 pub const MAX_REPLAYED_IMAGES: usize = 4;
 
 /// The acknowledgement that follows the memo when the tail opens with a user message.
@@ -68,12 +72,13 @@ pub(crate) struct ReplayInput<'a> {
     pub fold: Option<&'a FoldRecord>,
     /// The model-visible tail: the entries after the watermark, the current turn included.
     pub tail: &'a [Entry],
-    /// Index in `tail` of the current turn's user entry.
+    /// Index in `tail` of the current turn's first entry still in the context: its user entry,
+    /// unless a fold took that out.
     pub turn_start: usize,
     /// Index in `tail` from which rounds may replay natively (see the module docs).
     pub native_from: usize,
-    /// The per-turn context document, prepended to the current turn's user message (it reflects
-    /// "now" and is never persisted).
+    /// The per-turn context document, prepended to the current turn's user message — or appended
+    /// to the memo once a fold took that message out (it reflects "now" and is never persisted).
     pub context_document: Option<&'a str>,
     pub target: ReplayTarget<'a>,
     /// Byte budget of one tool output as the model reads it.
@@ -86,16 +91,22 @@ pub(crate) fn replay(input: &ReplayInput<'_>) -> Vec<Message> {
     if !input.system.trim().is_empty() {
         messages.push(Message::system(input.system));
     }
+    let document = input
+        .context_document
+        .filter(|document| !document.trim().is_empty());
+    let document_on_user = matches!(input.tail.get(input.turn_start), Some(Entry::User(_)));
     if let Some(memo) = input.fold.and_then(FoldRecord::context_text) {
-        messages.push(Message::User {
-            content: vec![RigUser::text(memo)],
-        });
+        let mut content = vec![RigUser::text(memo)];
+        if !document_on_user && let Some(document) = document {
+            content.push(RigUser::text(document));
+        }
+        messages.push(Message::User { content });
         if matches!(input.tail.first(), Some(Entry::User(_))) {
             messages.push(Message::assistant(MEMO_ACK));
         }
     }
 
-    let kept_images = kept_images(input.tail, input.target.vision);
+    let kept_images = kept_images(input.tail, input.turn_start, input.target.vision);
     let mut image_index = 0usize;
     // The calls of the round whose results are being collected, as replayed: a result must
     // correlate with its call exactly.
@@ -122,8 +133,7 @@ pub(crate) fn replay(input: &ReplayInput<'_>) -> Vec<Message> {
                 flush_results(&mut messages, &mut results, &mut pending_note);
                 let mut content = Vec::with_capacity(user.content.len() + 1);
                 if index == input.turn_start
-                    && let Some(document) =
-                        input.context_document.filter(|doc| !doc.trim().is_empty())
+                    && let Some(document) = document
                 {
                     content.push(RigUser::text(document));
                 }
@@ -300,24 +310,30 @@ fn end_note(end: &RoundEnd) -> Option<String> {
     Some(note.to_owned())
 }
 
-/// Which of the tail's images (counted in order across user entries) a request keeps: the newest
-/// [`MAX_REPLAYED_IMAGES`], or none for a model without vision.
-fn kept_images(tail: &[Entry], vision: bool) -> Vec<usize> {
+/// Which of the tail's images (counted in order across user entries) a request keeps: every one
+/// of the current turn's (from `turn_start` on), then the newest earlier ones up to
+/// [`MAX_REPLAYED_IMAGES`] in all — or none for a model without vision.
+fn kept_images(tail: &[Entry], turn_start: usize, vision: bool) -> Vec<usize> {
     if !vision {
         return Vec::new();
     }
-    let total: usize = tail
-        .iter()
-        .map(|entry| match entry {
-            Entry::User(user) => user
-                .content
-                .iter()
-                .filter(|part| matches!(part, UserContent::Image { .. }))
-                .count(),
-            _ => 0,
-        })
-        .sum();
-    (total.saturating_sub(MAX_REPLAYED_IMAGES)..total).collect()
+    let images = |entries: &[Entry]| -> usize {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::User(user) => user
+                    .content
+                    .iter()
+                    .filter(|part| matches!(part, UserContent::Image { .. }))
+                    .count(),
+                _ => 0,
+            })
+            .sum()
+    };
+    let split = turn_start.min(tail.len());
+    let (earlier, current) = (images(&tail[..split]), images(&tail[split..]));
+    let kept_earlier = MAX_REPLAYED_IMAGES.saturating_sub(current).min(earlier);
+    (earlier - kept_earlier..earlier + current).collect()
 }
 
 fn rig_image_type(kind: ImageType) -> ImageMediaType {
@@ -666,6 +682,37 @@ mod tests {
                 "now".to_owned()
             ]
         );
+
+        // A fold took the turn's message out of the context mid-turn: the document rides the
+        // memo that stands in for it, for the rest of the turn.
+        let fold = FoldRecord {
+            at: 1,
+            upto: 1,
+            mode: CompactionMode::Summary,
+            memo: Some("the user asked for notes".into()),
+            ledger: vec![],
+        };
+        let tail = vec![
+            call_round(origin("deepseek", "deepseek-v4-pro"), false),
+            result(),
+        ];
+        let mut request = input(&tail, 0, 2, ProviderKind::Deepseek, "deepseek-v4-pro");
+        request.fold = Some(&fold);
+        request.context_document = Some("<environment>page=notes</environment>");
+        let messages = replay(&request);
+        let Message::User { content } = &messages[1] else {
+            panic!("the memo follows the system prompt")
+        };
+        let texts: Vec<&str> = content
+            .iter()
+            .filter_map(|part| match part {
+                RigUser::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 2);
+        assert!(texts[0].contains("the user asked for notes"));
+        assert_eq!(texts[1], "<environment>page=notes</environment>");
     }
 
     #[test]
@@ -710,6 +757,24 @@ mod tests {
         let mut blind = input(&tail, 2, 2, ProviderKind::Deepseek, "deepseek-v4-pro");
         blind.target.vision = false;
         assert_eq!(count(&replay(&blind)), 0);
+
+        // The current message's images all go, however many — only earlier ones are pruned.
+        let tail = vec![
+            image_user(3),
+            Entry::Assistant(AssistantEntry {
+                origin: origin("openai", "gpt-5.6"),
+                content: vec![AssistantContent::Text { text: "ok".into() }],
+                end: RoundEnd::Stop,
+                usage: None,
+            }),
+            image_user(8),
+        ];
+        let messages = replay(&input(&tail, 2, 2, ProviderKind::Openai, "gpt-5.6"));
+        assert_eq!(count(&messages), 8);
+        let Some(Message::User { content }) = messages.last() else {
+            panic!("the current message comes last")
+        };
+        assert!(content.iter().all(|part| matches!(part, RigUser::Image(_))));
     }
 
     #[test]

@@ -8,6 +8,8 @@
 //! decision has no legitimate deadline; the escapes are an answer, the client's stream going
 //! away, or the turn being cancelled. Answers arrive over REST on whichever replica the load
 //! balancer picks; the host kit resolves them here or relays them to the replica holding the park.
+//! A card is journaled before it is announced ([`crate::TurnJournal::parked`]), so every replica
+//! checks an answer against the same record.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -19,6 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use crate::engine::TurnJournal;
 use crate::frame::{Frame, InteractionKind};
 use crate::sink::{FrameSink, TurnCancel};
 use crate::tool::{Tool, ToolContext, ToolEffect};
@@ -105,6 +108,14 @@ pub enum Resolution {
     NotHere,
     /// The interaction is parked here, but the answer is for the other kind of card.
     KindMismatch,
+}
+
+/// The card a turn waits on, as its journal records it: what an answer is checked against on
+/// whichever replica it lands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParkedInteraction {
+    pub id: String,
+    pub kind: InteractionKind,
 }
 
 /// One interaction parked on this replica.
@@ -264,6 +275,7 @@ pub enum InteractionError {
 /// Everything one park needs from its turn.
 pub(crate) struct ParkSite<'a> {
     pub(crate) broker: &'a InteractionBroker,
+    pub(crate) journal: &'a dyn TurnJournal,
     pub(crate) frames: &'a FrameSink,
     pub(crate) cancel: &'a TurnCancel,
     pub(crate) clock: &'a ParkClock,
@@ -271,8 +283,9 @@ pub(crate) struct ParkSite<'a> {
     pub(crate) tool_call_id: &'a str,
 }
 
-/// Park until the user answers: register, announce the card, wait (uncharged against the call's
-/// budget), and announce the resolution. The broker registration is withdrawn on every exit.
+/// Park until the user answers: register, journal the card, announce it, wait (uncharged against
+/// the call's budget), and announce the resolution. The broker registration is withdrawn on every
+/// exit, and the journal told the card no longer waits.
 pub(crate) async fn park(
     site: ParkSite<'_>,
     kind: InteractionKind,
@@ -284,27 +297,41 @@ pub(crate) async fn park(
         broker: site.broker,
         id: id.clone(),
     };
-    site.frames
-        .send(Frame::InteractionRequest {
-            id: id.clone(),
-            tool_call_id: site.tool_call_id.to_owned(),
-            kind,
-            name: name.to_owned(),
-            payload,
-        })
-        .await
-        .map_err(|_| InteractionError::ClientGone)?;
-    let answer = {
+    // Recorded before it is announced: an answer may land on any replica, and each one checks it
+    // against this record.
+    let parked = ParkedInteraction {
+        id: id.clone(),
+        kind,
+    };
+    if let Some(reason) = site.journal.parked(Some(&parked)).await.refusal() {
+        return Err(InteractionError::TurnEnded(reason));
+    }
+    let answered = async {
+        site.frames
+            .send(Frame::InteractionRequest {
+                id: id.clone(),
+                tool_call_id: site.tool_call_id.to_owned(),
+                kind,
+                name: name.to_owned(),
+                payload,
+            })
+            .await
+            .map_err(|_| InteractionError::ClientGone)?;
         let _span = site.clock.begin();
         tokio::select! {
-            answer = receiver => answer.map_err(|_| InteractionError::ClientGone)?,
-            _ = site.frames.closed() => return Err(InteractionError::ClientGone),
+            answer = receiver => answer.map_err(|_| InteractionError::ClientGone),
+            _ = site.frames.closed() => Err(InteractionError::ClientGone),
             _ = site.cancel.cancelled() => {
                 let reason = site.cancel.reason().map(InterruptReason::from).unwrap_or(InterruptReason::Cancelled);
-                return Err(InteractionError::TurnEnded(reason));
+                Err(InteractionError::TurnEnded(reason))
             }
         }
-    };
+    }
+    .await;
+    // Whatever ended the wait, the card waits no longer. Best-effort: the turn's end clears the
+    // record too.
+    let _ = site.journal.parked(None).await;
+    let answer = answered?;
     // Best-effort: a gone client has no card to clear.
     let _ = site
         .frames
@@ -497,9 +524,33 @@ mod tests {
         assert!(broker.pending().is_empty());
     }
 
+    /// A journal recording what the park told it, and when (relative to the card's frame).
+    #[derive(Default)]
+    struct Parks {
+        writes: Mutex<Vec<Option<ParkedInteraction>>>,
+        refuse: Option<crate::JournalOutcome>,
+    }
+
+    #[async_trait]
+    impl crate::TurnJournal for Parks {
+        async fn checkpoint(&self, _entries: &[crate::Entry]) -> crate::JournalOutcome {
+            crate::JournalOutcome::Recorded
+        }
+
+        async fn renew_lease(&self) -> crate::JournalOutcome {
+            crate::JournalOutcome::Recorded
+        }
+
+        async fn parked(&self, interaction: Option<&ParkedInteraction>) -> crate::JournalOutcome {
+            self.writes.lock().unwrap().push(interaction.cloned());
+            self.refuse.unwrap_or(crate::JournalOutcome::Recorded)
+        }
+    }
+
     #[tokio::test]
     async fn a_park_is_answered_and_withdrawn_and_its_time_is_accounted() {
         let broker = InteractionBroker::new();
+        let journal = Parks::default();
         let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
         let frames = FrameSink::new(sender, Duration::from_secs(5));
         let cancel = TurnCancel::new();
@@ -507,6 +558,7 @@ mod tests {
         let parked = park(
             ParkSite {
                 broker: &broker,
+                journal: &journal,
                 frames: &frames,
                 cancel: &cancel,
                 clock: &clock,
@@ -525,6 +577,14 @@ mod tests {
                 panic!("expected an interaction request");
             };
             assert_eq!(tool_call_id, "call_1");
+            // The card was journaled before it was announced.
+            assert_eq!(
+                *journal.writes.lock().unwrap(),
+                [Some(ParkedInteraction {
+                    id: id.clone(),
+                    kind: InteractionKind::Approval,
+                })]
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
             assert!(clock.parking());
             assert_eq!(
@@ -541,6 +601,42 @@ mod tests {
         assert!(broker.pending().is_empty());
         assert!(!clock.parking());
         assert!(clock.parked() >= Duration::from_millis(25));
+        // And cleared once answered.
+        assert_eq!(journal.writes.lock().unwrap().last(), Some(&None));
+    }
+
+    #[tokio::test]
+    async fn a_card_the_journal_cannot_record_is_never_announced() {
+        let broker = InteractionBroker::new();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+        let frames = FrameSink::new(sender, Duration::from_secs(5));
+        let journal = Parks {
+            refuse: Some(crate::JournalOutcome::Unavailable),
+            ..Parks::default()
+        };
+        let parked = park(
+            ParkSite {
+                broker: &broker,
+                journal: &journal,
+                frames: &frames,
+                cancel: &TurnCancel::new(),
+                clock: &ParkClock::default(),
+                session_id: "s1",
+                tool_call_id: "call_1",
+            },
+            InteractionKind::Question,
+            "ask_question",
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            parked,
+            Err(InteractionError::TurnEnded(
+                InterruptReason::AuditUnavailable
+            ))
+        );
+        assert!(receiver.try_recv().is_err(), "no card was announced");
+        assert!(broker.pending().is_empty());
     }
 
     #[tokio::test]
@@ -552,6 +648,7 @@ mod tests {
         let clock = ParkClock::default();
         let site = || ParkSite {
             broker: &broker,
+            journal: &crate::NoJournal,
             frames: &frames,
             cancel: &cancel,
             clock: &clock,
@@ -569,6 +666,7 @@ mod tests {
         drop(receiver);
         let site = ParkSite {
             broker: &broker,
+            journal: &crate::NoJournal,
             frames: &frames,
             cancel: &cancel,
             clock: &clock,

@@ -9,13 +9,14 @@
 //! Entries only ever change at and after the running turn's base (its first position): earlier
 //! turns are immutable. The turn's checkpoints are part of the transcript the moment they land —
 //! if its replica dies, the next turn starts after them (each is coherent by construction: every
-//! call it records has a result).
+//! call it records has a result). A running turn also records the card it waits on, so an
+//! answer is checked against the same record on every replica.
 
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use drawboy::{Occupancy, StoredEntry, StoredFold};
+use drawboy::{Occupancy, ParkedInteraction, StoredEntry, StoredFold};
 use uuid::Uuid;
 
 use super::StoreError;
@@ -85,6 +86,8 @@ pub struct SessionMeta {
     pub turn_message_id: Option<String>,
     /// The most recent user message durably recorded — the send-reconciliation verdict.
     pub last_message_id: Option<String>,
+    /// The card the running turn waits on ([`SessionStore::park`]); `None` when no turn runs.
+    pub parked: Option<ParkedInteraction>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -213,8 +216,8 @@ pub trait SessionStore: Send + Sync {
 
     /// Claim the session's turn lease: granted when no live lease is held, or when the token
     /// already holds it (the replay path). The claim and the read it returns are one atomic
-    /// step. Writes `message_id` unconditionally and clears a pending cancel request (it was
-    /// the previous turn's).
+    /// step. Writes `message_id` unconditionally and clears a pending cancel request and a parked
+    /// card (they were the previous turn's).
     async fn claim(&self, request: &ClaimRequest) -> Result<ClaimOutcome, StoreError>;
 
     /// Extend the lease to `duration` from now — the heartbeat, and the re-arm before an
@@ -233,20 +236,30 @@ pub trait SessionStore: Send + Sync {
         entries: &[StoredEntry],
     ) -> Result<LeaseStatus, StoreError>;
 
+    /// Record the card the running turn waits on — `None`: it waits on none — without touching
+    /// anything else. The turn writes it before it announces the card, so an answer landing on
+    /// any replica is checked against it ([`SessionMeta::parked`]); a claim, a commit, and a
+    /// release clear it.
+    async fn park(
+        &self,
+        lease: &Lease,
+        interaction: Option<&ParkedInteraction>,
+    ) -> Result<LeaseStatus, StoreError>;
+
     /// Commit the turn and release the lease in one atomic write: the entries from `base` on
     /// replaced by the final ones, the folds appended, length, occupancy, and tool groups
     /// updated, the turn's message id folded into `last_message_id` when the commit records
-    /// entries, the lease and any cancel request cleared, and the token remembered as the last
-    /// committed one.
+    /// entries, the lease, the parked card, and any cancel request cleared, and the token
+    /// remembered as the last committed one.
     async fn complete(
         &self,
         lease: &Lease,
         commit: &TurnCommit,
     ) -> Result<CompleteOutcome, StoreError>;
 
-    /// Release the lease without writing anything: the entries stay as the turn's last
-    /// checkpoint left them (a turn refused after its claim, or one whose commit cannot land).
-    /// `Lost` when the token no longer holds it.
+    /// Release the lease without writing anything else: the entries stay as the turn's last
+    /// checkpoint left them (a turn refused after its claim, or one whose commit cannot land);
+    /// the parked card is cleared. `Lost` when the token no longer holds it.
     async fn release(&self, lease: &Lease) -> Result<LeaseStatus, StoreError>;
 
     /// Ask the running turn to stop — only when it is the turn `message_id` started, so a late

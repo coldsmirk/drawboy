@@ -135,6 +135,27 @@ pub(crate) async fn read(
     })
 }
 
+/// Where the user message `message_id` was recorded in the session's transcript — `None` when
+/// the transcript does not hold it. What a client whose send got no answer asks: the latest ids
+/// of a session say nothing about an earlier message once a later one landed after it.
+pub(crate) async fn message_position(
+    inner: &Arc<Inner>,
+    principal: &Principal,
+    session_id: &str,
+    message_id: &str,
+) -> Result<Option<u32>, SessionError> {
+    let read = inner
+        .sessions
+        .read(principal, session_id, 0)
+        .await?
+        .ok_or(SessionError::NotFound)?;
+    let entries = decode_entries(&read.entries, 0)
+        .map_err(|error| SessionError::Unreadable(error.to_string()))?;
+    Ok((0u32..).zip(&entries).find_map(|(position, entry)| {
+        matches!(entry, Entry::User(user) if user.message_id == message_id).then_some(position)
+    }))
+}
+
 /// A manual compaction's result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Compaction {
@@ -374,8 +395,14 @@ pub(crate) async fn answer(
         .meta(principal, session_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    if !meta.turn_active {
-        return Err(AnswerError::Stale);
+    // The card the running turn journaled is the verdict on every replica alike — the one the
+    // answer lands on may not be the one holding it.
+    let parked = meta
+        .parked
+        .filter(|parked| meta.turn_active && parked.id == interaction_id)
+        .ok_or(AnswerError::Stale)?;
+    if parked.kind != answer.kind() {
+        return Err(AnswerError::KindMismatch);
     }
     match inner
         .broker

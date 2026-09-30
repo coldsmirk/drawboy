@@ -8,7 +8,8 @@
 //!
 //! - **Record before execute.** Before a state-changing tool runs, the turn so far plus the
 //!   pending call — recorded with the result-unknown outcome — is checkpointed; a checkpoint that
-//!   cannot land stops the turn before the side effect.
+//!   cannot land stops the turn before the side effect. Every checkpoint is whole: the round's
+//!   calls not run yet carry a not-executed result until a later checkpoint says otherwise.
 //! - **Every exit commits.** Whatever ends the turn — the model finishing, a provider failure,
 //!   the client leaving, a cancel, a lost lease — the returned entries are coherent: every call
 //!   has exactly one result, and a cut-short round records its cause.
@@ -33,12 +34,12 @@ use rig::message::Message;
 use serde_json::json;
 
 use crate::compaction::{
-    CompactionPolicy, FoldPlan, FoldRecord, estimate_entry_tokens, extend_ledger, plan_fold,
-    summary_request,
+    CompactionPolicy, ESTIMATE_BYTES_PER_TOKEN, FoldBudget, FoldPlan, FoldRecord,
+    estimate_entry_tokens, extend_ledger, plan_fold, summary_request,
 };
 use crate::failure::{FailureClass, ProviderFailure};
 use crate::frame::{AbortReason, CompactionMode, FinishReason, Frame, UsageSource};
-use crate::interact::InteractionBroker;
+use crate::interact::{InteractionBroker, ParkedInteraction};
 use crate::lexicon::{Lexicon, SummaryDirectives};
 use crate::replay::{ReplayInput, ReplayTarget, estimate_request_tokens, replay, request_bytes};
 use crate::sink::{FrameSink, TurnCancel};
@@ -63,6 +64,10 @@ pub trait TurnJournal: Send + Sync {
     /// Re-arm the turn's lease right before an approved tool runs: an approval can arrive long
     /// after the lease lapsed, and a tool must not run under a successor's claim.
     async fn renew_lease(&self) -> JournalOutcome;
+    /// Durably record the card the turn is about to wait on — before the card is announced, so
+    /// an answer landing on any replica is checked against it — or, with `None`, that it waits
+    /// on none any more.
+    async fn parked(&self, interaction: Option<&ParkedInteraction>) -> JournalOutcome;
 }
 
 /// What a journal write reported — the turn's go/no-go signal.
@@ -76,6 +81,17 @@ pub enum JournalOutcome {
     Unavailable,
 }
 
+impl JournalOutcome {
+    /// Why the turn must stop after this write, if it must.
+    pub(crate) fn refusal(self) -> Option<InterruptReason> {
+        match self {
+            JournalOutcome::Recorded => None,
+            JournalOutcome::Superseded => Some(InterruptReason::Superseded),
+            JournalOutcome::Unavailable => Some(InterruptReason::AuditUnavailable),
+        }
+    }
+}
+
 /// A journal for hosts that keep no durable turn state (tests, one-shot embeddings).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoJournal;
@@ -87,6 +103,10 @@ impl TurnJournal for NoJournal {
     }
 
     async fn renew_lease(&self) -> JournalOutcome {
+        JournalOutcome::Recorded
+    }
+
+    async fn parked(&self, _interaction: Option<&ParkedInteraction>) -> JournalOutcome {
         JournalOutcome::Recorded
     }
 }
@@ -432,19 +452,39 @@ impl Turn {
     /// Checkpoint the turn so far (plus `pending`, a call recorded as result-unknown). `Some` is
     /// the reason the turn must stop.
     async fn checkpoint(&self, pending: Option<Entry>) -> Option<InterruptReason> {
-        let outcome = match pending {
-            None => self.journal.checkpoint(&self.turn_entries()).await,
-            Some(pending) => {
-                let mut entries = self.turn_entries().into_owned();
-                entries.push(pending);
-                self.journal.checkpoint(&entries).await
-            }
-        };
-        match outcome {
-            JournalOutcome::Recorded => None,
-            JournalOutcome::Superseded => Some(InterruptReason::Superseded),
-            JournalOutcome::Unavailable => Some(InterruptReason::AuditUnavailable),
-        }
+        self.journal
+            .checkpoint(&self.checkpoint_entries(pending))
+            .await
+            .refusal()
+    }
+
+    /// The turn's entries as a checkpoint records them: `pending` appended, then a not-executed
+    /// result for every call of the running round still without one. A checkpoint is a whole
+    /// transcript on its own — every call has exactly one result — because a process that dies
+    /// right after it leaves exactly this behind; the next checkpoint replaces the placeholders
+    /// with what happened.
+    fn checkpoint_entries(&self, pending: Option<Entry>) -> Vec<Entry> {
+        let mut entries = self.turn_entries().into_owned();
+        entries.extend(pending);
+        let answered: BTreeSet<&str> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::ToolResult(result) => Some(result.call_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let placeholders: Vec<Entry> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Assistant(round) => Some(round.tool_calls()),
+                _ => None,
+            })
+            .flatten()
+            .filter(|call| !answered.contains(call.call_id.as_str()))
+            .map(|call| Entry::ToolResult(self.not_executed(call)))
+            .collect();
+        entries.extend(placeholders);
+        entries
     }
 
     /// The tools the model may call this round: the core, the loaded groups' tools, and the group
@@ -564,11 +604,7 @@ impl Turn {
         }
         let tools = self.tool_definitions();
         let mut messages = self.render();
-        if self.over_budget(&messages, &tools)
-            && self
-                .fold_now(self.policy.compaction.keep_recent_tokens)
-                .await
-        {
+        if self.over_budget(&messages, &tools) && self.fold_now(self.fold_budget()).await {
             messages = self.render();
         }
         let prompt = self.projected_prompt(&messages, &tools);
@@ -599,8 +635,10 @@ impl Turn {
             if !builder.emitted {
                 if failure.class == FailureClass::ContextOverflow && !folded_for_overflow {
                     folded_for_overflow = true;
-                    let keep = self.policy.compaction.keep_recent_tokens / 2;
-                    if self.fold_now(keep).await {
+                    // The estimate fell short of the provider's count: keep less this time.
+                    let mut budget = self.fold_budget();
+                    budget.keep_recent /= 2;
+                    if self.fold_now(budget).await {
                         request = self.prepare_request().await;
                         // The fold, not a retry: the attempt does not count.
                         attempt -= 1;
@@ -786,10 +824,21 @@ impl Turn {
         }
     }
 
-    /// Fold the tail now, keeping `keep_recent` tokens verbatim. Returns whether the watermark
-    /// moved; a tail with nothing to fold emits nothing.
-    async fn fold_now(&mut self, keep_recent: u64) -> bool {
-        let Some(plan) = plan_fold(&self.tail, keep_recent) else {
+    /// How a fold sizes itself for this turn's model: what the window leaves beside the system
+    /// prompt, the tools, and the context document ([`CompactionPolicy::budget`]).
+    fn fold_budget(&self) -> FoldBudget {
+        let mut prefix = vec![Message::system(&self.system)];
+        prefix.extend(self.context_document.as_deref().map(Message::user));
+        self.policy.compaction.budget(
+            u64::from(self.transport.profile().window),
+            estimate_request_tokens(&prefix, &self.tool_definitions()),
+        )
+    }
+
+    /// Fold the tail now within `budget`. Returns whether the watermark moved; a tail with
+    /// nothing to fold emits nothing.
+    async fn fold_now(&mut self, budget: FoldBudget) -> bool {
+        let Some(plan) = plan_fold(&self.tail, budget) else {
             return false;
         };
         let at = self.watermark
@@ -907,8 +956,7 @@ impl Turn {
                 if self.occupancy_now().tokens > self.policy.compaction.threshold(window)
                     && !self.frames.is_closed()
                 {
-                    self.fold_now(self.policy.compaction.keep_recent_tokens)
-                        .await;
+                    self.fold_now(self.fold_budget()).await;
                 }
             }
         }
@@ -974,7 +1022,12 @@ pub async fn compact(
     system: &str,
     history: &History,
 ) -> Option<Compacted> {
-    let plan = plan_fold(&history.tail, policy.compaction.keep_recent_tokens)?;
+    // Sized for the next turn's model: its tools are the next turn's, the system prompt is known.
+    let budget = policy.compaction.budget(
+        u64::from(transport.profile().window),
+        estimate_request_tokens(&[Message::system(system)], &[]),
+    );
+    let plan = plan_fold(&history.tail, budget)?;
     let folded = fold(
         transport,
         directives,
@@ -1047,7 +1100,7 @@ pub(crate) async fn fold(
             directives,
             previous_memo.as_deref(),
             folded,
-            plan.splits_turn,
+            plan,
         ),
     )
     .await;
@@ -1075,24 +1128,32 @@ pub(crate) async fn fold(
     }
 }
 
-/// Summarize `folded` into a memo: one tool-less completion over the plaintext transcript. A memo
-/// the output cap cut off is retried once with a demand for brevity, then refused — a truncated
-/// memo would silently lose the end of what it covers.
+/// Summarize `folded` into a memo: one tool-less completion over the plaintext transcript, sized
+/// to the model's window — the memo within the plan's ceiling, the request within what the
+/// window leaves beside it. A memo the output cap cut off is retried once with a demand for
+/// brevity, then refused — a truncated memo would silently lose the end of what it covers.
 async fn summarize(
     transport: &Transport,
     directives: &SummaryDirectives,
     previous_memo: Option<&str>,
     folded: &[Entry],
-    splits_turn: bool,
+    plan: FoldPlan,
 ) -> Result<(String, Option<TokenUsage>), ProviderFailure> {
-    let request_text = summary_request(previous_memo, folded, splits_turn);
     let cap = transport
         .profile()
         .max_output
         .map_or(SUMMARY_MAX_TOKENS, |max| {
             u64::from(max).min(SUMMARY_MAX_TOKENS)
         })
+        .min(plan.memo_tokens)
         .max(MIN_OUTPUT_TOKENS);
+    let system = directives.system_prompt.len() as u64 / ESTIMATE_BYTES_PER_TOKEN;
+    let request_text = summary_request(
+        previous_memo,
+        folded,
+        plan.splits_turn,
+        u64::from(transport.profile().window).saturating_sub(cap + system),
+    );
     let mut total = TokenUsage::default();
     for concise in [false, true] {
         let mut text = request_text.clone();

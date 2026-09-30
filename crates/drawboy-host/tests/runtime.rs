@@ -19,13 +19,13 @@ use drawboy_host::in_memory::{
     InMemoryMemoryStore, InMemoryProviderStore, InMemoryRelay, InMemorySessionStore, InMemoryUsage,
 };
 use drawboy_host::store::{
-    ClaimOutcome, ClaimRequest, CompleteOutcome, Lease, LeaseStatus, SessionStore, StoreError,
-    TurnCommit,
+    ClaimOutcome, ClaimRequest, CompleteOutcome, Lease, LeaseStatus, Published, Relay,
+    RelayedAnswer, SessionStore, StoreError, TurnCommit,
 };
 use drawboy_host::{
-    AnswerOutcome, Assistant, CancelOutcome, ChatRequest, CompactError, DeleteOutcome, Host,
-    LeaseConfig, MemoryDraft, MemoryTools, OfferDraft, Principal, ProviderDraft, ProviderError,
-    SessionError, TurnContext, TurnRefusal, TurnStream,
+    AnswerError, AnswerOutcome, Assistant, CancelOutcome, ChatRequest, CompactError, DeleteOutcome,
+    Host, LeaseConfig, MemoryDraft, MemoryTools, OfferDraft, Principal, ProviderDraft,
+    ProviderError, RelaySink, SessionError, TurnContext, TurnRefusal, TurnStream,
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
@@ -377,6 +377,133 @@ async fn an_answer_landing_on_another_replica_is_relayed_to_the_card() {
 }
 
 #[tokio::test]
+async fn every_replica_checks_an_answer_against_the_journaled_card() {
+    let (_provider, config) = start_mock(vec![save_call(), reply("Saved.")]).await;
+    let deployment = Deployment::default();
+    let running = deployment.replica(&config);
+    let other = deployment.replica(&config);
+    let parked = until_card(&running, say("save it")).await;
+    // The same verdicts wherever the answer lands — the replica holding the card or not.
+    for replica in [&running, &other] {
+        assert!(matches!(
+            replica
+                .answer(
+                    &alice(),
+                    &parked.session_id,
+                    &parked.card,
+                    InteractionAnswer::Question { answers: vec![] }
+                )
+                .await,
+            Err(AnswerError::KindMismatch)
+        ));
+        assert!(matches!(
+            replica
+                .answer(&alice(), &parked.session_id, "no-such-card", approve())
+                .await,
+            Err(AnswerError::Stale)
+        ));
+    }
+    // The card still waits, and takes its answer.
+    let outcome = other
+        .answer(&alice(), &parked.session_id, &parked.card, approve())
+        .await
+        .unwrap();
+    assert_eq!(outcome, AnswerOutcome::Relayed);
+    let frames = parked.rest.await.unwrap();
+    assert_eq!(finish_of(&frames), FinishReason::Stop);
+    assert_eq!(deployment.saves(), 1);
+    // Answered, the card is stale everywhere.
+    for replica in [&running, &other] {
+        assert!(matches!(
+            replica
+                .answer(&alice(), &parked.session_id, &parked.card, approve())
+                .await,
+            Err(AnswerError::Stale)
+        ));
+    }
+}
+
+/// A relay whose first collection after an answer was published fails, as a store hiccup
+/// would.
+#[derive(Clone, Default)]
+struct HiccupRelay {
+    inner: InMemoryRelay,
+    armed: Arc<std::sync::atomic::AtomicBool>,
+    failed: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Relay for HiccupRelay {
+    async fn publish_answer(&self, answer: &RelayedAnswer) -> Result<Published, StoreError> {
+        self.armed.store(true, Ordering::SeqCst);
+        self.inner.publish_answer(answer).await
+    }
+
+    async fn take_answers(
+        &self,
+        interaction_ids: &[String],
+    ) -> Result<Vec<RelayedAnswer>, StoreError> {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.failed.fetch_add(1, Ordering::SeqCst);
+            return Err(StoreError::Transient("the pool timed out".to_owned()));
+        }
+        self.inner.take_answers(interaction_ids).await
+    }
+
+    async fn publish_cancel(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<Published, StoreError> {
+        self.inner.publish_cancel(session_id, message_id).await
+    }
+
+    fn listen(&self, sink: RelaySink) {
+        self.inner.listen(sink);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_whose_collection_failed_is_collected_on_the_next_pass() {
+    let (_provider, config) = start_mock(vec![save_call(), reply("Saved.")]).await;
+    let deployment = Deployment::default();
+    let relay = HiccupRelay::default();
+    let lease = LeaseConfig {
+        duration: Duration::from_secs(5),
+        renew_every: Duration::from_millis(100),
+    };
+    let build = || {
+        Assistant::builder(NotesHost {
+            saves: deployment.saves.clone(),
+            panics: false,
+        })
+        .sessions(deployment.sessions.clone())
+        .providers(deployment.providers.clone())
+        .memories(deployment.memories.clone())
+        .relay(relay.clone())
+        .lease(lease)
+        .env_bootstrap(Some(config.clone()))
+        .build()
+    };
+    let running = build();
+    let other = build();
+    let parked = until_card(&running, say("save it")).await;
+    let outcome = other
+        .answer(&alice(), &parked.session_id, &parked.card, approve())
+        .await
+        .unwrap();
+    assert_eq!(outcome, AnswerOutcome::Relayed);
+    // The signal's collection fails; the next pass — no further signal needed — delivers it.
+    let frames = tokio::time::timeout(Duration::from_secs(5), parked.rest)
+        .await
+        .expect("a later pass collects the answer")
+        .unwrap();
+    assert_eq!(finish_of(&frames), FinishReason::Stop);
+    assert_eq!(deployment.saves(), 1);
+    assert_eq!(relay.failed.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn a_cancel_on_another_replica_stops_the_turn() {
     let (_provider, config) = start_mock(vec![save_call()]).await;
     let deployment = Deployment::default();
@@ -652,6 +779,14 @@ impl SessionStore for Flaky {
             ));
         }
         self.inner.complete(lease, commit).await
+    }
+
+    async fn park(
+        &self,
+        lease: &Lease,
+        interaction: Option<&drawboy::ParkedInteraction>,
+    ) -> Result<LeaseStatus, StoreError> {
+        self.inner.park(lease, interaction).await
     }
 
     async fn release(&self, lease: &Lease) -> Result<LeaseStatus, StoreError> {

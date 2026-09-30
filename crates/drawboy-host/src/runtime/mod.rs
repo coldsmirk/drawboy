@@ -69,8 +69,10 @@ impl Limits {
 
 /// The turn lease: how long one lasts, and how often a running turn renews it. The lease bounds
 /// how long a dead replica's sessions stay locked; the renewal interval bounds how late a turn
-/// learns it was cancelled from another replica or lost its lease — and the ratio between the
-/// two is how many renewals a store outage may swallow before the lease lapses.
+/// learns it was cancelled from another replica or lost its lease — or of an answer whose relay
+/// signal went missing (the parked cards' answers are collected at the same pace) — and the
+/// ratio between the two is how many renewals a store outage may swallow before the lease
+/// lapses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeaseConfig {
     pub duration: Duration,
@@ -159,6 +161,18 @@ impl Assistant {
         since: u32,
     ) -> Result<SessionView, SessionError> {
         sessions::read(&self.inner, principal, session_id, since).await
+    }
+
+    /// Where the user message `message_id` was recorded in the session — `None` when its
+    /// transcript does not hold it: how a client whose send got no answer learns whether it
+    /// landed.
+    pub async fn message_position(
+        &self,
+        principal: &Principal,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<Option<u32>, SessionError> {
+        sessions::message_position(&self.inner, principal, session_id, message_id).await
     }
 
     /// The principal's sessions, most recently active first, a page at a time.
@@ -336,7 +350,8 @@ impl AssistantBuilder {
         self
     }
 
-    /// Assemble the assistant and start its relay listener — inside a Tokio runtime.
+    /// Assemble the assistant and start its relay listener, and the collection of parked cards'
+    /// answers on a clock — inside a Tokio runtime.
     ///
     /// # Panics
     ///
@@ -376,9 +391,27 @@ impl AssistantBuilder {
             lease: self.lease,
             http,
         });
-        inner
-            .relay
-            .listen(RelaySink::new(broker, turns, inner.relay.clone()));
+        let sink = RelaySink::new(broker, turns, inner.relay.clone());
+        inner.relay.listen(sink.clone());
+        tokio::spawn(resync_parked(
+            sink,
+            inner.lease.renew_every,
+            inner.shutdown.clone(),
+        ));
         Assistant { inner }
+    }
+}
+
+/// Collect the answers recorded for the cards parked here every `period`, besides the signals
+/// announcing them, until shutdown: a signal is a wakeup — a missed one, or a collection that
+/// failed, delays an answer and never loses it.
+async fn resync_parked(sink: RelaySink, period: Duration, shutdown: CancellationToken) {
+    let mut every = tokio::time::interval(period);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = every.tick() => sink.resync().await,
+            () = shutdown.cancelled() => return,
+        }
     }
 }

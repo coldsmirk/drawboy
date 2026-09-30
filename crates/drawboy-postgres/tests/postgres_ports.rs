@@ -14,7 +14,9 @@ use drawboy::{
     Frame, InteractionAnswer, RequestPurpose, TokenUsage, Tool, ToolContext, ToolEffect, ToolSet,
     async_trait,
 };
-use drawboy_host::store::{StoreError, UsageRecord, UsageRecorder};
+use drawboy_host::store::{
+    KeyUpdate, OfferedModel, ProviderStore, ProviderUpdate, StoreError, UsageRecord, UsageRecorder,
+};
 use drawboy_host::{
     AnswerOutcome, Assistant, ChatRequest, Host, MemoryTools, Principal, TurnContext, conformance,
 };
@@ -84,7 +86,7 @@ async fn migrations_apply_once_and_refuse_a_changed_history() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(applied, 2);
+    assert_eq!(applied, 3);
     sqlx::query("UPDATE drawboy_schema_migrations SET checksum = 'tampered' WHERE version = 1")
         .execute(&pool)
         .await
@@ -127,6 +129,55 @@ async fn providers_conform() {
         PostgresProviderStore::new(pool.clone())
     })
     .await;
+}
+
+#[tokio::test]
+async fn concurrent_offer_lists_each_land_whole() {
+    let Some((pool, _guard)) = database().await else {
+        return;
+    };
+    let store = PostgresProviderStore::new(pool.clone());
+    for provider in ["deepseek", "openai"] {
+        store
+            .put(
+                provider,
+                &ProviderUpdate {
+                    api_key: KeyUpdate::Set("sk".to_owned()),
+                    model: String::new(),
+                    base_url: String::new(),
+                    settings: Default::default(),
+                    offered: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let list = |provider: &str, models: &[&str]| -> Vec<OfferedModel> {
+        models
+            .iter()
+            .map(|model| OfferedModel {
+                provider: provider.to_owned(),
+                model: (*model).to_owned(),
+                label: (*model).to_owned(),
+                facts: Default::default(),
+                measured_at: String::new(),
+            })
+            .collect()
+    };
+    let (first, second) = (
+        list("deepseek", &["deepseek-v4-flash", "deepseek-v4-pro"]),
+        list("openai", &["gpt-6-sol"]),
+    );
+    // Two operators replace the list at once, from an empty table each time: both saves land,
+    // one after the other, and the survivor is one list whole — never a collision on positions.
+    for _ in 0..20 {
+        store.set_offered(&[]).await.unwrap();
+        let (a, b) = tokio::join!(store.set_offered(&first), store.set_offered(&second));
+        a.expect("the first save lands");
+        b.expect("the second save lands");
+        let now = store.offered().await.unwrap();
+        assert!(now == first || now == second, "{now:?}");
+    }
 }
 
 #[tokio::test]

@@ -121,7 +121,7 @@ impl Server {
             .await
             .unwrap();
         assert_eq!(response.status(), 200);
-        assert_eq!(response.headers()["x-drawboy-protocol"], "2");
+        assert_eq!(response.headers()["x-drawboy-protocol"], "3");
         let mut stream = response.bytes_stream();
         let mut buffer = String::new();
         let mut frames = Vec::new();
@@ -168,7 +168,7 @@ fn reply(text: &str) -> ScriptedResponse {
 async fn error_of(response: reqwest::Response) -> (u16, Value) {
     let status = response.status().as_u16();
     // A refusal is drawboy's own, recognizably: the protocol header rides on errors too.
-    assert_eq!(response.headers()["x-drawboy-protocol"], "2");
+    assert_eq!(response.headers()["x-drawboy-protocol"], "3");
     let body: Value = response.json().await.unwrap();
     (status, body["error"].clone())
 }
@@ -200,7 +200,7 @@ async fn a_turn_streams_and_reads_back_over_http() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.headers()["x-drawboy-protocol"], "2");
+    assert_eq!(response.headers()["x-drawboy-protocol"], "3");
     let detail: Value = response.json().await.unwrap();
     assert_eq!(detail["last_message_id"], "m-1");
     assert_eq!(detail["length"], 2);
@@ -601,4 +601,75 @@ async fn users_choose_among_the_models_an_operator_offers() {
     let (status, error) = error_of(response).await;
     assert_eq!(status, 415, "a body must be JSON");
     assert_eq!(error["code"], "unsupported_media_type");
+}
+
+#[tokio::test]
+async fn a_shutdown_ends_a_turn_parked_on_a_card_before_the_connections_drain() {
+    let (_provider, config) = start_mock(vec![sse(&[
+        tool_call_parts(0, Some("c1"), Some("save_note"), r#"{"title":"Hello"}"#),
+        finish_chunk_with_usage("tool_calls", 100, 5),
+    ])])
+    .await;
+    let saves = Arc::new(AtomicUsize::new(0));
+    let assistant = Assistant::builder(NotesHost(saves.clone()))
+        .sessions(InMemorySessionStore::new())
+        .providers(InMemoryProviderStore::new())
+        .memories(InMemoryMemoryStore::new())
+        .env_bootstrap(Some(config))
+        .build();
+    let app = Router::new().nest(
+        "/assistant",
+        drawboy_axum::chat_router(assistant.clone())
+            .layer(axum::Extension(Principal::new("alice"))),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    // The documented order: the runtime shuts down inside the signal, before the drain.
+    let (signal, stop) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = stop.await;
+                assistant.shutdown(std::time::Duration::from_secs(10)).await;
+            })
+            .await
+            .unwrap();
+    });
+    let response = reqwest::Client::new()
+        .post(format!("{base}/assistant/chat"))
+        .json(&json!({ "message": "save it" }))
+        .send()
+        .await
+        .unwrap();
+    let mut body = response.bytes_stream();
+    let mut seen = String::new();
+    while !seen.contains("interaction_request") {
+        let chunk = body
+            .next()
+            .await
+            .expect("the turn parks on its card")
+            .unwrap();
+        seen.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    signal.send(()).unwrap();
+    let rest = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut rest = String::new();
+        while let Some(chunk) = body.next().await {
+            rest.push_str(&String::from_utf8_lossy(&chunk.unwrap()));
+        }
+        rest
+    })
+    .await
+    .expect("the parked turn ends with the shutdown");
+    assert!(rest.contains(r#""reason":"shutdown""#), "{rest}");
+    assert!(rest.contains(r#""type":"finish""#), "{rest}");
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("the connections drain")
+        .unwrap();
+    assert_eq!(
+        saves.load(Ordering::SeqCst),
+        0,
+        "the unapproved tool never ran"
+    );
 }

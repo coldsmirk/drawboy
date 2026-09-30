@@ -153,8 +153,10 @@ async fn listen(pool: PgPool, sink: RelaySink) {
     }
 }
 
-/// One connection's life: listen, collect what a gap may have missed, then deliver until the
-/// connection fails.
+/// One listener's life: listen, collect what a gap may have missed, then deliver until the
+/// connection fails for good. The listener reconnects on its own after a lost connection — and
+/// says so (`try_recv` answers `None` once it listens again), which is when the answers
+/// announced during the gap are collected.
 async fn serve(pool: &PgPool, sink: &RelaySink) -> Result<(), sqlx::Error> {
     let mut listener = PgListener::connect_with(pool).await?;
     listener
@@ -162,7 +164,13 @@ async fn serve(pool: &PgPool, sink: &RelaySink) -> Result<(), sqlx::Error> {
         .await?;
     sink.resync().await;
     loop {
-        let notification = listener.recv().await?;
+        let Some(notification) = listener.try_recv().await? else {
+            tracing::warn!(
+                "the relay listener reconnected; collecting what the gap may have missed"
+            );
+            sink.resync().await;
+            continue;
+        };
         match notification.channel() {
             ANSWER_CHANNEL => sink.answer_published(notification.payload()).await,
             CANCEL_CHANNEL => cancel_published(sink, notification.payload()),

@@ -25,8 +25,8 @@ use drawboy::mock::{
 use drawboy::{
     AbortReason, AssistantContent, AssistantEntry, CompactionMode, Entry, FailureClass,
     FinishReason, Frame, History, InteractionAnswer, InteractionKind, JournalOutcome,
-    ModelSettings, Origin, RoundEnd, ToolSet, TurnJournal, UiMessage, UsageSource, UserContent,
-    UserEntry,
+    ModelSettings, Origin, ParkedInteraction, RoundEnd, ToolSet, TurnJournal, UiMessage,
+    UsageSource, UserContent, UserEntry,
 };
 use serde_json::{Value, json};
 
@@ -337,6 +337,10 @@ impl TurnJournal for RefusingJournal {
     }
 
     async fn renew_lease(&self) -> JournalOutcome {
+        JournalOutcome::Recorded
+    }
+
+    async fn parked(&self, _interaction: Option<&ParkedInteraction>) -> JournalOutcome {
         JournalOutcome::Recorded
     }
 }

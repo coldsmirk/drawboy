@@ -43,23 +43,36 @@ pub async fn probe_model(
             Ok(parse_anthropic_model(&fetch_json(request).await?))
         }
         ModelProbe::OllamaShow => {
-            let request = http
-                .post(format!("{base}/api/show"))
-                .json(&json!({ "model": model.trim() }));
+            let request = ollama_auth(
+                http.post(format!("{base}/api/show"))
+                    .json(&json!({ "model": model.trim() })),
+                api_key,
+            );
             Ok(parse_ollama_show(&fetch_json(request).await?))
         }
     }
 }
 
 /// `GET /api/tags` on an Ollama daemon: the models ready to use there (pulled locally, or
-/// registered `*-cloud` models), sorted.
+/// registered `*-cloud` models), sorted. `api_key` is the daemon's (empty: none), sent the way
+/// the chat transport sends it.
 pub async fn list_ollama_models(
     http: &reqwest::Client,
     base_url: Option<&str>,
+    api_key: &str,
 ) -> Result<Vec<String>, ManagementError> {
     let base = ProviderKind::Ollama.api_base(base_url);
-    let value = fetch_json(http.get(format!("{base}/api/tags"))).await?;
+    let value = fetch_json(ollama_auth(http.get(format!("{base}/api/tags")), api_key)).await?;
     Ok(parse_tags(&value))
+}
+
+/// An Ollama daemon behind authentication (a remote one, or a proxy) takes the key as a bearer
+/// token — on its management routes as on chat.
+fn ollama_auth(request: reqwest::RequestBuilder, api_key: &str) -> reqwest::RequestBuilder {
+    match api_key.trim() {
+        "" => request,
+        key => request.bearer_auth(key),
+    }
 }
 
 /// The Models API record: `max_input_tokens`, `max_tokens`, and the capability tree, whose every
@@ -259,6 +272,57 @@ mod tests {
             ["gpt-oss:120b-cloud", "gpt-oss:20b", "qwen3-vl:8b"]
         );
         assert!(parse_tags(&json!({})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn ollama_management_calls_carry_the_key_like_chat() {
+        use axum::http::HeaderMap;
+        use axum::routing::{get, post};
+
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = |seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>, reply: Value| {
+            move |headers: HeaderMap| async move {
+                seen.lock().unwrap().push(
+                    headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+                axum::Json(reply)
+            }
+        };
+        let app = axum::Router::new()
+            .route(
+                "/api/show",
+                post(record(seen.clone(), json!({ "capabilities": ["vision"] }))),
+            )
+            .route(
+                "/api/tags",
+                get(record(
+                    seen.clone(),
+                    json!({ "models": [{ "name": "qwen3" }] }),
+                )),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let http = reqwest::Client::new();
+        let facts = probe_model(&http, ProviderKind::Ollama, Some(&base), "secret", "qwen3")
+            .await
+            .unwrap();
+        assert_eq!(facts.vision, Some(true));
+        let models = list_ollama_models(&http, Some(&base), "secret")
+            .await
+            .unwrap();
+        assert_eq!(models, ["qwen3"]);
+        // A daemon without a key gets no header at all.
+        list_ollama_models(&http, Some(&base), "").await.unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["Bearer secret", "Bearer secret", ""]
+        );
     }
 
     #[tokio::test]

@@ -57,8 +57,14 @@ let app = Router::new()
     .nest("/assistant", drawboy_axum::chat_router(assistant.clone()).layer(user_auth))
     .nest("/assistant/admin", drawboy_axum::admin_router(assistant.clone()).layer(operator_auth));
 
-// On shutdown: stop taking turns, let the running ones commit.
-assistant.shutdown(Duration::from_secs(10)).await;
+// On shutdown: stop taking turns and let the running ones commit *before* waiting for the
+// connections to drain — a turn parked on a card holds its stream open until it ends.
+axum::serve(listener, app)
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        assistant.shutdown(Duration::from_secs(10)).await;
+    })
+    .await?;
 ```
 
 ```tsx

@@ -26,7 +26,7 @@ interface Call {
 
 type Responder = (path: string, init: TransportInit) => Response | Promise<Response>;
 
-const PROTOCOL = { "x-drawboy-protocol": "2" };
+const PROTOCOL = { "x-drawboy-protocol": "3" };
 
 function json(body: unknown, status = 200, headers: Record<string, string> = PROTOCOL): Response {
   return Response.json(body, {
@@ -771,7 +771,7 @@ describe("createAssistantClient", () => {
   });
 
   it("warns once when the server speaks another protocol", async () => {
-    const { adapters, notices } = wire(() => sse(recordedTurn.frames, { "x-drawboy-protocol": "3" }));
+    const { adapters, notices } = wire(() => sse(recordedTurn.frames, { "x-drawboy-protocol": "4" }));
     const client = createAssistantClient(adapters);
 
     await client.send("one");

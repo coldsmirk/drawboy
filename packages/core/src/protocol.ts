@@ -1,4 +1,4 @@
-// The wire contract (docs/PROTOCOL.md, version 2), hand-written and fixture-verified: the Rust
+// The wire contract (docs/PROTOCOL.md, version 3), hand-written and fixture-verified: the Rust
 // side records real turns (protocol/fixtures/turns/*.json), every frame kind
 // (protocol/fixtures/frames.json), and every REST response (protocol/fixtures/rest/*.json); the
 // tests here replay the same files, so the two sides cannot drift silently.
@@ -6,7 +6,7 @@
 /**
  * The protocol version this client speaks.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /**
  * The response header carrying the server's protocol version — on every response, errors

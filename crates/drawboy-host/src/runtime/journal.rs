@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use drawboy::{
-    CancelReason, Entry, JournalOutcome, StoredEntry, TurnCancel, TurnJournal, encode_entries,
+    CancelReason, Entry, JournalOutcome, ParkedInteraction, StoredEntry, TurnCancel, TurnJournal,
+    encode_entries,
 };
 
 use crate::runtime::LeaseConfig;
@@ -81,6 +82,11 @@ impl TurnJournal for StoreJournal {
     async fn renew_lease(&self) -> JournalOutcome {
         let status = with_retry(|| self.store.renew(&self.lease, self.duration)).await;
         self.verdict(status, "renewal")
+    }
+
+    async fn parked(&self, interaction: Option<&ParkedInteraction>) -> JournalOutcome {
+        let status = with_retry(|| self.store.park(&self.lease, interaction)).await;
+        self.verdict(status, "park")
     }
 }
 

@@ -9,8 +9,10 @@
 //! where it happened and lets an auditor see exactly which memo the model was reading.
 //!
 //! When to fold ([`CompactionPolicy`]): once the context crosses `window − reserve`, keeping the
-//! most recent `keep_recent_tokens` verbatim. Where to cut ([`plan_fold`]): only before a user or
-//! assistant entry, never before a tool result (a result must stay with the call it answers).
+//! most recent context verbatim — `keep_recent_tokens`, within what the model's window leaves
+//! ([`CompactionPolicy::budget`]), so a small window folds as surely as a large one. Where to cut
+//! ([`plan_fold`]): only before a user or assistant entry, never before a tool result (a result
+//! must stay with the call it answers).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,6 +35,10 @@ pub const IMAGE_TOKEN_ESTIMATE: u64 = 1_100;
 
 /// How many ledger lines the model sees; older ones collapse to a count.
 const LEDGER_VISIBLE: usize = 60;
+
+/// A summary request's own words (its framing and instructions), beside the previous memo and
+/// the transcript it summarizes.
+const SUMMARY_INSTRUCTIONS_TOKENS: u64 = 256;
 
 /// Clipping for the summarizer's plaintext transcript and the ledger: a tool call is evidence,
 /// not prose.
@@ -150,7 +156,8 @@ pub struct CompactionPolicy {
     /// Tokens kept free for the reply and the next request's growth: a fold triggers once the
     /// context crosses `window − reserve` (the reserve never exceeds a quarter of the window).
     pub reserve_tokens: u64,
-    /// Recent context a fold keeps verbatim.
+    /// Recent context a fold keeps verbatim at most (a small window keeps less:
+    /// [`CompactionPolicy::budget`]).
     pub keep_recent_tokens: u64,
     /// Ceiling on the assembled request body, independent of the window — it bounds the request
     /// even for models whose window a token threshold would never reach.
@@ -172,9 +179,32 @@ impl CompactionPolicy {
     pub fn threshold(&self, window: u64) -> u64 {
         window.saturating_sub(self.reserve_tokens.min(window / 4))
     }
+
+    /// How a fold sizes itself for a model with `window` tokens whose requests carry `prefix`
+    /// tokens besides the conversation (the system prompt, the tool definitions, the context
+    /// document). Of the room the threshold leaves the conversation, the recent context kept
+    /// verbatim takes at most half (and never more than `keep_recent_tokens`) and the memo at most
+    /// a quarter — so the folded context fits with room to grow, on a small window as on a large
+    /// one.
+    pub(crate) fn budget(&self, window: u64, prefix: u64) -> FoldBudget {
+        let room = self.threshold(window).saturating_sub(prefix);
+        FoldBudget {
+            keep_recent: self.keep_recent_tokens.min(room / 2),
+            memo: room / 4,
+        }
+    }
 }
 
-/// Where a fold cuts the model-visible tail.
+/// How much one fold keeps and writes, for the model it folds for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FoldBudget {
+    /// The recent context kept verbatim.
+    pub keep_recent: u64,
+    /// The ceiling of the memo the summarizer writes.
+    pub memo: u64,
+}
+
+/// Where a fold cuts the model-visible tail, and how long its memo may be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FoldPlan {
     /// Entries `[..cut]` of the tail fold into the memo.
@@ -182,13 +212,16 @@ pub(crate) struct FoldPlan {
     /// The kept tail starts mid-turn (with an assistant round): the fold swallowed the latest
     /// user request, so the memo must state it precisely.
     pub splits_turn: bool,
+    /// The memo's output ceiling ([`FoldBudget::memo`]).
+    pub memo_tokens: u64,
 }
 
 /// Choose where to fold `tail` (the entries after the watermark), keeping at least
-/// `keep_recent_tokens` verbatim. The cut lands on the first valid boundary — a user or assistant
-/// entry, never a tool result — at or after the point where the recent budget is reached; if no
-/// boundary lies there, on the last one before it. `None` when there is nothing to fold.
-pub(crate) fn plan_fold(tail: &[Entry], keep_recent_tokens: u64) -> Option<FoldPlan> {
+/// `budget.keep_recent` tokens verbatim. The cut lands on the first valid boundary — a user or
+/// assistant entry, never a tool result — at or after the point where the recent budget is
+/// reached; if no boundary lies there, on the last one before it. `None` when there is nothing to
+/// fold.
+pub(crate) fn plan_fold(tail: &[Entry], budget: FoldBudget) -> Option<FoldPlan> {
     let is_boundary = |index: usize| {
         matches!(
             tail.get(index),
@@ -199,7 +232,7 @@ pub(crate) fn plan_fold(tail: &[Entry], keep_recent_tokens: u64) -> Option<FoldP
     let mut budget_reached_at = None;
     for (index, entry) in tail.iter().enumerate().rev() {
         kept += estimate_entry_tokens(entry);
-        if kept >= keep_recent_tokens {
+        if kept >= budget.keep_recent {
             budget_reached_at = Some(index);
             break;
         }
@@ -215,6 +248,7 @@ pub(crate) fn plan_fold(tail: &[Entry], keep_recent_tokens: u64) -> Option<FoldP
     Some(FoldPlan {
         cut,
         splits_turn: matches!(tail[cut], Entry::Assistant(_)),
+        memo_tokens: budget.memo,
     })
 }
 
@@ -281,22 +315,31 @@ pub(crate) fn estimate_entry_tokens(entry: &Entry) -> u64 {
     }
 }
 
-/// The summarizer's instructions for one fold (the user message of its request).
+/// The summarizer's instructions for one fold (the user message of its request), within
+/// `max_tokens`: the summarizer runs on the model it folds for, and a request its window cannot
+/// take would fail the memo. The previous memo keeps up to half of what the instructions leave;
+/// the transcript keeps its newest part within the rest — the ledger keeps every state-changing
+/// call either way.
 pub(crate) fn summary_request(
     previous_memo: Option<&str>,
     folded: &[Entry],
     splits_turn: bool,
+    max_tokens: u64,
 ) -> String {
+    let bytes = |tokens: u64| {
+        usize::try_from(tokens.saturating_mul(ESTIMATE_BYTES_PER_TOKEN)).unwrap_or(usize::MAX)
+    };
+    let room = bytes(max_tokens.saturating_sub(SUMMARY_INSTRUCTIONS_TOKENS));
     let mut request = String::new();
     if let Some(memo) = previous_memo.filter(|memo| !memo.trim().is_empty()) {
         request.push_str(&format!(
             "<previous_summary>\n{}\n</previous_summary>\n\n",
-            memo.trim()
+            clip_bytes(memo.trim(), room / 2)
         ));
     }
     request.push_str(&format!(
         "<conversation>\n{}\n</conversation>\n\n",
-        render_transcript(folded)
+        recent_transcript(folded, room.saturating_sub(request.len()))
     ));
     request.push_str(if previous_memo.is_some() {
         "The conversation above continues the one summarized in <previous_summary>. Write the \
@@ -315,9 +358,41 @@ pub(crate) fn summary_request(
     request
 }
 
-/// The folded slice as the plaintext transcript the summarizer reads: role-labelled, tool calls
-/// and results clipped, images and reasoning left out.
-pub(crate) fn render_transcript(entries: &[Entry]) -> String {
+/// The newest part of the transcript of `entries` that fits `max_bytes`, marked when the start
+/// was left out.
+fn recent_transcript(entries: &[Entry], max_bytes: usize) -> String {
+    const OMITTED: &str = "[the earliest part of this stretch did not fit and is left out]";
+    let lines = transcript_lines(entries);
+    let separator = "\n\n".len();
+    let total: usize = lines.iter().map(|line| line.len() + separator).sum();
+    if total <= max_bytes {
+        return lines.join("\n\n");
+    }
+    let mut kept = Vec::new();
+    let mut used = OMITTED.len() + separator;
+    for line in lines.iter().rev() {
+        if used + line.len() + separator > max_bytes {
+            break;
+        }
+        used += line.len() + separator;
+        kept.push(line.as_str());
+    }
+    let newest;
+    if kept.is_empty()
+        && let Some(line) = lines.last()
+    {
+        // Not even the newest line fits whole: its beginning, then.
+        newest = clip_bytes(line, max_bytes.saturating_sub(used));
+        kept.push(&newest);
+    }
+    kept.push(OMITTED);
+    kept.reverse();
+    kept.join("\n\n")
+}
+
+/// The folded slice as the plaintext transcript the summarizer reads, one paragraph per line:
+/// role-labelled, tool calls and results clipped, images and reasoning left out.
+fn transcript_lines(entries: &[Entry]) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for entry in entries {
         match entry {
@@ -361,7 +436,7 @@ pub(crate) fn render_transcript(entries: &[Entry]) -> String {
             )),
         }
     }
-    lines.join("\n\n")
+    lines
 }
 
 fn describe(reason: InterruptReason) -> &'static str {
@@ -399,6 +474,19 @@ pub(crate) fn clip_chars(text: &str, max: usize) -> String {
         None => text.to_owned(),
         Some((end, _)) => format!("{}… [truncated]", &text[..end]),
     }
+}
+
+/// Truncate to at most `max` bytes, marker included (never splitting a code point).
+fn clip_bytes(text: &str, max: usize) -> String {
+    const MARKER: &str = "… [truncated]";
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max.saturating_sub(MARKER.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{MARKER}", &text[..end])
 }
 
 #[cfg(test)]
@@ -455,6 +543,68 @@ mod tests {
         })
     }
 
+    fn keep(tokens: u64) -> FoldBudget {
+        FoldBudget {
+            keep_recent: tokens,
+            memo: 1_000,
+        }
+    }
+
+    #[test]
+    fn the_budget_leaves_a_small_window_room_to_fold() {
+        let policy = CompactionPolicy::default();
+        // A large window keeps the policy's recent context.
+        assert_eq!(
+            policy.budget(200_000, 5_000),
+            FoldBudget {
+                keep_recent: 20_000,
+                memo: (200_000 - 16_384 - 5_000) / 4,
+            }
+        );
+        // An 8K window: half of what the threshold leaves beside the prefix, never the policy's
+        // 20K — which alone would overflow the window.
+        let small = policy.budget(8_192, 1_000);
+        assert_eq!(small.keep_recent, (8_192 - 2_048 - 1_000) / 2);
+        assert_eq!(small.memo, (8_192 - 2_048 - 1_000) / 4);
+        // Ten 1K-token exchanges fold down to what the window holds.
+        let big = "x".repeat(4_000);
+        let tail: Vec<Entry> = (0..5).flat_map(|_| [user(&big), reply(&big)]).collect();
+        let plan = plan_fold(&tail, small).expect("a small window folds");
+        let kept: u64 = tail[plan.cut..].iter().map(estimate_entry_tokens).sum();
+        assert!(kept <= small.keep_recent + 1_000, "{kept}");
+        assert_eq!(plan.memo_tokens, small.memo);
+    }
+
+    #[test]
+    fn a_summary_request_keeps_the_newest_transcript_within_its_budget() {
+        let folded: Vec<Entry> = (0..40)
+            .flat_map(|index| {
+                [
+                    user(&format!("request {index} {}", "x".repeat(400))),
+                    reply(&format!("answer {index} {}", "y".repeat(400))),
+                ]
+            })
+            .collect();
+        let memo = "m".repeat(20_000);
+        let request = summary_request(Some(&memo), &folded, false, 3_000);
+        assert!(
+            request.len() as u64 / ESTIMATE_BYTES_PER_TOKEN <= 3_000,
+            "{}",
+            request.len()
+        );
+        // The newest exchanges survive, the oldest give way — and the cut says so.
+        assert!(request.contains("answer 39"));
+        assert!(!request.contains("request 0 "));
+        assert!(request.contains("did not fit and is left out"));
+        // The previous memo keeps its beginning, clipped to half of the room.
+        assert!(request.starts_with("<previous_summary>\nmmm"));
+        assert!(request.contains("… [truncated]"));
+        // Within budget, nothing is cut.
+        let whole = summary_request(Some("old"), &folded[..2], false, 3_000);
+        assert!(!whole.contains("left out"));
+        assert!(!whole.contains("[truncated]"));
+    }
+
     #[test]
     fn folds_cut_only_before_user_or_assistant_entries() {
         let big = "x".repeat(4_000); // ~1000 tokens each
@@ -468,12 +618,12 @@ mod tests {
         ];
         // Keep ~1500 tokens: the budget is reached inside the last exchange's user message, whose
         // entry is itself a boundary.
-        let plan = plan_fold(&tail, 1_500).unwrap();
+        let plan = plan_fold(&tail, keep(1_500)).unwrap();
         assert_eq!(plan.cut, 4);
         assert!(!plan.splits_turn);
         // Keep ~800 tokens: reached at the final reply — an assistant boundary, so the fold
         // splits the latest turn.
-        let plan = plan_fold(&tail, 800).unwrap();
+        let plan = plan_fold(&tail, keep(800)).unwrap();
         assert_eq!(plan.cut, 5);
         assert!(plan.splits_turn);
     }
@@ -495,15 +645,15 @@ mod tests {
         ];
         // The budget is reached at the result; the first boundary after it does not exist, so
         // the cut falls back to the call that issued it.
-        let plan = plan_fold(&tail, 100).unwrap();
+        let plan = plan_fold(&tail, keep(100)).unwrap();
         assert_eq!(plan.cut, 1);
         assert!(plan.splits_turn);
     }
 
     #[test]
     fn nothing_folds_when_the_tail_fits() {
-        assert_eq!(plan_fold(&[user("hi"), reply("hello")], 20_000), None);
-        assert_eq!(plan_fold(&[], 0), None);
+        assert_eq!(plan_fold(&[user("hi"), reply("hello")], keep(20_000)), None);
+        assert_eq!(plan_fold(&[], keep(0)), None);
     }
 
     #[test]
@@ -565,10 +715,10 @@ mod tests {
     #[test]
     fn the_summary_request_frames_updates_and_split_turns() {
         let folded = vec![user("plan the migration"), reply("here is the plan")];
-        let fresh = summary_request(None, &folded, false);
+        let fresh = summary_request(None, &folded, false, 100_000);
         assert!(fresh.contains("<conversation>\nUser:\nplan the migration"));
         assert!(fresh.ends_with("Write the memo for the conversation above."));
-        let update = summary_request(Some("old memo"), &folded, true);
+        let update = summary_request(Some("old memo"), &folded, true, 100_000);
         assert!(update.starts_with("<previous_summary>\nold memo"));
         assert!(update.contains("updated memo"));
         assert!(update.contains("still in progress"));
@@ -585,5 +735,9 @@ mod tests {
     fn clipping_never_splits_a_code_point() {
         assert_eq!(clip_chars("你好世界", 2), "你好… [truncated]");
         assert_eq!(clip_chars("short", 10), "short");
+        // Three bytes a character: a cut inside one moves back to its start.
+        let clipped = clip_bytes("你好世界你好世界", "… [truncated]".len() + 4);
+        assert_eq!(clipped, "你… [truncated]");
+        assert_eq!(clip_bytes("short", 10), "short");
     }
 }

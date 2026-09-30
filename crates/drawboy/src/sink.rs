@@ -17,12 +17,15 @@ use crate::transcript::InterruptReason;
 pub struct ClientGone;
 
 /// The frame channel toward one client stream. A send that cannot complete within the sink's
-/// timeout counts as the client being gone: a stalled reader must not hold a turn — and with it
-/// the session lease — open indefinitely.
+/// timeout counts as the client being gone — for good, on every clone of the sink: a stalled
+/// reader must not hold a turn (and with it the session lease) open indefinitely, and a turn that
+/// learned its client left takes no further step, even while the reader's end still exists.
 #[derive(Clone, Debug)]
 pub struct FrameSink {
     sender: mpsc::Sender<Frame>,
     send_timeout: Duration,
+    /// Fired by the first send that timed out.
+    departed: CancellationToken,
 }
 
 impl FrameSink {
@@ -30,23 +33,34 @@ impl FrameSink {
         Self {
             sender,
             send_timeout,
+            departed: CancellationToken::new(),
         }
     }
 
     pub async fn send(&self, frame: Frame) -> Result<(), ClientGone> {
+        if self.departed.is_cancelled() {
+            return Err(ClientGone);
+        }
         match tokio::time::timeout(self.send_timeout, self.sender.send(frame)).await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) | Err(_) => Err(ClientGone),
+            Ok(Err(_)) => Err(ClientGone),
+            Err(_) => {
+                self.departed.cancel();
+                Err(ClientGone)
+            }
         }
     }
 
-    /// Resolves once the receiver is gone.
+    /// Resolves once the client is gone: its receiver dropped, or it stopped reading.
     pub async fn closed(&self) {
-        self.sender.closed().await;
+        tokio::select! {
+            () = self.sender.closed() => {}
+            () = self.departed.cancelled() => {}
+        }
     }
 
     pub fn is_closed(&self) -> bool {
-        self.sender.is_closed()
+        self.departed.is_cancelled() || self.sender.is_closed()
     }
 }
 
@@ -122,12 +136,22 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_stalled_reader_counts_as_gone() {
-        let (sender, _receiver) = mpsc::channel(1);
+    async fn a_stalled_reader_counts_as_gone_for_good() {
+        let (sender, mut receiver) = mpsc::channel(1);
         let sink = FrameSink::new(sender, Duration::from_millis(20));
+        let clone = sink.clone();
         sink.send(Frame::StepStart).await.unwrap();
+        assert!(!clone.is_closed());
         // The buffer is full and nobody reads.
         assert_eq!(sink.send(Frame::StepEnd).await, Err(ClientGone));
+        // Every clone learns it, and waiting for the departure returns at once.
+        assert!(clone.is_closed());
+        tokio::time::timeout(Duration::from_millis(100), clone.closed())
+            .await
+            .expect("a departed client reads as closed");
+        // A reader that comes back finds the stream over: the turn already moved on without it.
+        receiver.recv().await.unwrap();
+        assert_eq!(clone.send(Frame::StepEnd).await, Err(ClientGone));
     }
 
     #[tokio::test]

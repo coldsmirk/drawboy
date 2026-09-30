@@ -180,6 +180,9 @@ impl From<ProviderError> for ApiError {
     fn from(error: ProviderError) -> Self {
         match error {
             ProviderError::Invalid(message) => Self::invalid(message),
+            ProviderError::Conflict => {
+                Self::new(StatusCode::CONFLICT, "config_conflict", error.to_string())
+            }
             ProviderError::Store(error) => error.into(),
         }
     }

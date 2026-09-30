@@ -11,7 +11,7 @@ use futures::FutureExt;
 
 use serde_json::{Value, json};
 
-use crate::engine::{JournalOutcome, Turn};
+use crate::engine::Turn;
 use crate::frame::{Frame, InteractionKind};
 use crate::interact::{InteractionAnswer, InteractionError, ParkClock, ParkSite, park};
 use crate::tool::{LOAD_TOOL_GROUP, RegisteredTool, ToolContext, ToolEffect};
@@ -124,6 +124,7 @@ impl Turn {
             let answer = park(
                 ParkSite {
                     broker: &self.broker,
+                    journal: &*self.journal,
                     frames: &self.frames,
                     cancel: &self.cancel,
                     clock: &clock,
@@ -162,12 +163,9 @@ impl Turn {
             // The approval may have arrived long after the lease lapsed: the tool must not run
             // under a successor's claim. Re-arming (not merely reading) the lease closes that
             // window for the whole execution.
-            match self.journal.renew_lease().await {
-                JournalOutcome::Recorded => {}
-                refused => {
-                    self.record_not_executed(call).await;
-                    return Err(stop_reason(refused));
-                }
+            if let Some(reason) = self.journal.renew_lease().await.refusal() {
+                self.record_not_executed(call).await;
+                return Err(reason);
             }
         }
 
@@ -199,6 +197,7 @@ impl Turn {
             self.session_id.clone(),
             self.frames.clone(),
             self.broker.clone(),
+            self.journal.clone(),
             self.cancel.clone(),
             clock.clone(),
         );
@@ -352,17 +351,29 @@ impl Turn {
 
     /// Record a call that never ran.
     pub(super) async fn record_not_executed(&mut self, call: &ToolCallBlock) {
-        let mutating = self
-            .lookup(&call.name)
-            .is_some_and(|tool| tool.tool.effect() == ToolEffect::Mutating);
+        let result = self.not_executed(call);
         self.record(
             call,
-            mutating,
-            ToolOutcome::NotExecuted,
-            json!({ "error": NOT_EXECUTED }),
-            Vec::new(),
+            result.mutating,
+            result.outcome,
+            result.output,
+            result.data,
         )
         .await;
+    }
+
+    /// The result of a call that never ran.
+    pub(super) fn not_executed(&self, call: &ToolCallBlock) -> ToolResultEntry {
+        ToolResultEntry {
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            mutating: self
+                .lookup(&call.name)
+                .is_some_and(|tool| tool.tool.effect() == ToolEffect::Mutating),
+            outcome: ToolOutcome::NotExecuted,
+            output: json!({ "error": NOT_EXECUTED }),
+            data: Vec::new(),
+        }
     }
 
     /// A callable tool by name: the core, or a loaded group's.
@@ -451,12 +462,5 @@ impl Turn {
             output["note"] = json!("this group is already loaded; its tools are available now");
         }
         (ToolOutcome::Succeeded, output)
-    }
-}
-
-fn stop_reason(outcome: JournalOutcome) -> InterruptReason {
-    match outcome {
-        JournalOutcome::Superseded => InterruptReason::Superseded,
-        JournalOutcome::Unavailable | JournalOutcome::Recorded => InterruptReason::AuditUnavailable,
     }
 }

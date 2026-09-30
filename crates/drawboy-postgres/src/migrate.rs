@@ -29,6 +29,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "offered models",
         sql: include_str!("migrations/0002_offered_models.sql"),
     },
+    Migration {
+        version: 3,
+        name: "parked cards and measured facts",
+        sql: include_str!("migrations/0003_parked_cards_and_measured_facts.sql"),
+    },
 ];
 
 /// Bring the schema up to date.

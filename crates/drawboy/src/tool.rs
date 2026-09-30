@@ -19,6 +19,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use crate::engine::TurnJournal;
 use crate::frame::{Frame, InteractionKind};
 use crate::interact::{
     Answer, InteractionAnswer, InteractionBroker, InteractionError, ParkClock, ParkSite, Question,
@@ -108,18 +109,21 @@ pub struct ToolContext {
     session_id: String,
     frames: FrameSink,
     broker: Arc<InteractionBroker>,
+    journal: Arc<dyn TurnJournal>,
     cancel: TurnCancel,
     clock: ParkClock,
     data: Mutex<Vec<DataPart>>,
 }
 
 impl ToolContext {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         call_id: String,
         name: String,
         session_id: String,
         frames: FrameSink,
         broker: Arc<InteractionBroker>,
+        journal: Arc<dyn TurnJournal>,
         cancel: TurnCancel,
         clock: ParkClock,
     ) -> Self {
@@ -129,6 +133,7 @@ impl ToolContext {
             session_id,
             frames,
             broker,
+            journal,
             cancel,
             clock,
             data: Mutex::new(Vec::new()),
@@ -188,6 +193,7 @@ impl ToolContext {
     pub(crate) fn park_site(&self) -> ParkSite<'_> {
         ParkSite {
             broker: &self.broker,
+            journal: &*self.journal,
             frames: &self.frames,
             cancel: &self.cancel,
             clock: &self.clock,

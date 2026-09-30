@@ -30,6 +30,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+axum = { workspace = true }
 drawboy = { workspace = true, features = ["mock-provider"] }
 drawboy-host = { path = ".", features = ["in-memory", "conformance"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }

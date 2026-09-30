@@ -8,7 +8,10 @@
 //!
 //! A stored API key stays bound to the endpoint it was saved with: a draft that points somewhere
 //! else — a connection test, a model listing, or a save — must bring its own key, so a settings
-//! call can never carry the stored secret to an address of its choosing.
+//! call can never carry the stored secret to an address of its choosing; and a save keeps the
+//! stored key only while the store still holds it for that endpoint, so a concurrent save moving
+//! the provider cannot hand it over either. Model facts are likewise bound to the endpoint they
+//! were measured at: an offered model's facts from another endpoint are not used.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,8 +23,8 @@ use drawboy::{
 };
 
 use crate::store::{
-    AssistantState, KeyUpdate, OfferedModel, ProviderRecord, ProviderStore, ProviderUpdate,
-    StoreError,
+    Adoption, AssistantState, KeyUpdate, MeasuredModel, OfferedModel, ProviderRecord,
+    ProviderStore, ProviderUpdate, PutOutcome, StoreError,
 };
 
 /// One provider this build speaks, as a settings form renders it.
@@ -155,6 +158,12 @@ pub enum ProviderError {
     /// The change itself is wrong; the message is display-ready.
     #[error("{0}")]
     Invalid(String),
+    /// The configuration changed while the change was in flight (another operator's save);
+    /// nothing was written.
+    #[error(
+        "the provider's configuration changed while it was being saved; review it and save again"
+    )]
+    Conflict,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -286,6 +295,7 @@ impl ProviderService {
                 model,
                 label,
                 facts,
+                measured_at: record.base_url.clone(),
             });
         }
         self.store.set_offered(&offered).await?;
@@ -334,8 +344,9 @@ impl ProviderService {
         })
     }
 
-    /// Save one provider's configuration, measuring the model's facts with the key it will use.
-    /// A save is a draft: no key is required until the provider becomes active.
+    /// Save one provider's configuration, measuring the model's facts with the key it will use —
+    /// and, when the save moves the provider to another endpoint, the facts of the models offered
+    /// on it. A save is a draft: no key is required until the provider becomes active.
     pub async fn save(&self, draft: ProviderDraft) -> Result<SavedProvider, ProviderError> {
         self.state().await?;
         if draft.context_window == Some(0) {
@@ -345,62 +356,91 @@ impl ProviderService {
         }
         let kind = draft.kind;
         let stored = self.store.get(kind.id()).await?;
-        let api_key = match draft.api_key.as_deref().map(str::trim) {
-            Some("") => KeyUpdate::Clear,
-            Some(key) => KeyUpdate::Set(key.to_owned()),
-            None => {
-                if let Some(stored) = &stored
-                    && !stored.api_key.is_empty()
-                    && !same_endpoint(kind, &stored.base_url, &draft.base_url)
-                {
-                    return Err(ProviderError::Invalid(
-                        "the stored API key stays bound to its endpoint; enter the key again to use a different one"
-                            .to_owned(),
-                    ));
+        let (api_key, key) = match draft.api_key.as_deref().map(str::trim) {
+            Some("") => (KeyUpdate::Clear, String::new()),
+            Some(key) => (KeyUpdate::Set(key.to_owned()), key.to_owned()),
+            None => match &stored {
+                Some(stored) if !stored.api_key.is_empty() => {
+                    if !same_endpoint(kind, &stored.base_url, &draft.base_url) {
+                        return Err(ProviderError::Invalid(
+                            "the stored API key stays bound to its endpoint; enter the key again to use a different one"
+                                .to_owned(),
+                        ));
+                    }
+                    (
+                        KeyUpdate::Keep {
+                            base_url: stored.base_url.clone(),
+                        },
+                        stored.api_key.clone(),
+                    )
                 }
-                KeyUpdate::Keep
-            }
+                // No key is stored: there is nothing to keep.
+                _ => (KeyUpdate::Clear, String::new()),
+            },
         };
-        let key = match &api_key {
-            KeyUpdate::Keep => stored.map(|record| record.api_key).unwrap_or_default(),
-            KeyUpdate::Clear => String::new(),
-            KeyUpdate::Set(key) => key.clone(),
-        };
-        let model = draft.model.trim().to_owned();
-        let (facts, probe_error) = match probe_model(
-            &self.http,
-            kind,
-            draft.base_url(),
-            &key,
-            &draft.model(),
-        )
-        .await
-        {
-            Ok(facts) => (facts, None),
+        let model = draft.model();
+        let mut probe_errors = Vec::new();
+        let facts = match probe_model(&self.http, kind, draft.base_url(), &key, &model).await {
+            Ok(facts) => facts,
             Err(error) => {
                 tracing::warn!(provider = kind.id(), %error, "the model probe failed; saving without facts");
-                (ModelFacts::default(), Some(error.to_string()))
+                probe_errors.push(error.to_string());
+                ModelFacts::default()
             }
         };
-        self.store
-            .put(
-                kind.id(),
-                &ProviderUpdate {
-                    api_key,
-                    model,
-                    base_url: draft.base_url.trim().trim_end_matches('/').to_owned(),
-                    settings: ModelSettings {
-                        context_window: draft.context_window,
-                        vision: draft.vision,
-                        reasoning_effort: draft.reasoning_effort,
-                        facts,
-                    },
-                },
-            )
-            .await?;
+        // Facts measured at the old endpoint describe another deployment of the offered models:
+        // a save that moves the provider measures them again where they will run.
+        let mut offered = Vec::new();
+        let moved = stored
+            .as_ref()
+            .is_some_and(|stored| !same_endpoint(kind, &stored.base_url, &draft.base_url));
+        if moved {
+            for entry in self.store.offered().await? {
+                if entry.provider != kind.id() || entry.model == model {
+                    continue;
+                }
+                let facts = match probe_model(
+                    &self.http,
+                    kind,
+                    draft.base_url(),
+                    &key,
+                    &entry.model,
+                )
+                .await
+                {
+                    Ok(facts) => facts,
+                    Err(error) => {
+                        let id = choice_id(kind.id(), &entry.model);
+                        tracing::warn!(model = %id, %error, "the model probe failed; offering it without facts");
+                        probe_errors.push(format!("{id}: {error}"));
+                        ModelFacts::default()
+                    }
+                };
+                offered.push(MeasuredModel {
+                    model: entry.model,
+                    facts,
+                });
+            }
+        }
+        let update = ProviderUpdate {
+            api_key,
+            model: draft.model.trim().to_owned(),
+            base_url: draft.base_url.trim().trim_end_matches('/').to_owned(),
+            settings: ModelSettings {
+                context_window: draft.context_window,
+                vision: draft.vision,
+                reasoning_effort: draft.reasoning_effort,
+                facts,
+            },
+            offered,
+        };
+        match self.store.put(kind.id(), &update).await? {
+            PutOutcome::Saved(_) => {}
+            PutOutcome::Moved => return Err(ProviderError::Conflict),
+        }
         Ok(SavedProvider {
             overview: self.overview().await?,
-            probe_error,
+            probe_error: (!probe_errors.is_empty()).then(|| probe_errors.join("; ")),
         })
     }
 
@@ -499,8 +539,12 @@ impl ProviderService {
     /// The models the draft could use: the local instance's tags (Ollama), or the provider's own
     /// listing with a key, curated — the models.dev catalog without one.
     pub async fn models(&self, draft: &ProviderDraft) -> Result<ModelListing, ManagementError> {
+        let key = self
+            .draft_key(draft)
+            .await
+            .map_err(|error| ManagementError::Unreachable(error.to_string()))?;
         if draft.kind.profile().models_endpoint == ModelsEndpoint::LocalTags {
-            let ids = list_ollama_models(&self.http, draft.base_url()).await?;
+            let ids = list_ollama_models(&self.http, draft.base_url(), &key).await?;
             return Ok(ModelListing {
                 models: ids
                     .into_iter()
@@ -515,16 +559,14 @@ impl ProviderService {
             });
         }
         refresh_model_catalog(&self.http).await;
-        let key = self
-            .draft_key(draft)
-            .await
-            .map_err(|error| ManagementError::Unreachable(error.to_string()))?;
         list_chat_models(&self.http, draft.kind, draft.base_url(), &key).await
     }
 
     /// The stored state — adopting the environment's configuration first while nothing was ever
-    /// saved. Every operation starts here, so no save can precede (and be overwritten by) the
-    /// adoption; nor does the adoption replace a configuration already stored for its provider.
+    /// saved. Every operation starts here, so no save precedes the adoption; and the adoption is
+    /// one atomic step that loses to any state stored meanwhile, so a slow replica's adoption
+    /// never overwrites what an operator did after a faster one's. Nor does it replace a
+    /// configuration already stored for its provider.
     async fn state(&self) -> Result<Option<AssistantState>, StoreError> {
         if let Some(state) = self.store.state().await? {
             return Ok(Some(state));
@@ -532,8 +574,9 @@ impl ProviderService {
         let Some(env) = &self.env else {
             return Ok(None);
         };
-        if self.store.get(env.kind.id()).await?.is_none() {
-            let facts = probe_model(
+        // Measured only for a configuration the adoption would store.
+        let facts = if self.store.get(env.kind.id()).await?.is_none() {
+            probe_model(
                 &self.http,
                 env.kind,
                 env.base_url.as_deref(),
@@ -541,32 +584,34 @@ impl ProviderService {
                 &env.model,
             )
             .await
-            .unwrap_or_default();
-            self.store
-                .put(
-                    env.kind.id(),
-                    &ProviderUpdate {
-                        api_key: KeyUpdate::Set(env.api_key.clone()),
-                        model: env.model.clone(),
-                        base_url: env.base_url.clone().unwrap_or_default(),
-                        settings: ModelSettings {
-                            facts,
-                            ..env.settings.clone()
-                        },
-                    },
-                )
-                .await?;
-        }
+            .unwrap_or_default()
+        } else {
+            ModelFacts::default()
+        };
         let state = AssistantState {
             enabled: true,
             active_provider: Some(env.kind.id().to_owned()),
         };
-        self.store.set_state(&state).await?;
-        tracing::info!(
-            provider = env.kind.id(),
-            "adopted the environment's assistant configuration; manage it in the settings from now on"
-        );
-        Ok(Some(state))
+        let update = ProviderUpdate {
+            api_key: KeyUpdate::Set(env.api_key.clone()),
+            model: env.model.clone(),
+            base_url: env.base_url.clone().unwrap_or_default(),
+            settings: ModelSettings {
+                facts,
+                ..env.settings.clone()
+            },
+            offered: Vec::new(),
+        };
+        match self.store.adopt(env.kind.id(), &update, &state).await? {
+            Adoption::Adopted => {
+                tracing::info!(
+                    provider = env.kind.id(),
+                    "adopted the environment's assistant configuration; manage it in the settings from now on"
+                );
+                Ok(Some(state))
+            }
+            Adoption::Declined(stored) => Ok(Some(stored)),
+        }
     }
 
     /// The key a draft may use: its own, or the stored one while the draft's endpoint is the
@@ -679,14 +724,21 @@ fn choice(id: String, label: String, config: &AssistantConfig) -> ModelChoice {
 }
 
 /// An offered model as it runs: its provider's endpoint, key, and settings, with the model's own
-/// reported facts. The operator's image-input declaration names the configured model, so it
-/// carries over only to that model.
+/// reported facts — while they were measured at that endpoint (facts from another one describe
+/// another deployment of the model: the model data stands in until a save measures it again).
+/// The operator's image-input declaration names the configured model, so it carries over only to
+/// that model.
 fn offered_config(
     kind: ProviderKind,
     record: &ProviderRecord,
     offered: &OfferedModel,
 ) -> AssistantConfig {
     let configured = configured_model(kind, record) == offered.model;
+    let facts = if same_endpoint(kind, &offered.measured_at, &record.base_url) {
+        offered.facts.clone()
+    } else {
+        ModelFacts::default()
+    };
     AssistantConfig::resolve(
         kind,
         record.api_key.trim(),
@@ -694,7 +746,7 @@ fn offered_config(
         Some(record.base_url.clone()),
         ModelSettings {
             vision: configured && record.settings.vision,
-            facts: offered.facts.clone(),
+            facts,
             ..record.settings.clone()
         },
     )

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use drawboy::{CancelReason, InteractionBroker, TurnCancel};
+use drawboy::{CancelReason, InteractionBroker, Resolution, TurnCancel};
 
 use crate::store::Relay;
 
@@ -126,7 +126,9 @@ impl RelaySink {
             .cancel(session_id, message_id, CancelReason::Cancelled);
     }
 
-    /// After a (re)connect: collect the answers a connection gap may have missed.
+    /// Collect the answers recorded for every card parked here: after a (re)connect — a
+    /// connection gap may have missed their signals — and at every lease-renewal interval while
+    /// cards wait (a signal is a wakeup, never the only chance to deliver an answer).
     pub async fn resync(&self) {
         let parked: Vec<String> = self
             .broker
@@ -143,12 +145,20 @@ impl RelaySink {
         match self.relay.take_answers(&interaction_ids).await {
             Ok(answers) => {
                 for answer in answers {
-                    self.broker
-                        .resolve(&answer.session_id, &answer.interaction_id, answer.answer);
+                    let resolution = self.broker.resolve(
+                        &answer.session_id,
+                        &answer.interaction_id,
+                        answer.answer,
+                    );
+                    // Checked against the journaled card before it was relayed: only a card that
+                    // stopped waiting in between refuses it.
+                    if resolution != Resolution::Delivered {
+                        tracing::warn!(session_id = %answer.session_id, interaction_id = %answer.interaction_id, ?resolution, "a relayed answer found no card waiting for it");
+                    }
                 }
             }
             Err(error) => {
-                tracing::warn!(%error, "collecting relayed answers failed; the next signal or resync retries");
+                tracing::warn!(%error, "collecting relayed answers failed; the next resync retries");
             }
         }
     }

@@ -12,18 +12,21 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use drawboy::{FoldRecord, MemoryKind, MemoryScope, MemorySettings, Occupancy, StoredEntry};
+use drawboy::{
+    FoldRecord, MemoryKind, MemoryScope, MemorySettings, Occupancy, ParkedInteraction, StoredEntry,
+};
 use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::principal::Principal;
 use crate::runtime::RelaySink;
 use crate::store::{
-    AssistantState, CancelOutcome, ClaimOutcome, ClaimRequest, CompleteOutcome, DeleteOutcome,
-    FoldRow, InsertOutcome, KeyUpdate, Lease, LeaseStatus, MemoryRecord, MemoryStore, NewMemory,
-    NewSession, OfferedModel, ProviderRecord, ProviderStore, ProviderUpdate, Published, Relay,
-    RelayedAnswer, SessionCursor, SessionMeta, SessionRead, SessionSearchHit, SessionStart,
-    SessionStore, SessionSummary, StoreError, TurnCommit, UsageRecord, UsageRecorder,
+    Adoption, AssistantState, CancelOutcome, ClaimOutcome, ClaimRequest, CompleteOutcome,
+    DeleteOutcome, FoldRow, InsertOutcome, KeyUpdate, Lease, LeaseStatus, MemoryRecord,
+    MemoryStore, NewMemory, NewSession, OfferedModel, ProviderRecord, ProviderStore,
+    ProviderUpdate, Published, PutOutcome, Relay, RelayedAnswer, SessionCursor, SessionMeta,
+    SessionRead, SessionSearchHit, SessionStart, SessionStore, SessionSummary, StoreError,
+    TurnCommit, UsageRecord, UsageRecorder,
 };
 
 /// One session's state.
@@ -39,6 +42,7 @@ struct Session {
     last_message_id: Option<String>,
     last_turn_token: Option<Uuid>,
     cancel_requested: bool,
+    parked: Option<ParkedInteraction>,
     entries: Vec<StoredEntry>,
     folds: Vec<FoldRow>,
     created_at: DateTime<Utc>,
@@ -62,6 +66,7 @@ impl Session {
             turn_active: active,
             turn_message_id: self.turn_message_id.clone().filter(|_| active),
             last_message_id: self.last_message_id.clone(),
+            parked: self.parked.clone().filter(|_| active),
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -100,6 +105,7 @@ impl Session {
         self.locked_until = None;
         self.turn_message_id = None;
         self.cancel_requested = false;
+        self.parked = None;
     }
 
     fn memo(&self) -> Option<String> {
@@ -153,6 +159,7 @@ impl SessionStore for InMemorySessionStore {
             last_message_id: None,
             last_turn_token: None,
             cancel_requested: false,
+            parked: None,
             entries: Vec::new(),
             folds: Vec::new(),
             created_at: stamp,
@@ -179,6 +186,7 @@ impl SessionStore for InMemorySessionStore {
         session.locked_until = Some(expiry(request.lease));
         session.turn_message_id = request.message_id.clone();
         session.cancel_requested = false;
+        session.parked = None;
         let fold = session.folds.last().cloned();
         let watermark = fold.as_ref().map_or(0, |row| row.upto as usize);
         Ok(ClaimOutcome::Claimed(Box::new(SessionStart {
@@ -213,6 +221,22 @@ impl SessionStore for InMemorySessionStore {
         let status = session.lease_status(lease);
         if status != LeaseStatus::Lost {
             session.write_entries(base, entries)?;
+        }
+        Ok(status)
+    }
+
+    async fn park(
+        &self,
+        lease: &Lease,
+        interaction: Option<&ParkedInteraction>,
+    ) -> Result<LeaseStatus, StoreError> {
+        let mut sessions = self.lock();
+        let Some(session) = sessions.get_mut(&lease.session_id) else {
+            return Ok(LeaseStatus::Lost);
+        };
+        let status = session.lease_status(lease);
+        if status != LeaseStatus::Lost {
+            session.parked = interaction.cloned();
         }
         Ok(status)
     }
@@ -452,18 +476,13 @@ impl ProviderStore for InMemoryProviderStore {
             .cloned())
     }
 
-    async fn put(
-        &self,
-        provider: &str,
-        update: &ProviderUpdate,
-    ) -> Result<ProviderRecord, StoreError> {
+    async fn put(&self, provider: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError> {
         let mut state = self.state.lock().expect("provider store poisoned");
         let api_key = match &update.api_key {
-            KeyUpdate::Keep => state
-                .providers
-                .get(provider)
-                .map(|record| record.api_key.clone())
-                .unwrap_or_default(),
+            KeyUpdate::Keep { base_url } => match state.providers.get(provider) {
+                Some(record) if record.base_url == *base_url => record.api_key.clone(),
+                _ => return Ok(PutOutcome::Moved),
+            },
             KeyUpdate::Clear => String::new(),
             KeyUpdate::Set(key) => key.clone(),
         };
@@ -476,7 +495,51 @@ impl ProviderStore for InMemoryProviderStore {
             updated_at: Utc::now(),
         };
         state.providers.insert(provider.to_owned(), record.clone());
-        Ok(record)
+        for offered in &mut state.offered {
+            if offered.provider != provider {
+                continue;
+            }
+            if let Some(measured) = update
+                .offered
+                .iter()
+                .find(|measured| measured.model == offered.model)
+            {
+                offered.facts = measured.facts.clone();
+                offered.measured_at = update.base_url.clone();
+            }
+        }
+        Ok(PutOutcome::Saved(record))
+    }
+
+    async fn adopt(
+        &self,
+        provider: &str,
+        update: &ProviderUpdate,
+        adopted: &AssistantState,
+    ) -> Result<Adoption, StoreError> {
+        let mut state = self.state.lock().expect("provider store poisoned");
+        if let Some(existing) = &state.assistant {
+            return Ok(Adoption::Declined(existing.clone()));
+        }
+        if !state.providers.contains_key(provider) {
+            let api_key = match &update.api_key {
+                KeyUpdate::Set(key) => key.clone(),
+                KeyUpdate::Keep { .. } | KeyUpdate::Clear => String::new(),
+            };
+            state.providers.insert(
+                provider.to_owned(),
+                ProviderRecord {
+                    provider: provider.to_owned(),
+                    api_key,
+                    model: update.model.clone(),
+                    base_url: update.base_url.clone(),
+                    settings: update.settings.clone(),
+                    updated_at: Utc::now(),
+                },
+            );
+        }
+        state.assistant = Some(adopted.clone());
+        Ok(Adoption::Adopted)
     }
 
     async fn delete(&self, provider: &str) -> Result<bool, StoreError> {

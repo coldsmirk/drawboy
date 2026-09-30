@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::frame::InteractionKind;
-use crate::interact::{Answer, AskQuestion, InteractionAnswer, Resolution};
+use crate::interact::{Answer, AskQuestion, InteractionAnswer, ParkedInteraction, Resolution};
 use crate::model::{ModelProfile, ModelSource};
 use crate::provider::ProviderKind;
 use crate::sink::CancelReason;
@@ -165,6 +165,8 @@ struct Journal {
     cancel_on_renewal: bool,
     /// The running turn's cancel (the harness hands it over).
     turn: Mutex<Option<TurnCancel>>,
+    /// Every card record, in order.
+    parks: Mutex<Vec<Option<ParkedInteraction>>>,
 }
 
 impl Journal {
@@ -195,6 +197,11 @@ impl TurnJournal for Journal {
             turn.cancel(CancelReason::Cancelled);
         }
         self.refuse_renewal.unwrap_or(JournalOutcome::Recorded)
+    }
+
+    async fn parked(&self, interaction: Option<&ParkedInteraction>) -> JournalOutcome {
+        self.parks.lock().unwrap().push(interaction.cloned());
+        JournalOutcome::Recorded
     }
 }
 
@@ -339,6 +346,8 @@ struct Harness {
     leave_at: Option<fn(&Frame) -> bool>,
     /// The client leaves after this long, whatever it has seen.
     leave_after: Option<Duration>,
+    /// The host's per-turn context document.
+    context: Option<String>,
 }
 
 impl Harness {
@@ -358,6 +367,7 @@ impl Harness {
             cancel_at: None,
             leave_at: None,
             leave_after: None,
+            context: None,
         }
     }
 
@@ -396,6 +406,11 @@ impl Harness {
         self
     }
 
+    fn context(mut self, document: &str) -> Self {
+        self.context = Some(document.to_owned());
+        self
+    }
+
     fn leave_after(mut self, after: Duration) -> Self {
         self.leave_after = Some(after);
         self
@@ -420,7 +435,7 @@ impl Harness {
             session_id: SESSION.into(),
             transport: self.transport,
             system: "You are a test assistant.".into(),
-            context_document: None,
+            context_document: self.context,
             history: self.history,
             user: UserEntry {
                 message_id: "m1".into(),
@@ -433,6 +448,7 @@ impl Harness {
             lexicon: Lexicon::default(),
         };
         *self.journal.turn.lock().unwrap() = Some(cancel.clone());
+        let journal = self.journal.clone();
         let channels = TurnChannels {
             frames: FrameSink::new(sender, Duration::from_secs(5)),
             cancel: cancel.clone(),
@@ -480,6 +496,11 @@ impl Harness {
         for answer in answers {
             assert_eq!(answer.await.unwrap(), Resolution::Delivered);
         }
+        // What a process that died at any moment would have left behind is a whole transcript.
+        for (index, checkpoint) in journal.checkpoints.lock().unwrap().iter().enumerate() {
+            assert_whole(checkpoint, &format!("checkpoint {}", index + 1));
+        }
+        assert_whole(&outcome.entries, "the committed entries");
         // The host's terminal frame, once the outcome is committed.
         frames.push(Frame::Finish {
             reason: outcome.end.finish_reason(),
@@ -829,6 +850,43 @@ fn filler(exchanges: usize, bytes: usize) -> Vec<Entry> {
         .collect()
 }
 
+/// Every call in `entries` has exactly one result, and every result answers a call before it.
+fn assert_whole(entries: &[Entry], what: &str) {
+    let mut open: Vec<&str> = Vec::new();
+    let mut answered: Vec<&str> = Vec::new();
+    for entry in entries {
+        match entry {
+            Entry::Assistant(round) => {
+                open.extend(round.tool_calls().map(|call| call.call_id.as_str()))
+            }
+            Entry::ToolResult(result) => {
+                let call = result.call_id.as_str();
+                assert!(
+                    open.contains(&call),
+                    "{what}: a result for no call ({call})"
+                );
+                assert!(!answered.contains(&call), "{what}: two results for {call}");
+                answered.push(call);
+            }
+            Entry::User(_) => {}
+        }
+    }
+    for call in open {
+        assert!(answered.contains(&call), "{what}: {call} has no result");
+    }
+}
+
+/// The outcomes a checkpoint records, by tool name, in order.
+fn outcomes(entries: &[Entry]) -> Vec<(&str, ToolOutcome)> {
+    entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::ToolResult(result) => Some((result.name.as_str(), result.outcome)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn is_text_delta(frame: &Frame) -> bool {
     matches!(frame, Frame::TextDelta { .. })
 }
@@ -1043,6 +1101,199 @@ async fn an_unrecordable_intent_stops_the_turn_before_the_side_effect() {
 }
 
 #[tokio::test]
+async fn every_checkpoint_of_a_multi_call_round_answers_every_call() {
+    let journal = Arc::new(Journal::default());
+    let model = Scripted::rounds(vec![
+        vec![
+            call("k1", "save_a", json!({})),
+            call("k2", "save_b", json!({})),
+            done(100, 5),
+        ],
+        vec![text("Saved both."), done(120, 5)],
+    ]);
+    let run = Harness::new(model)
+        .tools(
+            ToolSet::new()
+                .tool(Probe::new("save_a", ToolEffect::Mutating))
+                .tool(Probe::new("save_b", ToolEffect::Mutating)),
+        )
+        .journal(journal.clone())
+        .run()
+        .await;
+    assert_eq!(
+        run.results(),
+        [
+            ("save_a", ToolOutcome::Succeeded),
+            ("save_b", ToolOutcome::Succeeded)
+        ]
+    );
+    // What each moment of the round left durable: the call running is result-unknown, the ones
+    // not reached yet never ran — until a later checkpoint says what happened.
+    let checkpoints = journal.checkpoints.lock().unwrap();
+    let rounds: Vec<Vec<(&str, ToolOutcome)>> = checkpoints
+        .iter()
+        .map(|checkpoint| outcomes(checkpoint))
+        .collect();
+    assert_eq!(
+        rounds,
+        [
+            vec![],
+            vec![
+                ("save_a", ToolOutcome::Unknown),
+                ("save_b", ToolOutcome::NotExecuted)
+            ],
+            vec![
+                ("save_a", ToolOutcome::Succeeded),
+                ("save_b", ToolOutcome::NotExecuted)
+            ],
+            vec![
+                ("save_a", ToolOutcome::Succeeded),
+                ("save_b", ToolOutcome::Unknown)
+            ],
+            vec![
+                ("save_a", ToolOutcome::Succeeded),
+                ("save_b", ToolOutcome::Succeeded)
+            ],
+        ]
+    );
+    // A process that died mid-round leaves a transcript the next request replays as-is: every
+    // call the provider sees is answered.
+    let survived = &checkpoints[1];
+    let messages = replay(&ReplayInput {
+        system: "",
+        fold: None,
+        tail: survived,
+        turn_start: survived.len(),
+        native_from: survived.len(),
+        context_document: None,
+        target: ReplayTarget {
+            kind: ProviderKind::Deepseek,
+            model: "test-model",
+            vision: false,
+        },
+        max_tool_output_bytes: 1_000,
+    });
+    let results = messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::User { content } => Some(content.iter()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|part| matches!(part, rig::message::UserContent::ToolResult(_)))
+        .count();
+    assert_eq!(results, 2);
+}
+
+/// A state-changing tool that emits `data` frames — enough to fill a small frame buffer.
+struct Chatty {
+    name: &'static str,
+    frames: usize,
+    ran: Arc<Mutex<Vec<&'static str>>>,
+}
+
+#[async_trait]
+impl Tool for Chatty {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn description(&self) -> &str {
+        "Reports progress."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::Mutating
+    }
+
+    async fn call(&self, _input: Value, context: &ToolContext) -> Value {
+        self.ran.lock().unwrap().push(self.name);
+        for step in 0..self.frames {
+            context.emit_data("progress", json!({ "step": step })).await;
+        }
+        json!({ "ok": true })
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_stops_reading_mid_round_gets_no_further_call() {
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let tools = ToolSet::new()
+        .tool(Chatty {
+            name: "first",
+            frames: 8,
+            ran: ran.clone(),
+        })
+        .tool(Chatty {
+            name: "second",
+            frames: 0,
+            ran: ran.clone(),
+        });
+    let model = Scripted::rounds(vec![vec![
+        call("k1", "first", json!({})),
+        call("k2", "second", json!({})),
+        done(100, 5),
+    ]]);
+    // A reader that keeps its end open but stops reading once both calls are announced.
+    let (sender, mut receiver) = mpsc::channel(4);
+    let journal = Arc::new(Journal::default());
+    let turn = tokio::spawn(run_turn(
+        TurnRequest {
+            session_id: SESSION.into(),
+            transport: Transport::from_model(
+                ProviderKind::Deepseek,
+                "test-model",
+                profile(200_000),
+                model,
+            ),
+            system: String::new(),
+            context_document: None,
+            history: History::default(),
+            user: UserEntry {
+                message_id: "m1".into(),
+                content: vec![UserContent::Text { text: "go".into() }],
+            },
+            tools,
+            active_groups: Vec::new(),
+            policy: policy(),
+            directives: SummaryDirectives::default(),
+            lexicon: Lexicon::default(),
+        },
+        TurnChannels {
+            frames: FrameSink::new(sender, Duration::from_millis(10)),
+            cancel: TurnCancel::new(),
+            journal: journal.clone(),
+            broker: Arc::new(InteractionBroker::new()),
+        },
+    ));
+    let mut announced = 0;
+    while announced < 2 {
+        if let Some(Frame::ToolInputAvailable { .. }) = receiver.recv().await {
+            announced += 1;
+        }
+    }
+    let outcome = turn.await.expect("a turn never panics");
+    drop(receiver);
+    // The call that was running when the reader stalled settles; the next one never starts.
+    assert_eq!(*ran.lock().unwrap(), ["first"]);
+    assert_eq!(
+        outcome.end,
+        TurnEnd::Interrupted(InterruptReason::ClientGone)
+    );
+    assert_eq!(
+        outcomes(&outcome.entries),
+        [
+            ("first", ToolOutcome::Succeeded),
+            ("second", ToolOutcome::NotExecuted)
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_superseded_checkpoint_stops_the_turn() {
     let model = Scripted::rounds(vec![
         vec![call("k1", "list_notes", json!({})), done(100, 5)],
@@ -1101,6 +1352,11 @@ async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs(
         assert_eq!(card.0, InteractionKind::Approval);
         assert_eq!(card.1, run.result("save_note").call_id);
         assert!(run.kinds().contains(&"interaction_resolved"));
+        // The card was journaled while it waited, and cleared once answered.
+        let parks = journal.parks.lock().unwrap();
+        assert!(
+            matches!(parks.as_slice(), [Some(parked), None] if parked.kind == InteractionKind::Approval)
+        );
     }
 }
 
@@ -1678,6 +1934,64 @@ async fn a_fold_inside_the_turn_leaves_every_later_checkpoint_whole() {
         );
     }
     assert!(matches!(run.outcome.entries.first(), Some(Entry::User(_))));
+}
+
+#[tokio::test]
+async fn a_small_window_folds_a_history_larger_than_itself() {
+    // Ten 1K-token entries against an 8K window: the policy's 20K of recent context would keep
+    // all of it — the budget comes from the window instead.
+    let model = Scripted::rounds(vec![vec![text("fits"), done(3_000, 5)]])
+        .summaries(vec![MockTurn::text("the memo")]);
+    let summaries = model.complete.clone();
+    let run = Harness::on(ProviderKind::Deepseek, model, 8_192)
+        .history(filler(5, 4_000))
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert_eq!(run.outcome.folds.len(), 1);
+    // The memo was asked for within a quarter of the room the window leaves, and the summary
+    // request fits the window beside it.
+    let request = summaries.requests().pop().expect("a summary request");
+    let cap = request.max_tokens.expect("the memo has a ceiling");
+    assert!(cap <= (8_192 - 2_048) / 4, "{cap}");
+    let prompt: u64 = request
+        .chat_history
+        .iter()
+        .map(|message| serde_json::to_string(message).unwrap().len() as u64 / 4)
+        .sum();
+    assert!(prompt + cap <= 8_192, "{prompt} + {cap}");
+}
+
+#[tokio::test]
+async fn the_context_document_outlives_a_fold_that_takes_the_turns_message() {
+    // The first round's report fills the window; the fold before the second round takes the
+    // turn's user message — which carried the context document — out of the context.
+    let model = Scripted::rounds(vec![
+        vec![call("c1", "save", json!({})), done(990_000, 5)],
+        vec![text("saved"), done(100, 5)],
+    ])
+    .summaries(vec![MockTurn::text("the memo")]);
+    let requests = model.stream.clone();
+    let mut policy = policy();
+    policy.compaction.keep_recent_tokens = 1;
+    let run = Harness::on(ProviderKind::Deepseek, model, 1_000_000)
+        .tools(ToolSet::new().tool(Probe::new("save", ToolEffect::Mutating)))
+        .context("<environment>page=notes</environment>")
+        .policy(policy)
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert_eq!(run.outcome.folds.len(), 1);
+    let requests = requests.requests();
+    assert_eq!(requests.len(), 2);
+    for (index, request) in requests.iter().enumerate() {
+        assert!(
+            format!("{:?}", request.chat_history).contains("page=notes"),
+            "request {index} lost the context document"
+        );
+    }
+    // Still never persisted.
+    assert!(!format!("{:?}", run.outcome.entries).contains("page=notes"));
 }
 
 #[tokio::test]

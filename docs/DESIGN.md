@@ -1,6 +1,6 @@
 # drawboy — Design record
 
-**Status: implemented (2026-09, protocol v2).** drawboy is an embeddable AI-assistant framework
+**Status: implemented (2026-09, protocol v3).** drawboy is an embeddable AI-assistant framework
 extracted from the Heddle integration platform's production assistant: the same durability
 invariants, interaction machinery, context management, and UI — with every Heddle-specific
 assumption replaced by a host seam, and (since v2) its own tool loop and transcript instead of
@@ -75,9 +75,12 @@ host's offline model and the playground's scenario director.
   `<think>` splitting per model profile), and runs the round's calls in order — prepare
   arguments → validate against the schema → park for approval → checkpoint the intent (mutating
   tools) → execute under a budget that excludes this call's park → record the capped result →
-  checkpoint. Retries happen only before a round produced output; a first-round context overflow
-  folds and retries once. Cancellation is a token (the user, a successor, the client leaving, the
-  server shutting down).
+  checkpoint. Every checkpoint is a whole transcript: the round's calls not run yet carry a
+  not-executed placeholder until a later checkpoint replaces it. Retries happen only before a
+  round produced output; a context overflow folds and retries once. Folds are sized from the
+  model's window (the recent context kept, the memo, and the summarizer's own request), so a small
+  window folds as surely as a large one. Cancellation is a token (the user, a successor, the
+  client leaving — a reader that stopped reading counts, for good — the server shutting down).
 - **The transcript** is drawboy's own, versioned per entry (`ENTRY_FORMAT`): a user entry, one
   assistant entry per round (content in stream order, its end — stop, length, content filter, or
   an interruption with its cause), and one tool-result entry per call (outcome, output, data
@@ -108,6 +111,8 @@ pub trait SessionStore: Send + Sync {
     async fn claim(&self, request: &ClaimRequest) -> Result<ClaimOutcome, StoreError>;
     async fn renew(&self, lease: &Lease, duration: Duration) -> Result<LeaseStatus, StoreError>;
     async fn checkpoint(&self, lease: &Lease, base: u32, entries: &[StoredEntry]) -> Result<LeaseStatus, StoreError>;
+    /// The card the running turn waits on (`None`: none) — what every replica checks answers against.
+    async fn park(&self, lease: &Lease, interaction: Option<&ParkedInteraction>) -> Result<LeaseStatus, StoreError>;
     async fn complete(&self, lease: &Lease, commit: &TurnCommit) -> Result<CompleteOutcome, StoreError>;
     async fn release(&self, lease: &Lease) -> Result<LeaseStatus, StoreError>;
     async fn request_cancel(&self, owner: &Principal, session_id: &str) -> Result<CancelOutcome, StoreError>;
@@ -128,6 +133,9 @@ pub trait SessionStore: Send + Sync {
 - **checkpoint** replaces the rows from the turn's `base` on — each checkpoint supersedes the
   turn's previous one — and a crashed turn's last checkpoint simply stands (every checkpoint is
   coherent: each call it records has a result).
+- **park** records the card the running turn waits on, fenced like a checkpoint, before the card
+  is announced; `SessionMeta::parked` reads it back while the turn runs, and a claim, a commit, or
+  a release clears it. An answer is checked against it on whichever replica it lands.
 - **complete** is the single exit: entries, folds, occupancy (with its source), tool groups, and
   the lease release in one fenced write — `Committed`, `AlreadyCommitted` (a replay of a landed
   commit, recognized by the last committed token), or `Superseded`.
@@ -141,11 +149,17 @@ pub trait ProviderStore: Send + Sync {
     async fn set_state(&self, state: &AssistantState) -> Result<(), StoreError>;
     async fn list(&self) -> Result<Vec<ProviderRecord>, StoreError>;
     async fn get(&self, provider: &str) -> Result<Option<ProviderRecord>, StoreError>;
-    async fn put(&self, provider: &str, update: &ProviderUpdate) -> Result<ProviderRecord, StoreError>;
+    /// `KeyUpdate::Keep { base_url }` keeps the key only while it is stored with that endpoint
+    /// (`PutOutcome::Moved` otherwise); the update's measured offered models take their facts.
+    async fn put(&self, provider: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError>;
+    /// Initialize from the environment only while no state is stored — atomically; a state stored
+    /// meanwhile wins (`Adoption::Declined`) and nothing is written.
+    async fn adopt(&self, provider: &str, update: &ProviderUpdate, state: &AssistantState) -> Result<Adoption, StoreError>;
     /// Also clears the active pointer when it named the provider, and withdraws its offered models.
     async fn delete(&self, provider: &str) -> Result<bool, StoreError>;
     async fn offered(&self) -> Result<Vec<OfferedModel>, StoreError>;          // in order
-    /// Whole-list replace: every entry names a stored provider, each (provider, model) once.
+    /// Whole-list replace: every entry names a stored provider, each (provider, model) once;
+    /// concurrent replacements serialize.
     async fn set_offered(&self, models: &[OfferedModel]) -> Result<(), StoreError>;
 }
 
@@ -169,7 +183,8 @@ pub trait Relay: Send + Sync + 'static {
     /// Take recorded answers for locally parked cards (each is taken at most once).
     async fn take_answers(&self, interaction_ids: &[String]) -> Result<Vec<RelayedAnswer>, StoreError>;
     async fn publish_cancel(&self, session_id: &str) -> Result<Published, StoreError>;
-    /// Deliver the other replicas' signals; after every (re)connect call `RelaySink::resync`.
+    /// Deliver the other replicas' signals; after every (re)connect call `RelaySink::resync`
+    /// (the runtime also resyncs the parked cards every `renew_every`: signals are wakeups).
     fn listen(&self, sink: RelaySink);
 }
 
@@ -182,7 +197,11 @@ pub trait UsageRecorder: Send + Sync {
 `ProviderRecord` carries the key as entered (never returned by any API), the model, the base URL,
 and `ModelSettings` (the operator's window/vision/effort overrides plus the provider's measured
 `ModelFacts`). An `OfferedModel` is a model users may choose beside the default: its provider, the
-model id, the label users see, and the `ModelFacts` measured when the list was saved. `LocalRelay` and `NoUsage` are the single-replica / no-accounting defaults.
+model id, the label users see, and the `ModelFacts` measured at the endpoint it records
+(`measured_at`) — used only while its provider still runs there; a save that moves the provider
+measures its offered models again. A stored key stays bound to its endpoint through concurrent
+saves: a save keeps the key only by naming the endpoint it found it with, and the store compares
+atomically. `LocalRelay` and `NoUsage` are the single-replica / no-accounting defaults.
 
 ## 5. The host seam
 
@@ -222,8 +241,13 @@ let assistant = Assistant::builder(host)
 let app = Router::new()
     .nest("/assistant", drawboy_axum::chat_router(assistant.clone()).layer(user_auth))
     .nest("/assistant/admin", drawboy_axum::admin_router(assistant.clone()).layer(operator_auth));
-// on shutdown:
-assistant.shutdown(Duration::from_secs(10)).await;
+// on shutdown — the running turns end (and commit) first, so their streams let the drain finish:
+axum::serve(listener, app)
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        assistant.shutdown(Duration::from_secs(10)).await;
+    })
+    .await?;
 ```
 
 The host's user middleware puts a `Principal` on each chat request as an extension; a request
@@ -258,7 +282,8 @@ without one is refused (`401`) — a missing middleware fails closed.
    record). The engine's tests assert frames reduce to exactly the derived messages on every run;
    the recorded fixtures assert the TypeScript reducer agrees.
 7. **Interaction parks are unbounded but accounted.** A human decision has no deadline; parked
-   time is not charged to the tool's runtime budget; a park ends when the client leaves.
+   time is not charged to the tool's runtime budget; a park ends when the client leaves. A card
+   is journaled before it is announced, so every replica gives an answer the same verdict.
 
 ## 7. Frontend stack constitution
 
@@ -361,7 +386,11 @@ turn never existed — roll back) from a gateway's `5xx` (unknown — read the s
 
 **Clients mint new session ids.** A send whose answer is lost is reconcilable only if the client
 knows which session to read; minting the id client-side makes the first message of a
-conversation as recoverable as any other.
+conversation as recoverable as any other. The session's latest ids settle most lost sends; when
+another turn followed the send, the client asks for its message by id
+(`GET /sessions/{id}/messages/{message_id}`) — a later message proves nothing about an earlier
+one, and a send is rolled back (its text handed back for resending) only on the record's word
+that it was never recorded.
 
 **Opaque string ids.** Every resource id is a string compared by equality; client-supplied ids are
 bounded at the boundary. The fencing token stays a `Uuid` — an internal credential.

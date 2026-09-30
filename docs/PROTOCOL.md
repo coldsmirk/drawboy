@@ -1,4 +1,4 @@
-# drawboy wire protocol — v2
+# drawboy wire protocol — v3
 
 **Status: current.** This document is the versioned contract between a drawboy server
 (`drawboy-axum` over `drawboy-host`) and a drawboy client (`@coldsmirk/drawboy-core`). Every frame
@@ -27,7 +27,7 @@ silently. Regenerate deliberately with `UPDATE_PROTOCOL_FIXTURES=1 cargo test`.
 - Every frame is a JSON object with a snake_case **`type` tag**. A client skips a frame whose type
   it does not know (forward compatibility), and a frame missing a field its type requires
   (§3); it ignores unknown fields on a known frame.
-- **Every response carries `x-drawboy-protocol: 2`** — the stream, every JSON answer, and every
+- **Every response carries `x-drawboy-protocol: 3`** — the stream, every JSON answer, and every
   error. A client that sees another version warns once. Because drawboy's own refusals carry the
   header, a client tells them apart from a gateway's (§7.2 refusals).
 - Exactly one **`finish`** frame terminates every stream that reached the turn at all —
@@ -233,7 +233,9 @@ shapes (anything else is `422`, as is an answer of the other card kind). The ans
 most **6 000 bytes** (UTF-8) — it travels through the relay. `200 {"delivery": "delivered"}`: the
 card waited on this replica; `200 {"delivery": "relayed"}`: it was handed to the replica running
 the turn. `409 stale_interaction`: no card with this id waits (answered already, or its turn
-ended). The acknowledgement that counts is on the stream — `interaction_resolved`, then the call's
+ended). The running turn records the card it waits on before announcing it, so every replica
+checks an answer against the same record: the verdicts are the same wherever the answer lands.
+The acknowledgement that counts is on the stream — `interaction_resolved`, then the call's
 outcome.
 
 ## 6. `UiMessage` — the one message shape
@@ -297,7 +299,7 @@ with a conventional status. `code` is stable and machine-readable; `message` is 
 | `400` / `415` | `invalid_request` (malformed JSON), `unsupported_media_type` |
 | `401` | `unauthenticated` — no principal on a chat request |
 | `404` | `not_found` |
-| `409` | `session_busy`, `stale_interaction`, `memory_full`, `model_unavailable` (a model that is not offered — any longer) |
+| `409` | `session_busy`, `stale_interaction`, `memory_full`, `model_unavailable` (a model that is not offered — any longer), `config_conflict` (a provider save that raced another one — §7.5) |
 | `413` | `payload_too_large` |
 | `422` | `invalid_request` — validation (limits, ids, unknown fields, answer shapes) |
 | `500` | `internal`, `storage_error`, `unreadable_session` (a transcript this server version cannot read) |
@@ -326,11 +328,14 @@ with a conventional status. `code` is stable and machine-readable; `message` is 
   was, or was withdrawn after the client read the status — is `409 model_unavailable`, and the
   client reads the status again. Absent, the turn runs on the default.
 - Attachments must be PNG, JPEG, WebP, or GIF whose bytes match the declared type, and the model
-  the turn runs on must accept images.
+  the turn runs on must accept images. Every image of the message reaches the model; only earlier
+  messages' images beyond the newest few are left out of later requests.
 - <a id="send-identity"></a>**Send identity.** The message id is recorded with the turn and echoed
   by the session detail: `turn_message_id` while the turn runs, `last_message_id` once the message
   is durably recorded. A client whose send got no answer reads the session and compares ids —
-  never text — before deciding the send was lost.
+  never text — before deciding the send was lost; when neither names its message (another tab's
+  turn may have followed it), it asks `GET /sessions/{id}/messages/{message_id}` (§7.3): only a
+  `404` there says the message was never recorded.
 - **Refusals** happen before the turn exists — nothing of it is recorded (the turn's first act,
   once its stream has started, is to record the message) — and carry the protocol header: `401`,
   `404`, `409 session_busy` (a turn, or a manual compaction, holds the session), `409
@@ -342,7 +347,8 @@ with a conventional status. `code` is stable and machine-readable; `message` is 
 | route | answer |
 | --- | --- |
 | `GET /sessions?limit=&cursor=` | `{"sessions": [{id, title, turn_active, created_at, updated_at}], "next_cursor": string \| null}` — the caller's sessions, most recently active first. `limit` defaults to 50 (at most `max_page`); `next_cursor` is opaque. |
-| `GET /sessions/{id}?since=` | `{id, title, created_at, updated_at, length, since, turn_active, turn_message_id, last_message_id, model, messages: UiMessage[], context: {tokens, window, source}}`. `since` (a `turn_start` position, default `0`) reads the transcript from that turn on; any other position is `422`. `length` counts the entries recorded — a running turn's checkpoints included. `model` is the id of the model the latest reply the read holds ran on — whether or not it is still offered; `null` when the read holds no reply: a client opening the conversation picks it again while it is offered. |
+| `GET /sessions/{id}?since=` | `{id, title, created_at, updated_at, length, since, turn_active, turn_message_id, last_message_id, model, messages: UiMessage[], context: {tokens, window, source}}`. `since` (a `turn_start` position, default `0`) reads the transcript from that turn on; any other position is `422`. `length` counts the entries recorded — a running turn's checkpoints included (each one whole: a call the turn has not run yet reads as not executed until a later checkpoint says otherwise). `model` is the id of the model the latest reply the read holds ran on — whether or not it is still offered; `null` when the read holds no reply: a client opening the conversation picks it again while it is offered. |
+| `GET /sessions/{id}/messages/{message_id}` | `{"position": number}` — where the user message was recorded; `404` when the session does not hold it (or there is no such session). |
 | `DELETE /sessions/{id}` | `204`; `409 session_busy` while a turn runs. |
 | `POST /sessions/{id}/compact` | Fold the context now: `{compacted, mode, memo, context}` — `compacted: false` (nothing to fold) with `mode`/`memo` `null`. `409` while a turn runs. An optional JSON body `{"model": string}` names the model the fold is sized for (and that writes the memo) — the one the session's next turn runs on; without one (no body, or no `model`), the default. `409 model_unavailable` when it is not offered. |
 | `POST /sessions/{id}/cancel` | Body `{"message_id": string}`: the turn to stop, named by the message that started it (the send's own id, or `turn_message_id` for a turn the client watches). Stops that turn on whichever replica runs it: `{"status": "requested"}`, or `{"status": "idle"}` when it does not run — it ended, or another turn runs now: a late stop never stops the next turn. The turn ends with `abort: cancelled`. A client stopping a send whose `turn_start` has not arrived keeps reading and sends the cancel once it has — a dropped stream reads as a client that left (`client_gone`), not a stop. |
@@ -372,13 +378,14 @@ its window. While the assistant is off, `enabled` is `false`, `models` empty, an
 
 Several providers side by side, one active: its configured model is the deployment's default.
 Beside it the operator may offer users more models, each riding a configured provider — that
-provider's endpoint, key, and settings, with the model's own facts measured when the list is
-saved. API keys never leave the server — reads carry `has_api_key` only.
+provider's endpoint, key, and settings, with the model's own facts measured at that endpoint
+when the list is saved — and again when a save moves the provider to another endpoint (facts from
+another endpoint are not used). API keys never leave the server — reads carry `has_api_key` only.
 
 | route | behavior |
 | --- | --- |
 | `GET /config` | `{providers: [ProviderInfo], enabled, active, configs: {<provider>: ProviderConfig}, offered: [OfferedModel]}`. `ProviderInfo` = `{id, label, default_model, requires_api_key, default_context_window, local, probes}`; `ProviderConfig` = `{model, base_url, context_window, vision, reasoning_effort, has_api_key, profile}`, `profile` being the resolved model profile (window, max output, vision, reasoning, effort levels, pricing, source); `OfferedModel` = `{id, provider, model, label, profile}`, in the operator's order. |
-| `PUT /config` | Save one provider (`ProviderDraft`); saving measures the model's facts at the provider where it reports them (`probes`). Answers the `GET /config` shape, plus `probe_error` when measuring failed (the save stands). |
+| `PUT /config` | Save one provider (`ProviderDraft`); saving measures the model's facts at the provider where it reports them (`probes`) — and those of the models offered on it, when the save moves it to another endpoint. Answers the `GET /config` shape, plus `probe_error` when measuring failed (the save stands). `409 config_conflict` when a save keeping the stored key finds the provider moved by another save meanwhile: nothing was written. |
 | `PUT /config/state` | `{enabled?, active?}` — the switch and the active provider. |
 | `PUT /config/offered` | `{"models": [{provider, model, label?}]}` — replace the models offered to users beside the default, in order; `[]` offers the default alone. Each names a configured provider that has its key (where it needs one), once; an absent or empty `label` is the model id. Saving measures each model's facts at its provider where it reports them. Answers the `GET /config` shape, plus `probe_error` when measuring failed (the save stands). |
 | `DELETE /config/providers/{provider}` | Remove one provider's configuration — and the models offered on it. |
@@ -426,7 +433,8 @@ base64-encoded); every other route accepts 64 KiB.
 ## 9. Evolution, and what is deliberately absent
 
 - **Versioning.** Additive changes (a new frame kind, a new optional field, a new code) keep the
-  version: clients skip what they do not know. A change that alters or removes a shape bumps it.
+  version: clients skip what they do not know. A change that alters or removes a shape bumps it
+  (v3: `GET /status` lists the models users choose among instead of one model).
 - **Client-executed tools**: never. Tools run server-side under the record-before-execute
   invariant.
 - **Client-owned history**: never (§2).
