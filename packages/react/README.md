@@ -44,9 +44,16 @@ import "@coldsmirk/drawboy-react/styles.css";
 - **Model output is untrusted.** By default remote images do not load (each renders as a link the
   user may open — a prompt-injected image URL would otherwise leak data without a click); links
   open in a new tab without the opener or the referrer; `$$…$$` is math (single dollars are
-  currency); an `html` fence runs only on request, sandboxed — no access to the page, no fetches —
-  and a preview that navigates away is closed.
-  `markdown.allowImage` admits images you trust.
+  currency); a `mermaid` diagram that would load something as it renders (an image shape, an actor
+  icon, a tag in a label, a `url()` in its styles) shows its source and renders only on request
+  once its message is finished — its requests then carry the page's referrer policy, as mermaid
+  sets none per image — and no diagram brings CSS, theme variables, or fonts of its own; an
+  `html` fence runs only on request, sandboxed — no access to the page, no fetches — and a
+  preview whose frame navigates away is closed (unseen, when the navigation cuts the preview's
+  own load short).
+  `markdown.allowImage` admits images you trust. A Content-Security-Policy stays the
+  platform-level guarantee: `img-src` for what loads, `frame-src` for where a preview can
+  navigate (the preview itself is `srcdoc`, which `frame-src` leaves alone).
 - **Models**: the composer names the model the next message goes to. When the operator offers
   more than one (`PUT /config/offered`), it becomes a menu the user picks from; the pick holds for
   the view, and opening a conversation picks the model it last ran on. Image input and the

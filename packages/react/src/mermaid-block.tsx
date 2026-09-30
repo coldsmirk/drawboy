@@ -10,16 +10,27 @@
 // reaches the diagrams too. The render is view state: a diagram scrolled away and back shows at
 // once instead of rendering again, and a source that failed to render is not parsed again (a
 // library that failed to download is tried again — the next download may succeed).
+//
+// Model output is untrusted, and mermaid fetches while it renders (an image shape's picture, an
+// actor's icon, an `<img>` in a label, a `url()` in a style) — sanitizing the finished SVG would
+// be too late. So a source that could make the browser fetch anything (see mermaid-policy) does
+// not render by itself: it shows its source, says why, and renders once the reader asks — a
+// choice kept as view state, like the render. Every render also runs under mermaid's `secure`
+// list extended to the keys that carry CSS or label markup, so a diagram's directives and front
+// matter cannot bring a stylesheet, theme variables, fonts, a label-HTML switch, or a sanitizer
+// configuration of their own. The host's Content-Security-Policy (`img-src`) stays the
+// platform-level guarantee.
 
 import type mermaidDefault from "mermaid";
 
 import { CodeHighlightControl } from "@mantine/code-highlight";
 import { ActionIcon, Text, Tooltip, useComputedColorScheme } from "@mantine/core";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { CodeBlock } from "./code-block";
 import { useAssistantLocale } from "./context";
 import { IconCode, IconEye } from "./icons";
+import { loadsExternalContent, SECURE_KEYS } from "./mermaid-policy";
 import { MermaidPreview } from "./mermaid-preview";
 import { useViewState } from "./view-state";
 
@@ -105,6 +116,10 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
   const [unavailable, setUnavailable] = useState(false);
   const [enlarged, setEnlarged] = useState(false);
   const [showSource, setShowSource] = useViewState("mermaid-source", false);
+  const [consented, setConsented] = useViewState("mermaid-consent", false);
+  const external = useMemo(() => loadsExternalContent(source), [source]);
+  // A source that could fetch as it renders waits for the reader's request.
+  const held = external && !consented;
   const rootRef = useRef<HTMLDivElement>(null);
   // Monotonic render sequence: only the newest attempt may publish (renders are async, and an
   // older, slower attempt must not overwrite a newer result).
@@ -116,7 +131,7 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
   const current = render?.source === source && render.scheme === scheme;
 
   useEffect(() => {
-    if (current) {
+    if (current || held) {
       return;
     }
 
@@ -147,6 +162,7 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
             startOnLoad: false,
             // Model output is semi-trusted: strict sanitizes tags and disables click handlers.
             securityLevel: "strict",
+            secure: SECURE_KEYS,
             // base is the only built-in theme that honors themeVariables.
             theme: "base",
             themeVariables: themeVariables(node, scheme)
@@ -182,7 +198,37 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
     }, live ? RENDER_DEBOUNCE_MS : 0);
 
     return () => clearTimeout(timer);
-  }, [current, source, scheme, elementId, live, setRender]);
+  }, [current, held, source, scheme, elementId, live, setRender]);
+
+  if (held) {
+    return (
+      <div ref={rootRef} className="drawboy-mermaid">
+        <CodeBlock
+          labeled
+          code={source}
+          language="mermaid"
+          live={live}
+          // The reader agrees to a finished source: mid-stream, more of it is still to come.
+          controls={live
+            ? undefined
+            : [
+                <CodeHighlightControl
+                  key="render"
+                  aria-label={locale.mermaidRender}
+                  tooltipLabel={locale.mermaidRender}
+                  onClick={() => setConsented(true)}
+                >
+                  <IconEye size={16} />
+                </CodeHighlightControl>
+              ]}
+        />
+
+        <Text c="dimmed" mt={6} size="xs">
+          {locale.mermaidExternal}
+        </Text>
+      </div>
+    );
+  }
 
   // Mid-stream, the last good diagram stands in for a half-written source; a settled source that
   // fails shows itself, never an earlier diagram.

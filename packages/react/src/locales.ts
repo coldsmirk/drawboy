@@ -123,6 +123,11 @@ export interface AssistantLocale {
   mermaidClosePreview: string;
   mermaidViewSource: string;
   mermaidViewDiagram: string;
+  /**
+   * A diagram that would load external content as it renders waits for the reader's request.
+   */
+  mermaidExternal: string;
+  mermaidRender: string;
   htmlPreview: string;
   htmlViewSource: string;
   htmlPreviewTitle: string;
@@ -271,6 +276,8 @@ export const en: AssistantLocale = {
   mermaidClosePreview: "Close preview",
   mermaidViewSource: "View source",
   mermaidViewDiagram: "View diagram",
+  mermaidExternal: "This diagram loads external content, so it renders only on request.",
+  mermaidRender: "Render diagram",
   htmlPreview: "Preview (sandboxed)",
   htmlViewSource: "View source",
   htmlPreviewTitle: "HTML preview",
@@ -428,6 +435,8 @@ export const zhCN: AssistantLocale = {
   mermaidClosePreview: "关闭预览",
   mermaidViewSource: "查看源码",
   mermaidViewDiagram: "查看图表",
+  mermaidExternal: "该图表会加载外部内容，仅在你请求时渲染。",
+  mermaidRender: "渲染图表",
   htmlPreview: "预览（沙箱）",
   htmlViewSource: "查看源码",
   htmlPreviewTitle: "HTML 预览",

@@ -470,8 +470,20 @@ demand, not in CI; their own tests script a mock and run offline.
 **Markdown is untrusted.** Model output can be prompt-injected: remote images never load unless
 the host allows them, links open in a new tab without the opener or the referrer, single-dollar
 math is off (currency), and HTML runs only on request, sandboxed (an opaque origin under a CSP
-that forbids fetching; a preview that navigates itself away is closed — no policy can forbid the
-navigation itself).
+that forbids fetching). That CSP cannot forbid the preview's frame navigating itself, so the
+panel shows only the preview's own document: its first script, gone before the snippet runs,
+posts a per-preview nonce on load; the frame stays hidden until a load is matched by it, and a
+load without it — or any load after it — closes the preview (a page opened after the preview's
+own load shows until its own load: no event reaches the panel sooner). Mermaid fetches while it
+renders (image shapes, actor icons, label `<img>`s, `url()`s in styles), so sanitizing its SVG
+afterwards is too late: a diagram is judged from its source first — conservatively, through
+mermaid's entity codes and the escapes between the source and the page — and one that could
+fetch renders only on request, once its message is finished (its requests carry the page's
+referrer policy: mermaid sets none per image); every render extends mermaid's `secure` keys, so
+a diagram's directives and front matter bring no CSS, theme variables, fonts, or label-HTML
+switch of their own. A host Content-Security-Policy remains the platform-level guarantee:
+`img-src` for what loads, `frame-src` for where a preview can navigate (`srcdoc` itself is
+exempt).
 
 **The mock provider ships as a library** (`drawboy::mock`, feature `mock-provider`): the engine's
 e2e harness, the example's offline model, and the playground's director. It speaks the DeepSeek

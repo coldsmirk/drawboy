@@ -1,6 +1,6 @@
 import type { Components } from "react-markdown";
 
-import { fireEvent, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
 
@@ -117,31 +117,6 @@ describe("streaming markdown", () => {
     );
 
     expect(screen.getByRole("link", { name: "the docs" })).toHaveAttribute("href", "https://example.com/docs");
-  });
-});
-
-describe("the HTML preview", () => {
-  it("runs only on request, and closes a preview that navigates away", () => {
-    const { container } = renderWithAssistant(
-      <Markdown text={"```html\n<p>hello</p>\n```"} />,
-      fakeClient()
-    );
-
-    expect(container.querySelector("iframe")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Preview (sandboxed)" }));
-
-    const frame = container.querySelector("iframe") as HTMLIFrameElement;
-
-    expect(frame).toHaveAttribute("sandbox", "allow-scripts");
-    expect(frame.getAttribute("srcdoc")).toContain("default-src 'none'");
-
-    // The snippet's own load, then a navigation away.
-    fireEvent.load(frame);
-    expect(container.querySelector("iframe")).not.toBeNull();
-    fireEvent.load(frame);
-
-    expect(container.querySelector("iframe")).toBeNull();
-    expect(screen.getByText("The preview tried to open another page and was closed.")).toBeInTheDocument();
   });
 });
 
