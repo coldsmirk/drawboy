@@ -13,6 +13,7 @@
 import type {
   AnswerResponse,
   AssistantStatus,
+  CancelRequest,
   CancelResponse,
   ChatAttachment,
   ChatRequest,
@@ -182,6 +183,12 @@ export interface AssistantClientState {
    */
   queue: QueuedMessage[];
   /**
+   * Messages handed back to the user, oldest first — withdrawn by a stop, rolled back after they
+   * were sent, or queued in a view that was left — until {@link AssistantClient.takeHandedBack}
+   * collects them (the composer puts them back in the draft).
+   */
+  handedBack: QueuedMessage[];
+  /**
    * The latest notice, until dismissed or the view changes.
    */
   notice: AssistantNotice | null;
@@ -226,6 +233,11 @@ export interface AssistantClientOptions {
    * notice a broken stream and commit the turn); a watch doubles it up to eight seconds.
    */
   reconcilePauseMs?: number;
+  /**
+   * How long a stop pressed before the server started the turn waits for the `turn_start` that
+   * names the turn before the request is dropped after all (three seconds by default).
+   */
+  cancelGraceMs?: number;
 }
 
 export interface AssistantClient {
@@ -240,10 +252,14 @@ export interface AssistantClient {
    */
   dequeue: (id: string) => void;
   /**
-   * Stop the running turn, wherever it runs (the server records it as cancelled). Resolves to
-   * the queued messages it withdrew, for the UI to hand back to the user.
+   * Stop the running turn, wherever it runs (the server records it as cancelled). The queued
+   * messages are withdrawn at once, into `handedBack`.
    */
-  cancel: () => Promise<QueuedMessage[]>;
+  cancel: () => Promise<void>;
+  /**
+   * Collect the messages handed back to the user, leaving none.
+   */
+  takeHandedBack: () => QueuedMessage[];
   /**
    * An empty view for a new conversation.
    */
@@ -298,6 +314,7 @@ const INITIAL_STATE: AssistantClientState = {
   retry: null,
   cancelling: false,
   queue: [],
+  handedBack: [],
   notice: null,
   assistant: null
 };
@@ -313,19 +330,33 @@ const RECONCILE_ATTEMPTS = 3;
 const MAX_WATCH_PAUSE_MS = 8000;
 
 /**
+ * How long a stop pressed before the server started the turn waits for its `turn_start` (the
+ * cancel travels once the turn is named) before the request is dropped after all.
+ */
+const CANCEL_GRACE_MS = 3000;
+
+/**
  * The running turn's handle.
  */
 interface RunningTurn {
   controller: AbortController;
   sessionId: string;
   /**
+   * The send's id: the turn's name in a cancel.
+   */
+  messageId: string;
+  /**
    * The server started the turn (`turn_start` arrived).
    */
   started: boolean;
   /**
-   * The user cancelled the send before the server started it.
+   * The user stopped the send before the server started it: the cancel waits for `turn_start`.
    */
   cancelled: boolean;
+  /**
+   * Drops the request when `turn_start` keeps the cancel waiting too long.
+   */
+  grace?: ReturnType<typeof setTimeout>;
 }
 
 /**
@@ -400,10 +431,16 @@ export function createAssistantClient(
   options: AssistantClientOptions = {}
 ): AssistantClient {
   const reconcilePause = options.reconcilePauseMs ?? 800;
+  const cancelGrace = options.cancelGraceMs ?? CANCEL_GRACE_MS;
   let state = INITIAL_STATE;
   const listeners = new Set<() => void>();
   const frameListeners = new Set<(entry: FrameLogEntry) => void>();
   let running: RunningTurn | null = null;
+  // The turn the view watches run without its stream, by the message that started it (what a
+  // stop names).
+  let observed: string | null = null;
+  // Cuts the watch's pause short: a stop wants the watched turn's end read now.
+  let wakeWatch: (() => void) | null = null;
   let warnedProtocol = false;
   // The view's generation: bumped by every view change, so late async results can tell they
   // belong to a view that is gone.
@@ -417,18 +454,43 @@ export function createAssistantClient(
     }
   }
 
+  // Hand messages back to the user (the composer restores them).
+  function handBack(messages: QueuedMessage[]): void {
+    if (messages.length > 0) {
+      setState({ handedBack: [...state.handedBack, ...messages] });
+    }
+  }
+
+  // The watch's pause; resolves whether a stop cut it short.
+  function watchPause(ms: number): Promise<boolean> {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        wakeWatch = null;
+        resolve(false);
+      }, ms);
+
+      wakeWatch = () => {
+        clearTimeout(timer);
+        wakeWatch = null;
+        resolve(true);
+      };
+    });
+  }
+
   function logFrame(entry: FrameLogEntry): void {
     for (const listener of frameListeners) {
       isolate(() => listener(entry));
     }
   }
 
-  // A fresh view, keeping what outlives views.
+  // A fresh view, keeping what outlives views: what was queued in the old one goes back to the
+  // user rather than out into the new one.
   function viewReset(): AssistantClientState {
     return {
       ...INITIAL_STATE,
       compactingSession: state.compactingSession,
-      assistant: state.assistant
+      assistant: state.assistant,
+      handedBack: [...state.handedBack, ...state.queue]
     };
   }
 
@@ -488,8 +550,8 @@ export function createAssistantClient(
   }
 
   function invalidate(id: string): void {
-    adapters.sessionCache?.invalidateSession(id);
-    adapters.sessionCache?.invalidateSessions();
+    isolate(() => adapters.sessionCache?.invalidateSession(id));
+    isolate(() => adapters.sessionCache?.invalidateSessions());
   }
 
   // One frame's effect on the client state besides the messages.
@@ -500,6 +562,12 @@ export function createAssistantClient(
           // The server's word on which session the turn runs in.
           running.started = true;
           running.sessionId = frame.session_id;
+
+          if (running.cancelled) {
+            // A stop pressed before the server started the turn: now it has a name.
+            clearTimeout(running.grace);
+            void deliverCancel(running, frame.session_id, running.messageId);
+          }
         }
 
         setState({ status: "streaming", sessionId: frame.session_id });
@@ -736,6 +804,8 @@ export function createAssistantClient(
           setState({ messages: detail.messages, usage: usageOf(detail.context) ?? state.usage });
         }
 
+        observed = detail.turn_active ? detail.turn_message_id : null;
+
         return detail.turn_active ? "running" : "settled";
       } catch {
         // Unreachable still: read again within the budget.
@@ -755,7 +825,7 @@ export function createAssistantClient(
     let pause = reconcilePause;
 
     for (;;) {
-      await sleep(pause);
+      const woken = await watchPause(pause);
 
       if (generation !== view) {
         return;
@@ -769,6 +839,7 @@ export function createAssistantClient(
         }
 
         if (!detail.turn_active) {
+          observed = null;
           setState({
             status: "idle",
             cancelling: false,
@@ -778,10 +849,13 @@ export function createAssistantClient(
 
           return;
         }
+
+        observed = detail.turn_message_id;
       } catch (error) {
         if (error instanceof TransportError && [401, 403, 404].includes(error.status)) {
           // Gone, or no longer the caller's to read: nothing left to watch.
           if (generation === view) {
+            observed = null;
             setState({ status: "idle", cancelling: false });
           }
 
@@ -789,7 +863,39 @@ export function createAssistantClient(
         }
       }
 
-      pause = Math.min(pause * 2, MAX_WATCH_PAUSE_MS);
+      // A stop was delivered: its end is near, so read at the first pace again.
+      pause = woken ? reconcilePause : Math.min(pause * 2, MAX_WATCH_PAUSE_MS);
+    }
+  }
+
+  // Ask the server to stop the turn `messageId` started; the view settles when the turn's end
+  // arrives — on its stream, or at the watch's next read.
+  async function deliverCancel(turn: RunningTurn | null, sessionId: string, messageId: string): Promise<void> {
+    try {
+      await call<CancelResponse>(`${sessionPath(sessionId)}/cancel`, {
+        method: "POST",
+        body: { message_id: messageId } satisfies CancelRequest
+      });
+    } catch (error) {
+      // Only the turn it was for: one that followed is none of its business.
+      if (turn ? running !== turn : observed !== messageId) {
+        return;
+      }
+
+      fail("cancel_failed", error);
+
+      if (turn) {
+        // Dropping the stream still ends the turn server-side.
+        turn.controller.abort();
+      } else {
+        setState({ cancelling: false });
+      }
+
+      return;
+    }
+
+    if (!turn) {
+      wakeWatch?.();
     }
   }
 
@@ -805,6 +911,7 @@ export function createAssistantClient(
     const turn: RunningTurn = {
       controller: new AbortController(),
       sessionId,
+      messageId,
       started: false,
       cancelled: false
     };
@@ -821,11 +928,19 @@ export function createAssistantClient(
       notice: null
     });
 
+    // The send provably never landed: its message leaves the view and goes back to the user.
     function rollBack(): void {
       setState({
         messages: reduction.messages.slice(0, reduction.userIndex),
         sessionId: isNew ? null : sessionId
       });
+      handBack([
+        {
+          id: messageId,
+          text,
+          options: sendOptions
+        }
+      ]);
     }
 
     // No answer said whether the send landed (a network failure, a gateway's error, a cancel
@@ -854,9 +969,12 @@ export function createAssistantClient(
       }
 
       if (turn.cancelled) {
-        // The cancel dropped a request the server had in fact started: deliver it now, so the
-        // turn stops as cancelled rather than whenever it notices the dropped connection.
-        await call<CancelResponse>(`${sessionPath(sessionId)}/cancel`, { method: "POST" }).catch(() => undefined);
+        // The stop's wait ran out and dropped a request the server had in fact started: deliver
+        // it now, so the turn stops as cancelled rather than when it notices the dropped stream.
+        await call<CancelResponse>(`${sessionPath(sessionId)}/cancel`, {
+          method: "POST",
+          body: { message_id: messageId } satisfies CancelRequest
+        }).catch(() => undefined);
       }
 
       return await reconcile(sessionId, messageId, reduction, generation);
@@ -898,7 +1016,10 @@ export function createAssistantClient(
 
         if (generation === view) {
           rollBack();
-          fail("send_rejected", refusal);
+
+          if (!turn.cancelled) {
+            fail("send_rejected", refusal);
+          }
         }
 
         return "rolled_back";
@@ -920,6 +1041,8 @@ export function createAssistantClient(
     try {
       verdict = await exchange();
     } finally {
+      clearTimeout(turn.grace);
+
       if (running === turn) {
         running = null;
       }
@@ -963,6 +1086,7 @@ export function createAssistantClient(
     view += 1;
     running?.controller.abort();
     running = null;
+    observed = null;
   }
 
   return {
@@ -1012,43 +1136,45 @@ export function createAssistantClient(
 
     cancel: async () => {
       if (state.status === "idle" || state.cancelling) {
-        return [];
+        return;
       }
 
-      const withdrawn = state.queue;
       const turn = running;
+      const sessionId = turn?.sessionId ?? state.sessionId;
+      const messageId = turn?.messageId ?? observed;
 
+      // What waited behind the stopped turn goes back to the user now, not when the stop lands.
+      handBack(state.queue);
       setState({ cancelling: true, queue: [] });
 
       if (turn && !turn.started) {
-        // The server has not started the turn (or its start is lost in flight): dropping the
-        // request is the whole cancel; whether it landed is read back.
+        // The server has not started the turn yet (or its start is in flight): the stop waits
+        // for `turn_start`, which names the turn — a dropped request would read as a client
+        // that left. A server that stays silent has the request dropped after all, and whether
+        // the send landed is read back.
         turn.cancelled = true;
-        turn.controller.abort();
+        turn.grace = setTimeout(() => {
+          if (!turn.started) {
+            turn.controller.abort();
+          }
+        }, cancelGrace);
 
-        return withdrawn;
+        return;
       }
 
-      const sessionId = turn?.sessionId ?? state.sessionId;
+      if (sessionId !== null && messageId !== null) {
+        await deliverCancel(turn, sessionId, messageId);
+      }
+    },
 
-      if (sessionId === null) {
-        return withdrawn;
+    takeHandedBack: () => {
+      const { handedBack } = state;
+
+      if (handedBack.length > 0) {
+        setState({ handedBack: [] });
       }
 
-      try {
-        await call<CancelResponse>(`${sessionPath(sessionId)}/cancel`, { method: "POST" });
-      } catch (error) {
-        fail("cancel_failed", error);
-
-        if (turn) {
-          // Dropping the stream still ends the turn server-side.
-          turn.controller.abort();
-        } else if (state.sessionId === sessionId) {
-          setState({ cancelling: false });
-        }
-      }
-
-      return withdrawn;
+      return handedBack;
     },
 
     newSession: () => {
@@ -1092,6 +1218,7 @@ export function createAssistantClient(
         return;
       }
 
+      observed = detail.turn_active ? detail.turn_message_id : null;
       setState({
         sessionId: detail.id,
         messages: detail.messages,

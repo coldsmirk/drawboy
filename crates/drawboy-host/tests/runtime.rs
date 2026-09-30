@@ -170,6 +170,13 @@ fn session_of(frames: &[Frame]) -> String {
     }
 }
 
+fn message_of(frames: &[Frame]) -> String {
+    match frames.first() {
+        Some(Frame::TurnStart { message_id, .. }) => message_id.clone(),
+        other => panic!("a turn opens with turn_start, got {other:?}"),
+    }
+}
+
 fn finish_of(frames: &[Frame]) -> FinishReason {
     match frames.last() {
         Some(Frame::Finish { reason }) => *reason,
@@ -180,6 +187,7 @@ fn finish_of(frames: &[Frame]) -> FinishReason {
 /// A turn parked on its approval card: the card's id, and the rest of its frames once it ends.
 struct Parked {
     session_id: String,
+    message_id: String,
     card: String,
     rest: tokio::task::JoinHandle<Vec<Frame>>,
 }
@@ -199,6 +207,7 @@ async fn until_card(assistant: &Assistant, request: ChatRequest) -> Parked {
         frames.push(frame);
         if let Some(card) = card {
             let session_id = session_of(&frames);
+            let message_id = message_of(&frames);
             let rest = tokio::spawn(async move {
                 while let Some(frame) = stream.next().await {
                     frames.push(frame);
@@ -207,6 +216,7 @@ async fn until_card(assistant: &Assistant, request: ChatRequest) -> Parked {
             });
             return Parked {
                 session_id,
+                message_id,
                 card,
                 rest,
             };
@@ -309,7 +319,10 @@ async fn sessions_are_private_to_their_owner() {
         DeleteOutcome::NotFound
     );
     assert_eq!(
-        assistant.cancel(&bob, &session_id).await.unwrap(),
+        assistant
+            .cancel(&bob, &session_id, "any-message")
+            .await
+            .unwrap(),
         CancelOutcome::NotFound
     );
     assert!(assistant.sessions(&bob, None, 10).await.unwrap().is_empty());
@@ -370,7 +383,10 @@ async fn a_cancel_on_another_replica_stops_the_turn() {
     let other = deployment.replica(&config);
     let parked = until_card(&running, say("save it")).await;
     assert_eq!(
-        other.cancel(&alice(), &parked.session_id).await.unwrap(),
+        other
+            .cancel(&alice(), &parked.session_id, &parked.message_id)
+            .await
+            .unwrap(),
         CancelOutcome::Requested
     );
     let frames = parked.rest.await.unwrap();
@@ -387,6 +403,32 @@ async fn a_cancel_on_another_replica_stops_the_turn() {
         !view.turn_active,
         "the cancelled turn committed and released"
     );
+}
+
+#[tokio::test]
+async fn a_stop_meant_for_an_earlier_turn_leaves_the_next_one_running() {
+    let (_provider, config) = start_mock(vec![reply("First."), save_call(), reply("Saved.")]).await;
+    let deployment = Deployment::default();
+    let assistant = deployment.replica(&config);
+    let first = converse(&assistant, say("hello")).await;
+    let session_id = session_of(&first);
+    let parked = until_card(&assistant, say_in(&session_id, "save it")).await;
+    assert_eq!(
+        assistant
+            .cancel(&alice(), &session_id, &message_of(&first))
+            .await
+            .unwrap(),
+        CancelOutcome::Idle,
+        "the stop names a turn that already ended"
+    );
+    let outcome = assistant
+        .answer(&alice(), &session_id, &parked.card, approve())
+        .await
+        .unwrap();
+    assert_eq!(outcome, AnswerOutcome::Delivered);
+    let frames = parked.rest.await.unwrap();
+    assert_eq!(finish_of(&frames), FinishReason::Stop);
+    assert_eq!(deployment.saves(), 1);
 }
 
 #[tokio::test]
@@ -414,7 +456,10 @@ async fn a_cancel_whose_broadcast_is_lost_arrives_with_the_renewal() {
     let other = build(&deployment);
     let parked = until_card(&running, say("save it")).await;
     assert_eq!(
-        other.cancel(&alice(), &parked.session_id).await.unwrap(),
+        other
+            .cancel(&alice(), &parked.session_id, &parked.message_id)
+            .await
+            .unwrap(),
         CancelOutcome::Requested
     );
     let frames = tokio::time::timeout(Duration::from_secs(5), parked.rest)
@@ -616,8 +661,11 @@ impl SessionStore for Flaky {
         &self,
         owner: &Principal,
         session_id: &str,
+        message_id: &str,
     ) -> Result<CancelOutcome, StoreError> {
-        self.inner.request_cancel(owner, session_id).await
+        self.inner
+            .request_cancel(owner, session_id, message_id)
+            .await
     }
 
     async fn meta(

@@ -259,6 +259,7 @@ impl SessionStore for InMemorySessionStore {
         &self,
         owner: &Principal,
         session_id: &str,
+        message_id: &str,
     ) -> Result<CancelOutcome, StoreError> {
         let mut sessions = self.lock();
         let Some(session) = sessions
@@ -267,7 +268,8 @@ impl SessionStore for InMemorySessionStore {
         else {
             return Ok(CancelOutcome::NotFound);
         };
-        if !session.leased(Instant::now()) {
+        if !session.leased(Instant::now()) || session.turn_message_id.as_deref() != Some(message_id)
+        {
             return Ok(CancelOutcome::Idle);
         }
         session.cancel_requested = true;
@@ -675,9 +677,13 @@ impl Relay for InMemoryRelay {
             .collect())
     }
 
-    async fn publish_cancel(&self, session_id: &str) -> Result<Published, StoreError> {
+    async fn publish_cancel(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<Published, StoreError> {
         for sink in self.sinks() {
-            sink.cancel_published(session_id);
+            sink.cancel_published(session_id, message_id);
         }
         Ok(Published::Relayed)
     }

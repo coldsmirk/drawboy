@@ -19,7 +19,8 @@ use crate::error::store_error;
 /// The channel announcing a recorded answer (payload: the interaction id).
 pub const ANSWER_CHANNEL: &str = "drawboy_answer";
 
-/// The channel announcing a cancel (payload: the session id).
+/// The channel announcing a cancel (payload: `{"session_id": …, "message_id": …}` — the turn
+/// to stop, named by the message that started it).
 pub const CANCEL_CHANNEL: &str = "drawboy_cancel";
 
 /// How long an untaken answer is kept (its card is long gone by then).
@@ -107,10 +108,15 @@ impl Relay for PostgresRelay {
             .collect())
     }
 
-    async fn publish_cancel(&self, session_id: &str) -> Result<Published, StoreError> {
+    async fn publish_cancel(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<Published, StoreError> {
+        let payload = serde_json::json!({ "session_id": session_id, "message_id": message_id });
         sqlx::query("SELECT pg_notify($1, $2)")
             .bind(CANCEL_CHANNEL)
-            .bind(session_id)
+            .bind(payload.to_string())
             .execute(&self.pool)
             .await
             .map_err(store_error)?;
@@ -119,6 +125,16 @@ impl Relay for PostgresRelay {
 
     fn listen(&self, sink: RelaySink) {
         tokio::spawn(listen(self.pool.clone(), sink));
+    }
+}
+
+/// A cancel announcement, handed to the sink (one this replica cannot read is dropped: the
+/// session row carries the request durably, and the turn's renewal reads it).
+fn cancel_published(sink: &RelaySink, payload: &str) {
+    let turn: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
+    match (turn["session_id"].as_str(), turn["message_id"].as_str()) {
+        (Some(session_id), Some(message_id)) => sink.cancel_published(session_id, message_id),
+        _ => tracing::warn!(%payload, "dropping an unreadable cancel announcement"),
     }
 }
 
@@ -149,7 +165,7 @@ async fn serve(pool: &PgPool, sink: &RelaySink) -> Result<(), sqlx::Error> {
         let notification = listener.recv().await?;
         match notification.channel() {
             ANSWER_CHANNEL => sink.answer_published(notification.payload()).await,
-            CANCEL_CHANNEL => sink.cancel_published(notification.payload()),
+            CANCEL_CHANNEL => cancel_published(sink, notification.payload()),
             _ => {}
         }
     }

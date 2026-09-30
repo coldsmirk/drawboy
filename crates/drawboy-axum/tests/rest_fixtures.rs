@@ -282,6 +282,7 @@ async fn the_rest_surface_is_pinned() {
     record("compaction.json", compaction);
     let cancel: Value = http
         .post(format!("{base}/assistant/sessions/session-1/cancel"))
+        .json(&json!({ "message_id": "message-2" }))
         .send()
         .await
         .unwrap()

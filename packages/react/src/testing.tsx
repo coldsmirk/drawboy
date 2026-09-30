@@ -7,7 +7,6 @@ import type {
   AssistantStatus,
   FrameLogEntry,
   InteractionAnswer,
-  QueuedMessage,
   SessionDetail,
   SessionList,
   UiMessage
@@ -48,6 +47,7 @@ const IDLE_STATE: AssistantClientState = {
   retry: null,
   cancelling: false,
   queue: [],
+  handedBack: [],
   notice: null,
   assistant: null
 };
@@ -110,11 +110,20 @@ export function fakeClient(initial: Partial<AssistantClientState> = {}, status: 
       setState({ queue: state.queue.filter(message => message.id !== id) });
     },
     cancel: () => {
-      const withdrawn: QueuedMessage[] = state.queue;
+      setState({
+        handedBack: [...state.handedBack, ...state.queue],
+        queue: [],
+        cancelling: true
+      });
 
-      setState({ queue: [], cancelling: true });
+      return Promise.resolve();
+    },
+    takeHandedBack: () => {
+      const { handedBack } = state;
 
-      return Promise.resolve(withdrawn);
+      setState({ handedBack: [] });
+
+      return handedBack;
     },
     newSession: () => {
       setState({ sessionId: null, messages: [] });

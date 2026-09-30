@@ -211,13 +211,15 @@ impl Assistant {
         sessions::compact(&self.inner, principal, session_id).await
     }
 
-    /// Stop the session's running turn, on whichever replica runs it.
+    /// Stop the session's turn `message_id` started, on whichever replica runs it — `Idle` when
+    /// that turn no longer runs (a stop that arrives late never stops the next turn).
     pub async fn cancel(
         &self,
         principal: &Principal,
         session_id: &str,
+        message_id: &str,
     ) -> Result<CancelOutcome, StoreError> {
-        sessions::cancel(&self.inner, principal, session_id).await
+        sessions::cancel(&self.inner, principal, session_id, message_id).await
     }
 
     /// Answer a parked interaction card of the session's running turn.

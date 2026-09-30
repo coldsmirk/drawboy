@@ -198,7 +198,7 @@ pub enum DeleteOutcome {
 pub enum CancelOutcome {
     /// Recorded against the running turn.
     Requested,
-    /// No turn runs.
+    /// The turn named does not run (it ended, or another one runs now).
     Idle,
     NotFound,
 }
@@ -249,11 +249,13 @@ pub trait SessionStore: Send + Sync {
     /// `Lost` when the token no longer holds it.
     async fn release(&self, lease: &Lease) -> Result<LeaseStatus, StoreError>;
 
-    /// Ask the running turn to stop; it learns at its next renewal.
+    /// Ask the running turn to stop — only when it is the turn `message_id` started, so a late
+    /// request never stops its successor; it learns at its next renewal.
     async fn request_cancel(
         &self,
         owner: &Principal,
         session_id: &str,
+        message_id: &str,
     ) -> Result<CancelOutcome, StoreError>;
 
     /// A session's metadata. `None` when the owner has no such session.

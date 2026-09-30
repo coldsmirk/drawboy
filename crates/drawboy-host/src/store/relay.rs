@@ -42,8 +42,12 @@ pub trait Relay: Send + Sync + 'static {
         interaction_ids: &[String],
     ) -> Result<Vec<RelayedAnswer>, StoreError>;
 
-    /// Notify the replicas that a session's turn should stop.
-    async fn publish_cancel(&self, session_id: &str) -> Result<Published, StoreError>;
+    /// Notify the replicas that the session's turn `message_id` started should stop.
+    async fn publish_cancel(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<Published, StoreError>;
 
     /// Start delivering the other replicas' signals to this replica's `sink` (called once, when
     /// the assistant is built). After every (re)connect the listener calls
@@ -68,7 +72,11 @@ impl Relay for LocalRelay {
         Ok(Vec::new())
     }
 
-    async fn publish_cancel(&self, _session_id: &str) -> Result<Published, StoreError> {
+    async fn publish_cancel(
+        &self,
+        _session_id: &str,
+        _message_id: &str,
+    ) -> Result<Published, StoreError> {
         Ok(Published::NoReplicas)
     }
 

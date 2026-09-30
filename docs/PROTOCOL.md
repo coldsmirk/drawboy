@@ -341,7 +341,7 @@ with a conventional status. `code` is stable and machine-readable; `message` is 
 | `GET /sessions/{id}?since=` | `{id, title, created_at, updated_at, length, since, turn_active, turn_message_id, last_message_id, messages: UiMessage[], context: {tokens, window, source}}`. `since` (a `turn_start` position, default `0`) reads the transcript from that turn on; any other position is `422`. `length` counts the entries recorded — a running turn's checkpoints included. |
 | `DELETE /sessions/{id}` | `204`; `409 session_busy` while a turn runs. |
 | `POST /sessions/{id}/compact` | Fold the context now: `{compacted, mode, memo, context}` — `compacted: false` (nothing to fold) with `mode`/`memo` `null`. `409` while a turn runs. |
-| `POST /sessions/{id}/cancel` | Stop the running turn, on whichever replica runs it: `{"status": "requested"}`, or `{"status": "idle"}` when none runs. The turn ends with `abort: cancelled`. |
+| `POST /sessions/{id}/cancel` | Body `{"message_id": string}`: the turn to stop, named by the message that started it (the send's own id, or `turn_message_id` for a turn the client watches). Stops that turn on whichever replica runs it: `{"status": "requested"}`, or `{"status": "idle"}` when it does not run — it ended, or another turn runs now: a late stop never stops the next turn. The turn ends with `abort: cancelled`. A client stopping a send whose `turn_start` has not arrived keeps reading and sends the cancel once it has — a dropped stream reads as a client that left (`client_gone`), not a stop. |
 | `POST /sessions/{id}/interactions/{interaction_id}` | Answer a card — §5.3. |
 
 `context.tokens` is the occupancy after the latest turn (`source` says reported or estimated);

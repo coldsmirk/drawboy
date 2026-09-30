@@ -358,6 +358,7 @@ async fn cards_are_answered_on_their_session() {
             &format!("/assistant/sessions/{session_id}/cancel"),
             "alice",
         )
+        .json(&json!({ "message_id": "m-1" }))
         .send()
         .await
         .unwrap()
@@ -365,6 +366,20 @@ async fn cards_are_answered_on_their_session() {
         .await
         .unwrap();
     assert_eq!(cancel["status"], "idle");
+    // A cancel names the turn it stops.
+    let response = server
+        .as_user(
+            reqwest::Method::POST,
+            &format!("/assistant/sessions/{session_id}/cancel"),
+            "alice",
+        )
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    let (status, error) = error_of(response).await;
+    assert_eq!(status, 422);
+    assert_eq!(error["code"], "invalid_request");
 }
 
 #[tokio::test]

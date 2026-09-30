@@ -2,41 +2,64 @@
 //! land.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use drawboy::{CancelReason, InteractionBroker, TurnCancel};
 
 use crate::store::Relay;
 
+/// One running turn: the message that started it, and its cancel.
+struct Running {
+    /// Which registration holds the entry (a successor's replaces it, and must survive the
+    /// predecessor's guard).
+    registration: u64,
+    message_id: String,
+    cancel: TurnCancel,
+}
+
 /// The turns this replica runs, by session — what a cancel finds.
 #[derive(Default)]
 pub(crate) struct TurnRegistry {
-    turns: Mutex<HashMap<String, TurnCancel>>,
+    turns: Mutex<HashMap<String, Running>>,
+    next: AtomicU64,
 }
 
 impl TurnRegistry {
-    /// Register a running turn; the registration ends when the guard drops.
-    pub(crate) fn register(self: &Arc<Self>, session_id: &str, cancel: TurnCancel) -> Registration {
-        self.turns
-            .lock()
-            .expect("turn registry poisoned")
-            .insert(session_id.to_owned(), cancel);
+    /// Register the turn `message_id` started; the registration ends when the guard drops.
+    pub(crate) fn register(
+        self: &Arc<Self>,
+        session_id: &str,
+        message_id: &str,
+        cancel: TurnCancel,
+    ) -> Registration {
+        let registration = self.next.fetch_add(1, Ordering::Relaxed);
+        self.turns.lock().expect("turn registry poisoned").insert(
+            session_id.to_owned(),
+            Running {
+                registration,
+                message_id: message_id.to_owned(),
+                cancel,
+            },
+        );
         Registration {
             registry: self.clone(),
             session_id: session_id.to_owned(),
+            registration,
         }
     }
 
-    /// Cancel the session's turn if it runs here. Whether it does.
-    pub(crate) fn cancel(&self, session_id: &str, reason: CancelReason) -> bool {
+    /// Cancel the session's turn `message_id` started, if it runs here. Whether it does.
+    pub(crate) fn cancel(&self, session_id: &str, message_id: &str, reason: CancelReason) -> bool {
         match self
             .turns
             .lock()
             .expect("turn registry poisoned")
             .get(session_id)
+            .filter(|running| running.message_id == message_id)
         {
-            Some(cancel) => {
-                cancel.cancel(reason);
+            Some(running) => {
+                running.cancel.cancel(reason);
                 true
             }
             None => false,
@@ -48,15 +71,18 @@ impl TurnRegistry {
 pub(crate) struct Registration {
     registry: Arc<TurnRegistry>,
     session_id: String,
+    registration: u64,
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        self.registry
-            .turns
-            .lock()
-            .expect("turn registry poisoned")
-            .remove(&self.session_id);
+        let mut turns = self.registry.turns.lock().expect("turn registry poisoned");
+        if turns
+            .get(&self.session_id)
+            .is_some_and(|running| running.registration == self.registration)
+        {
+            turns.remove(&self.session_id);
+        }
     }
 }
 
@@ -93,9 +119,11 @@ impl RelaySink {
         }
     }
 
-    /// A cancel was published for `session_id`: stop the turn if it runs here.
-    pub fn cancel_published(&self, session_id: &str) {
-        self.turns.cancel(session_id, CancelReason::Cancelled);
+    /// A cancel was published for the session's turn `message_id` started: stop it if it runs
+    /// here.
+    pub fn cancel_published(&self, session_id: &str, message_id: &str) {
+        self.turns
+            .cancel(session_id, message_id, CancelReason::Cancelled);
     }
 
     /// After a (re)connect: collect the answers a connection gap may have missed.
@@ -123,5 +151,26 @@ impl RelaySink {
                 tracing::warn!(%error, "collecting relayed answers failed; the next signal or resync retries");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turn_ending_leaves_its_successors_registration() {
+        let registry = Arc::new(TurnRegistry::default());
+        let first = TurnCancel::new();
+        let next = TurnCancel::new();
+        let ending = registry.register("s1", "m1", first.clone());
+        // The next turn registers before the first one's guard drops (its lease was released
+        // first); the first one's cleanup must not take the next one's entry.
+        let _running = registry.register("s1", "m2", next.clone());
+        drop(ending);
+        assert!(!registry.cancel("s1", "m1", CancelReason::Cancelled));
+        assert!(first.reason().is_none());
+        assert!(registry.cancel("s1", "m2", CancelReason::Cancelled));
+        assert_eq!(next.reason(), Some(CancelReason::Cancelled));
     }
 }

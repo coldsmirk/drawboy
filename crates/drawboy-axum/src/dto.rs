@@ -60,6 +60,13 @@ impl From<ChatBody> for ChatRequest {
     }
 }
 
+/// `POST /sessions/{id}/cancel`: the turn to stop, named by the message that started it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CancelBody {
+    pub(crate) message_id: String,
+}
+
 /// `GET /sessions` parameters.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

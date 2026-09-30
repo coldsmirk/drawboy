@@ -1,6 +1,6 @@
 import type { QueuedMessage } from "@coldsmirk/drawboy-core";
 
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
 
@@ -79,6 +79,25 @@ describe("Composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
 
     await waitFor(() => expect(input()).toHaveValue("first\nsecond\ntyped meanwhile"));
+  });
+
+  it("puts a send the client handed back ahead of what was typed since", async () => {
+    const client = fakeClient();
+
+    renderWithAssistant(<Composer />, client);
+    type("typed meanwhile");
+    act(() => client.setState({
+      handedBack: [
+        {
+          id: "m1",
+          text: "never landed",
+          options: {}
+        }
+      ]
+    }));
+
+    await waitFor(() => expect(input()).toHaveValue("never landed\ntyped meanwhile"));
+    expect(client.getState().handedBack).toEqual([]);
   });
 
   it("removes a queued message", () => {

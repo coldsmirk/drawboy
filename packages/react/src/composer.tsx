@@ -1,10 +1,11 @@
 // The composer: one framed vessel — queued messages, attachment chips, the input, and a toolbar
 // (attach / host tools / stop / send). While a reply runs, sending queues the message behind
-// it, and Stop hands the queued messages back to the input. The server's limits (message
-// length, image count and size) are checked before anything is sent. Preserves heddle's proven
-// input behaviors: Enter sends with the WebKit-safe IME guard, image-only pastes intercept,
-// file drags claim the drop (an unclaimed drop would navigate the SPA away), and a send that
-// never landed restores the draft merged AHEAD of anything typed meanwhile.
+// it. Whatever the client hands back — the queue a stop withdrew, a send that never landed, what
+// was queued in a view that was left — returns to the draft, merged AHEAD of anything typed
+// meanwhile. The server's limits (message length, image count and size) are checked before
+// anything is sent. Preserves heddle's proven input behaviors: Enter sends with the WebKit-safe
+// IME guard, image-only pastes intercept, and file drags claim the drop (an unclaimed drop would
+// navigate the SPA away).
 
 import type { ChangeEvent, ClipboardEvent, DragEvent, KeyboardEvent, ReactNode } from "react";
 
@@ -65,6 +66,7 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
   const compactionHoldsLease = useAssistantSelector(state => state.compactingSession !== null && state.compactingSession === state.sessionId);
   const cancelling = useAssistantSelector(state => state.cancelling);
   const queue = useAssistantSelector(state => state.queue);
+  const handedBack = useAssistantSelector(state => state.handedBack);
   const vision = useAssistantSelector(state => state.assistant?.vision ?? false);
   const limits = useAssistantSelector(state => state.assistant?.limits ?? null);
   const composerFocus = useComposerFocus();
@@ -102,18 +104,27 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
     setPendingImages(images.current);
   }
 
-  // Put a withdrawn submission back as ONE unit, AHEAD of anything typed or attached meanwhile
-  // — an either-or would silently drop it under a newer draft, or pair its images with
-  // unrelated text.
-  function restore(restoredText: string, restoredImages: PendingImage[]) {
+  // What the client hands back returns to the draft as ONE unit, AHEAD of anything typed or
+  // attached meanwhile — an either-or would silently drop it under a newer draft, or pair its
+  // images with unrelated text.
+  useEffect(() => {
+    if (handedBack.length === 0) {
+      return;
+    }
+
+    const messages = client.takeHandedBack();
+    const restoredText = messages.map(message => message.text).filter(message => message !== "").join("\n");
+    const restoredImages = withIds(messages.flatMap(message => message.options.attachmentPreviews ?? []));
+
     if (restoredText !== "") {
       setDraft(current => current === "" ? restoredText : `${restoredText}\n${current}`);
     }
 
     if (restoredImages.length > 0) {
-      changeImages(current => [...restoredImages, ...current]);
+      images.current = [...restoredImages, ...images.current];
+      setPendingImages(images.current);
     }
-  }
+  }, [handedBack, client]);
 
   async function addImageFiles(files: File[]) {
     if (files.length === 0) {
@@ -151,18 +162,12 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
       .map(image => splitDataUrl(image.dataUrl))
       .filter(attachment => attachment !== null);
 
-    void client
-      .send(submitted, {
-        attachments,
-        attachmentPreviews: submittedImages.map(image => image.dataUrl),
-        context: getContext?.()
-      })
-      .then(resolution => {
-        // The turn provably never landed (the client rolled its message back).
-        if (resolution === "rolled_back") {
-          restore(submitted, submittedImages);
-        }
-      });
+    // A send that never lands is handed back.
+    void client.send(submitted, {
+      attachments,
+      attachmentPreviews: submittedImages.map(image => image.dataUrl),
+      context: getContext?.()
+    });
   }
 
   function handleSend() {
@@ -180,13 +185,8 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
   }
 
   function stop() {
-    void client.cancel().then(withdrawn => {
-      // Messages queued behind the stopped reply come back to the input, in order.
-      restore(
-        withdrawn.map(message => message.text).filter(queued => queued !== "").join("\n"),
-        withIds(withdrawn.flatMap(message => message.options.attachmentPreviews ?? []))
-      );
-    });
+    // The messages queued behind the reply are handed back.
+    void client.cancel();
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {

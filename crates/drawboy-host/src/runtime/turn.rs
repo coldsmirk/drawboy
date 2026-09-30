@@ -527,7 +527,9 @@ impl TurnTask {
         };
 
         let cancel = TurnCancel::child_of(&inner.shutdown);
-        let _registration = inner.turns.register(&session_id, cancel.clone());
+        let _registration = inner
+            .turns
+            .register(&session_id, &prepared.message_id, cancel.clone());
         let journal = Arc::new(StoreJournal::new(
             inner.sessions.clone(),
             lease.clone(),

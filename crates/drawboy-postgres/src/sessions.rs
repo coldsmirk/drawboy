@@ -476,14 +476,17 @@ impl SessionStore for PostgresSessionStore {
         &self,
         owner: &Principal,
         session_id: &str,
+        message_id: &str,
     ) -> Result<CancelOutcome, StoreError> {
         let requested: Option<(bool,)> = sqlx::query_as(
             "UPDATE drawboy_sessions SET cancel_requested = true \
              WHERE id = $1 AND owner = $2 AND turn_token IS NOT NULL AND locked_until > now() \
+               AND turn_message_id = $3 \
              RETURNING true",
         )
         .bind(session_id)
         .bind(owner.id())
+        .bind(message_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(store_error)?;

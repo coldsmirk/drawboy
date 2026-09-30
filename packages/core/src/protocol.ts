@@ -255,6 +255,13 @@ export interface CompactResponse {
 }
 
 /**
+ * `POST /sessions/{id}/cancel`: the turn to stop, named by the message that started it.
+ */
+export interface CancelRequest {
+  message_id: string;
+}
+
+/**
  * `POST /sessions/{id}/cancel`.
  */
 export interface CancelResponse {

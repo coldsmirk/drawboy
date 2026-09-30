@@ -160,6 +160,11 @@ struct Journal {
     /// Refuse the checkpoint with this 1-based index.
     refuse_checkpoint: Option<(usize, JournalOutcome)>,
     refuse_renewal: Option<JournalOutcome>,
+    /// A renewal carries in a cancel (the durable request another replica recorded), as the
+    /// host's journal delivers one: the turn's cancel is set, and the write still lands.
+    cancel_on_renewal: bool,
+    /// The running turn's cancel (the harness hands it over).
+    turn: Mutex<Option<TurnCancel>>,
 }
 
 impl Journal {
@@ -184,6 +189,11 @@ impl TurnJournal for Journal {
 
     async fn renew_lease(&self) -> JournalOutcome {
         self.renewals.fetch_add(1, Ordering::SeqCst);
+        if self.cancel_on_renewal
+            && let Some(turn) = self.turn.lock().unwrap().as_ref()
+        {
+            turn.cancel(CancelReason::Cancelled);
+        }
         self.refuse_renewal.unwrap_or(JournalOutcome::Recorded)
     }
 }
@@ -422,6 +432,7 @@ impl Harness {
             directives: SummaryDirectives::default(),
             lexicon: Lexicon::default(),
         };
+        *self.journal.turn.lock().unwrap() = Some(cancel.clone());
         let channels = TurnChannels {
             frames: FrameSink::new(sender, Duration::from_secs(5)),
             cancel: cancel.clone(),
@@ -923,6 +934,30 @@ async fn a_tool_round_runs_the_call_and_records_its_result_and_data() {
             .and_then(|ids| ids.call_id.as_deref()),
         Some("call_p1")
     );
+}
+
+#[tokio::test]
+async fn a_cancel_the_approval_renewal_carries_in_stops_the_call_before_it_runs() {
+    let journal = Arc::new(Journal {
+        cancel_on_renewal: true,
+        ..Journal::default()
+    });
+    let probe = Probe::new("save", ToolEffect::Mutating);
+    let calls = probe.calls.clone();
+    let model = Scripted::rounds(vec![vec![call("c1", "save", json!({})), done(10, 5)]]);
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool_requiring_approval(probe))
+        .journal(journal)
+        .answer(InteractionAnswer::Approval { approved: true })
+        .run()
+        .await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "the approved call never ran"
+    );
+    assert_eq!(run.results(), [("save", ToolOutcome::NotExecuted)]);
+    assert_eq!(run.end(), TurnEnd::Interrupted(InterruptReason::Cancelled));
 }
 
 #[tokio::test]

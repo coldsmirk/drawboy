@@ -318,6 +318,7 @@ heddle**.
 | `fenceRenderers` | hard-wired mermaid/math | Fenced code renders through a registry (mermaid, sandboxed html, math source by default; a host adds or turns off languages). |
 | `Conversation` (the virtualized transcript) | `Conversation` (scroll container) + `MessageList` (content) | Virtualization makes the scroll container and the list one concern: the virtualizer needs the scroll element, owns the follow-to-bottom, and measures every message — split across two components, both followed the tail and fought over it. |
 | `AssistantDevtools` / `subscribeFrames` / `readSession` | `DevtoolsPanel`, `FrameInspector`; an `onFrame` adapter option | The devtools are one more compound over the same client: the frame log is a subscription (attached by whatever mounts it, no host wiring), and the parity check reads the server's record past the session cache, as reconciliation does. |
+| `handedBack` / `takeHandedBack` | `cancel()` resolving to the withdrawn queue; an `onHandBack` adapter callback | Messages come back to the user from four places (a stop's withdrawn queue, a direct or a queued send rolled back, a view left with a queue); one state field the composer drains covers all four, at once and in order — a promise covered one, late. |
 | `useViewState` | plain `useState`; `usePersistentState`, `useRetainedState` | It is `useState` for a *view* choice (an opened card, an expanded block), kept per place in the transcript so a message remounted by the virtualizer reads it back; "persistent" would promise storage beyond the transcript. |
 | `--drawboy-*` CSS custom properties | `--dwb-*` | Matches nodeloom's full-name convention. |
 | `<AssistantPanel>` / `<AssistantDrawer>` | `<Drawboy>`, `<ChatPanel>` | Formed compositions: the panel fills its box; the drawer docks it as a non-modal side panel. |
@@ -390,6 +391,17 @@ its place, renewed when a rolled-back send vacates it. Diagrams render as soon a
 (out of view, where the change of size is absorbed) and keep their render — or their failure,
 never parsed twice. Only the latest message is a live region, so history mounting on a scroll is
 never announced; transcript errors are notes, not alerts, for the same reason.
+
+**A stop names its turn.** `POST /sessions/{id}/cancel` carries the message id that started the
+turn, and the store records the request only against that turn — a late stop (pressed as a
+queued follow-up went out, or delivered after a failure) never stops the next one; the relay's
+broadcast and the replica's registry match on it too, and a turn's registration is removed only
+by its own guard. A stop pressed before `turn_start` does not drop the request (the server would
+read a dropped stream as a client that left, `client_gone`): the client waits for the turn to be
+named and cancels it on its own stream, falling back to dropping the request only when the
+server stays silent. A stop against a watched turn wakes the watch. And a cancel that reaches a
+call while it waits — for its approval, or carried in by the lease writes before it runs — stops
+it before it runs.
 
 **Evals grade behavior, not wording.** The behavioral evals (`evals/`) drive the engine the way
 a host does, over a small notes app: each case checks what the model did — the calls it made,

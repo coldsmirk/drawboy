@@ -389,23 +389,60 @@ describe("createAssistantClient", () => {
     await until(() => client.getState().status === "streaming");
     expect(await client.send("later")).toBe("queued");
 
-    const withdrawn = await client.cancel();
-
+    await client.cancel();
     await sending;
 
-    // The queued follow-up comes back to the caller rather than going out.
-    expect(withdrawn.map(message => message.text)).toEqual(["later"]);
+    // The queued follow-up comes back to the user rather than going out.
+    expect(client.takeHandedBack().map(message => message.text)).toEqual(["later"]);
+    expect(client.getState().handedBack).toEqual([]);
     expect(calls.map(call => call.path)).toEqual([
       "/chat",
       "/sessions/11111111-1111-1111-1111-111111111111/cancel"
     ]);
+    // The stop names the turn it stops.
+    expect(calls[1]?.init.body).toEqual({ message_id: messageIdOf(calls[0]) });
     expect(client.getState().messages.at(-1)).toEqual({ role: "assistant", parts: [{ type: "notice", code: "cancelled" }] });
     expect(client.getState().status).toBe("idle");
   });
 
-  it("rolls back a send cancelled before the server started it, quietly", async () => {
-    const { adapters, notices } = wire((path, init) => path === "/chat" ? hanging(init) : json(errorFixture, 404));
+  it("stops a send the server has not started on its own stream, once turn_start names it", async () => {
+    const live = controlledStream();
+    const { adapters, calls } = wire(path => {
+      if (path.endsWith("/cancel")) {
+        live.push({ type: "abort", reason: "cancelled" }, { type: "finish", reason: "aborted" });
+        live.close();
+
+        return json({ status: "requested" });
+      }
+
+      return live.response;
+    });
     const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+    const sending = client.send("hello");
+
+    await until(() => client.getState().status === "sending");
+    await client.cancel();
+
+    // The stop waits: nothing is dropped, nothing is read back.
+    expect(calls.map(call => call.path)).toEqual(["/chat"]);
+    expect(client.getState().cancelling).toBe(true);
+
+    live.push(recordedTurn.frames[0]);
+
+    expect(await sending).toBe("completed");
+    expect(calls.map(call => call.path)).toEqual([
+      "/chat",
+      "/sessions/11111111-1111-1111-1111-111111111111/cancel"
+    ]);
+    expect(calls[1]?.init.body).toEqual({ message_id: messageIdOf(calls[0]) });
+    expect(client.getState().messages.at(-1)).toEqual({ role: "assistant", parts: [{ type: "notice", code: "cancelled" }] });
+    expect(client.getState().status).toBe("idle");
+    expect(client.getState().cancelling).toBe(false);
+  });
+
+  it("drops a stopped send the server stays silent on, and hands it back quietly", async () => {
+    const { adapters, notices } = wire((path, init) => path === "/chat" ? hanging(init) : json(errorFixture, 404));
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0, cancelGraceMs: 0 });
     const sending = client.send("hello");
 
     await until(() => client.getState().status === "sending");
@@ -413,7 +450,46 @@ describe("createAssistantClient", () => {
 
     expect(await sending).toBe("rolled_back");
     expect(client.getState().messages).toEqual([]);
+    expect(client.takeHandedBack().map(message => message.text)).toEqual(["hello"]);
     expect(notices).toEqual([]);
+  });
+
+  it("hands back a queued message the server refused", async () => {
+    let sends = 0;
+    const { adapters, notices } = wire(path => {
+      if (path !== "/chat") {
+        return json(sessionFixture);
+      }
+
+      sends += 1;
+
+      return sends === 1 ? sse(recordedTurn.frames) : json(errorFixture, 422);
+    });
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+    const first = client.send("first");
+
+    expect(await client.send("second")).toBe("queued");
+    await first;
+    await until(() => client.getState().status === "idle" && sends === 2);
+
+    expect(client.takeHandedBack().map(message => message.text)).toEqual(["second"]);
+    expect(notices.map(notice => notice.code)).toEqual(["send_rejected"]);
+  });
+
+  it("hands back what was queued in a view that was left", async () => {
+    const live = controlledStream();
+    const { adapters } = wire(path => path === "/chat" ? live.response : json(sessionFixture));
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+
+    void client.send("hello");
+    live.push(recordedTurn.frames[0]);
+    await until(() => client.getState().status === "streaming");
+    expect(await client.send("later")).toBe("queued");
+
+    client.newSession();
+
+    expect(client.getState().queue).toEqual([]);
+    expect(client.takeHandedBack().map(message => message.text)).toEqual(["later"]);
   });
 
   it("delivers an early cancel once the read-back finds the turn running after all", async () => {
@@ -436,14 +512,16 @@ describe("createAssistantClient", () => {
         turn_message_id: active ? messageIdOf(calls[0]) : null
       });
     });
-    const client = createAssistantClient(adapters, { reconcilePauseMs: 0 });
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 0, cancelGraceMs: 0 });
     const sending = client.send("hello");
 
     await until(() => client.getState().status === "sending");
     await client.cancel();
     await sending;
 
-    expect(calls.some(call => call.path.endsWith("/cancel") && call.init.method === "POST")).toBe(true);
+    const cancel = calls.find(call => call.path.endsWith("/cancel") && call.init.method === "POST");
+
+    expect(cancel?.init.body).toEqual({ message_id: messageIdOf(calls[0]) });
     expect(client.getState().status).toBe("idle");
     expect(client.getState().cancelling).toBe(false);
     expect(client.getState().messages).toStrictEqual(storedSession.messages);
@@ -467,6 +545,54 @@ describe("createAssistantClient", () => {
     active = false;
     await opening;
     await until(() => calls.some(call => call.path === "/chat") && client.getState().status === "idle");
+  });
+
+  it("stops a watched turn by its id, reading its end at once", async () => {
+    let active = true;
+    const { adapters, calls } = wire(path => {
+      if (path.endsWith("/cancel")) {
+        active = false;
+
+        return json({ status: "requested" });
+      }
+
+      return json({
+        ...sessionFixture,
+        turn_active: active,
+        turn_message_id: active ? "elsewhere" : null
+      });
+    });
+    // A pause far longer than the test waits: only the stop's wake reads the end in time.
+    const client = createAssistantClient(adapters, { reconcilePauseMs: 60_000 });
+
+    void client.openSession("session-1");
+    await until(() => client.getState().status === "observing");
+    await client.cancel();
+
+    expect(calls.find(call => call.path.endsWith("/cancel"))?.init.body).toEqual({ message_id: "elsewhere" });
+    await until(() => client.getState().status === "idle");
+    expect(client.getState().cancelling).toBe(false);
+  });
+
+  it("keeps a turn going when the host's session cache throws", async () => {
+    const reported = vi.fn<(error: unknown) => void>();
+
+    vi.stubGlobal("reportError", reported);
+
+    const { adapters } = wire(() => sse(recordedTurn.frames), {
+      sessionCache: {
+        fetchSession: () => Promise.resolve(storedSession),
+        invalidateSession: () => {
+          throw new Error("host bug");
+        },
+        invalidateSessions: vi.fn()
+      }
+    });
+    const client = createAssistantClient(adapters);
+
+    expect(await client.send("hello")).toBe("completed");
+    expect(client.getState().status).toBe("idle");
+    expect(reported).toHaveBeenCalledOnce();
   });
 
   it("leaves the session the view streams as it is when it is opened again", async () => {

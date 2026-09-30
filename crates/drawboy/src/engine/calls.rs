@@ -186,6 +186,13 @@ impl Turn {
             }
         }
 
+        // A cancel that arrived while the call waited — for its approval, or carried in by the
+        // lease writes above — stops it before it runs: nothing has happened yet.
+        if let Some(reason) = self.stop_reason() {
+            self.record_not_executed(call).await;
+            return Err(reason);
+        }
+
         let context = ToolContext::new(
             call.call_id.clone(),
             call.name.clone(),

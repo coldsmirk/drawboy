@@ -279,13 +279,19 @@ pub(crate) async fn cancel(
     inner: &Arc<Inner>,
     principal: &Principal,
     session_id: &str,
+    message_id: &str,
 ) -> Result<CancelOutcome, StoreError> {
     // Durable and owner-checked first; then the fast path — this replica's turn, or a broadcast
     // to the one running it (whose next renewal reads the durable request either way).
-    let outcome = inner.sessions.request_cancel(principal, session_id).await?;
+    let outcome = inner
+        .sessions
+        .request_cancel(principal, session_id, message_id)
+        .await?;
     if outcome == CancelOutcome::Requested
-        && !inner.turns.cancel(session_id, CancelReason::Cancelled)
-        && let Err(error) = inner.relay.publish_cancel(session_id).await
+        && !inner
+            .turns
+            .cancel(session_id, message_id, CancelReason::Cancelled)
+        && let Err(error) = inner.relay.publish_cancel(session_id, message_id).await
     {
         tracing::warn!(%session_id, %error, "broadcasting a cancel failed; the turn's next renewal reads it");
     }

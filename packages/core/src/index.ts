@@ -23,6 +23,7 @@ export type {
   AnswerResponse,
   AssistantPart,
   AssistantStatus,
+  CancelRequest,
   CancelResponse,
   ChatAttachment,
   ChatRequest,

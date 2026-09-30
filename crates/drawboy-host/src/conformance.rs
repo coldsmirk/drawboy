@@ -400,17 +400,26 @@ async fn releases_keep_the_entries(store: &impl SessionStore) {
 async fn cancels_reach_the_running_turn(store: &impl SessionStore) {
     session_with_turn(store, "s1").await;
     assert_eq!(
-        store.request_cancel(&owner(), "s1").await.unwrap(),
+        store.request_cancel(&owner(), "s1", "m1").await.unwrap(),
         CancelOutcome::Idle
     );
     assert_eq!(
-        store.request_cancel(&stranger(), "s1").await.unwrap(),
+        store.request_cancel(&stranger(), "s1", "m1").await.unwrap(),
         CancelOutcome::NotFound
     );
     let token = Uuid::new_v4();
     claimed(store, &claim("s1", token, Some("m2"))).await;
     assert_eq!(
-        store.request_cancel(&owner(), "s1").await.unwrap(),
+        store.request_cancel(&owner(), "s1", "m1").await.unwrap(),
+        CancelOutcome::Idle,
+        "cancel: a request for an earlier turn leaves the running one be"
+    );
+    assert_eq!(
+        store.renew(&lease("s1", token), LEASE).await.unwrap(),
+        LeaseStatus::Held
+    );
+    assert_eq!(
+        store.request_cancel(&owner(), "s1", "m2").await.unwrap(),
         CancelOutcome::Requested
     );
     assert_eq!(
@@ -425,6 +434,15 @@ async fn cancels_reach_the_running_turn(store: &impl SessionStore) {
         store.renew(&lease("s1", next), LEASE).await.unwrap(),
         LeaseStatus::Held,
         "cancel: a request belongs to its turn, not the next"
+    );
+    assert_eq!(
+        store.request_cancel(&owner(), "s1", "m2").await.unwrap(),
+        CancelOutcome::Idle,
+        "cancel: a late request for the previous turn never stops the next"
+    );
+    assert_eq!(
+        store.renew(&lease("s1", next), LEASE).await.unwrap(),
+        LeaseStatus::Held
     );
 }
 

@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use crate::caller::Caller;
 use crate::dto::{
-    ChatBody, CompactionBody, DEFAULT_PAGE, DetailParams, ListParams, SessionDetail, SessionList,
-    StatusBody, decode_cursor, encode_cursor,
+    CancelBody, ChatBody, CompactionBody, DEFAULT_PAGE, DetailParams, ListParams, SessionDetail,
+    SessionList, StatusBody, decode_cursor, encode_cursor,
 };
 use crate::error::{ApiError, Body, Params};
 
@@ -95,13 +95,14 @@ pub(crate) async fn compact(
     Ok(Json(assistant.compact(&principal, &id).await?.into()))
 }
 
-/// `POST /sessions/{id}/cancel`: stop the running turn, wherever it runs.
+/// `POST /sessions/{id}/cancel`: stop the turn `{"message_id": …}` started, wherever it runs.
 pub(crate) async fn cancel(
     State(assistant): State<Assistant>,
     Caller(principal): Caller,
     Path(id): Path<String>,
+    Body(body): Body<CancelBody>,
 ) -> Result<Json<Value>, ApiError> {
-    match assistant.cancel(&principal, &id).await? {
+    match assistant.cancel(&principal, &id, &body.message_id).await? {
         CancelOutcome::Requested => Ok(Json(json!({ "status": "requested" }))),
         CancelOutcome::Idle => Ok(Json(json!({ "status": "idle" }))),
         CancelOutcome::NotFound => Err(ApiError::not_found("no such session")),
