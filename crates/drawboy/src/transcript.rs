@@ -468,22 +468,22 @@ pub fn decode_entries(
         .collect()
 }
 
-/// A session title from a first user message: its first line, at most 30 characters, or the
-/// lexicon's default when there is nothing to take (blank, or image-only).
+/// The longest session title, in characters.
+const TITLE_CHARS: usize = 30;
+
+/// A session title from a first user message: its first line, at most [`TITLE_CHARS`] characters
+/// — a longer one cut short with an ellipsis, so a list never shows a clipped line as whole — or
+/// the lexicon's default when there is nothing to take (blank, or image-only).
 pub fn derive_title(text: &str, lexicon: &crate::lexicon::Lexicon) -> String {
-    let title: String = text
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .chars()
-        .take(30)
-        .collect();
-    if title.is_empty() {
-        lexicon.default_session_title.clone()
-    } else {
-        title
+    let line = text.lines().next().unwrap_or_default().trim();
+    if line.is_empty() {
+        return lexicon.default_session_title.clone();
     }
+    if line.chars().count() <= TITLE_CHARS {
+        return line.to_owned();
+    }
+    let kept: String = line.chars().take(TITLE_CHARS - 1).collect();
+    format!("{}…", kept.trim_end())
 }
 
 /// Mint a tool call id: `call_` plus 32 hex digits — 37 characters of `[A-Za-z0-9_]`, inside every
@@ -704,7 +704,11 @@ mod tests {
     fn titles_come_from_the_first_line() {
         let lexicon = crate::lexicon::Lexicon::default();
         assert_eq!(derive_title("  整理笔记\n第二行", &lexicon), "整理笔记");
-        assert_eq!(derive_title(&"很".repeat(40), &lexicon).chars().count(), 30);
+        let clipped = derive_title(&"很".repeat(40), &lexicon);
+        assert_eq!(clipped.chars().count(), 30);
+        assert!(clipped.ends_with('…'));
+        // A line that fits keeps every character and no ellipsis.
+        assert_eq!(derive_title(&"很".repeat(30), &lexicon), "很".repeat(30));
         assert_eq!(derive_title("   ", &lexicon), lexicon.default_session_title);
     }
 
