@@ -159,6 +159,7 @@ fn profile(window: u32) -> ModelProfile {
         window,
         max_output: Some(8_192),
         supports_vision: false,
+        vision_declared: false,
         reasoning: false,
         effort_levels: Vec::new(),
         thinking: None,

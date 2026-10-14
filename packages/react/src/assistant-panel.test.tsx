@@ -59,6 +59,7 @@ const CONFIG: ConfigResponse = {
       profile: {
         window: 131_072,
         supports_vision: false,
+        vision_declared: false,
         reasoning: true,
         source: "catalog"
       }
@@ -74,6 +75,7 @@ const CONFIG: ConfigResponse = {
       profile: {
         window: 1_000_000,
         supports_vision: true,
+        vision_declared: false,
         reasoning: true,
         source: "probed"
       }
@@ -89,6 +91,7 @@ const CONFIG: ConfigResponse = {
       profile: {
         window: 32_768,
         supports_vision: false,
+        vision_declared: false,
         reasoning: false,
         source: "default"
       }

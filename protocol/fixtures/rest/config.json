@@ -24,6 +24,7 @@
         "source": "catalog",
         "supports_vision": false,
         "tool_call": true,
+        "vision_declared": false,
         "window": 1000000
       },
       "reasoning_effort": null,
@@ -53,6 +54,7 @@
         "source": "catalog",
         "supports_vision": true,
         "tool_call": true,
+        "vision_declared": false,
         "window": 1000000
       },
       "provider": "deepseek"

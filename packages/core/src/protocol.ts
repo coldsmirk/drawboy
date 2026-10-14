@@ -399,6 +399,11 @@ export interface ModelProfile {
   window: number;
   max_output?: number;
   supports_vision: boolean;
+  /**
+   * The configuration's `vision` declaration decided `supports_vision`: neither the provider's
+   * report nor the model data says. Where false, the declaration has no effect.
+   */
+  vision_declared: boolean;
   reasoning: boolean;
   effort_levels?: ReasoningEffort[];
   thinking?: "adaptive" | "budget";

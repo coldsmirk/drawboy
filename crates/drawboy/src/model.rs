@@ -158,6 +158,12 @@ pub struct ModelProfile {
     /// Whether image input is supported (unknown models are unsupported unless the operator
     /// declared otherwise).
     pub supports_vision: bool,
+    /// Whether the operator's declaration ([`ModelSettings::vision`]) decided `supports_vision`:
+    /// nothing the provider reported or the model data holds says otherwise. Where it is false
+    /// the declaration has no effect, and a settings form says so rather than offering a switch
+    /// that changes nothing.
+    #[serde(default)]
+    pub vision_declared: bool,
     /// Whether the model reasons.
     #[serde(default)]
     pub reasoning: bool,
@@ -228,12 +234,11 @@ pub fn resolve_model(kind: ProviderKind, model: &str, settings: &ModelSettings) 
 
     // The report wins; below it, the data — except for a provider whose models the data knows
     // poorly (Ollama's local tags), where the operator's declaration stands in.
-    let supports_vision = facts
-        .vision
-        .unwrap_or(match (provider.window_override, data) {
-            (WindowOverride::Cap, Some((entry, _))) => entry.vision,
-            _ => settings.vision,
-        });
+    let known_vision = facts.vision.or(match (provider.window_override, data) {
+        (WindowOverride::Cap, Some((entry, _))) => Some(entry.vision),
+        _ => None,
+    });
+    let supports_vision = known_vision.unwrap_or(settings.vision);
     let thinking = facts.thinking;
     let effort_levels = match thinking {
         Some(ThinkingControl::Budget) => BUDGET_EFFORTS.to_vec(),
@@ -251,6 +256,7 @@ pub fn resolve_model(kind: ProviderKind, model: &str, settings: &ModelSettings) 
             .max_output
             .or_else(|| data.and_then(|(entry, _)| entry.max_output)),
         supports_vision,
+        vision_declared: known_vision.is_none(),
         reasoning: facts
             .reasoning
             .unwrap_or_else(|| catalog.as_ref().is_some_and(|model| model.reasoning)),
@@ -444,8 +450,12 @@ mod tests {
         assert!(capped.supports_vision);
 
         // A data hit overrules a stale declared flag; unknown models fall back to it.
-        assert!(!declared_vision(ProviderKind::Deepseek, "deepseek-v4-pro").supports_vision);
-        assert!(declared_vision(ProviderKind::Openai, "totally-future-model").supports_vision);
+        let catalogued = declared_vision(ProviderKind::Deepseek, "deepseek-v4-pro");
+        assert!(!catalogued.supports_vision);
+        assert!(!catalogued.vision_declared);
+        let unknown = declared_vision(ProviderKind::Openai, "totally-future-model");
+        assert!(unknown.supports_vision);
+        assert!(unknown.vision_declared);
         assert!(!resolve(ProviderKind::Openai, "totally-future-model").supports_vision);
     }
 
