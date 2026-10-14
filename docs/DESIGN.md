@@ -296,19 +296,20 @@ themselves, inkstone (the newest library scaffolding) wins; deviations are logge
 | package manager | `pnpm@11.10.0` (`packageManager` field) | inkstone |
 | Node engines | `>=24` | all siblings |
 | TypeScript | `^6.0.3` | inkstone/nodeloom |
-| React | dev `^19.2.7`, peer `>=19` | inkstone/abacus-mantine |
-| Mantine | dev `^9.6.3` (every `@mantine/*` package on one version — they peer on each other exactly), peer `^9.0.0` | inkstone/abacus (`^9.5.1`), moved together |
-| build | tsdown `^0.22.2` + root `tsdown.base.ts` (ESM-only, dts, fixedExtension false, comments stripped) | inkstone |
-| tests | vitest `^4.1.8`, root `vitest.config.ts` with source aliases, jsdom, globals, `vitest.setup.ts` stubs; components render under `MantineProvider env="test"` | inkstone |
-| eslint | `@coldsmirk/eslint-config` `^0.7.0`, `defineEslintConfig({ react: true, type: "lib" })`, no overrides | inkstone |
-| tsconfig | `@coldsmirk/tsconfig` `^0.7.0` — `tsconfig.base.json` extends `/react` with `customConditions: ["source"]`, `types: []` | nodeloom |
-| stylelint | `@coldsmirk/stylelint-config` `^0.7.0` + `lint:css` scripts | nodeloom (the CSS-shipping sibling) |
-| commitlint | `@coldsmirk/commitlint-config` `^0.7.0` via `defineCommitlintConfig()` | all |
+| React | dev `^19.3.0`, peer `>=19` | inkstone/abacus-mantine |
+| Mantine | dev `^9.7.2` (every `@mantine/*` package on one version — they peer on each other exactly), peer `^9.0.0` | inkstone (`^9.7.1`), moved together |
+| build | tsdown `^0.23.1` + root `tsdown.base.ts` (ESM-only, dts, fixedExtension false, comments stripped) | inkstone |
+| tests | vitest `^4.1.11`, root `vitest.config.ts` with source aliases, jsdom, globals, `vitest.setup.ts` stubs; components render under `MantineProvider env="test"` | inkstone |
+| eslint | `@coldsmirk/eslint-config` `^0.8.2`, `defineEslintConfig({ react: true, type: "lib" })`, no overrides | inkstone |
+| tsconfig | `@coldsmirk/tsconfig` `^0.8.2` — `tsconfig.base.json` extends `/react` with `customConditions: ["source"]`, `types: []` | nodeloom |
+| stylelint | `@coldsmirk/stylelint-config` `^0.8.2` + `lint:css` scripts | nodeloom (the CSS-shipping sibling) |
+| commitlint | `@coldsmirk/commitlint-config` `^0.8.2` via `defineCommitlintConfig()` | all |
 | husky | `commit-msg` → commitlint, `pre-commit` → lint-staged, `pre-push` → `pnpm typecheck && pnpm test` | inkstone/nodeloom |
 | release | `cliff.toml` + `RELEASING.md` + `scripts/version.ts` (jiti) + `version:{patch,minor,major}` scripts | inkstone |
 | package.json shape | `exports` with `source` condition, ESM-only `types`/`default`, `files: ["dist"]`, `publishConfig` stripping `source`; styles shipped as `"./styles.css"` with `sideEffects: ["*.css"]` | inkstone + nodeloom-mantine |
-| example app | Vite `8.0.16` + `@vitejs/plugin-react` `6.0.2` | heddle console |
-| list virtualization | `@tanstack/react-virtual` `^3.14.13` (the transcript) | heddle console, ledger (mantine), vef-framework-react |
+| example app | Vite `8.3.4` + `@vitejs/plugin-react` `6.1.2` | heddle console |
+| list virtualization | `@tanstack/react-virtual` `^3.14.18` (the transcript) | heddle console, ledger (mantine), vef-framework-react |
+| math | `katex` on the line `rehype-katex` renders with (`^0.16`): the stylesheet the panel imports must be the renderer's own, so the two move together | — |
 
 ## 8. Naming ledger
 

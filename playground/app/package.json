@@ -14,20 +14,20 @@
   "dependencies": {
     "@coldsmirk/drawboy-core": "workspace:^",
     "@coldsmirk/drawboy-react": "workspace:^",
-    "@mantine/code-highlight": "^9.6.3",
-    "@mantine/core": "^9.6.3",
-    "@mantine/hooks": "^9.6.3",
-    "react": "^19.2.7",
-    "react-dom": "^19.2.7",
-    "shiki": "^4.3.1"
+    "@mantine/code-highlight": "^9.7.2",
+    "@mantine/core": "^9.7.2",
+    "@mantine/hooks": "^9.7.2",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "shiki": "^4.5.0"
   },
   "devDependencies": {
-    "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "6.0.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "6.1.2",
     "rimraf": "^6.1.3",
     "typescript": "^6.0.3",
-    "vite": "8.0.16"
+    "vite": "8.3.4"
   },
   "engines": {
     "node": ">=24"
