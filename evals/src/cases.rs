@@ -197,6 +197,7 @@ fn round(content: Vec<AssistantContent>, end: RoundEnd) -> Entry {
         origin: Origin {
             provider: "deepseek".into(),
             model: "deepseek-v4-pro".into(),
+            wire: None,
         },
         content,
         end,
@@ -205,10 +206,7 @@ fn round(content: Vec<AssistantContent>, end: RoundEnd) -> Entry {
 }
 
 fn said(text: &str) -> Entry {
-    round(
-        vec![AssistantContent::Text { text: text.into() }],
-        RoundEnd::Stop,
-    )
+    round(vec![AssistantContent::text(text)], RoundEnd::Stop)
 }
 
 /// A trip being planned: facts stated along the way, one of them changed, a note saved — and a
@@ -235,7 +233,7 @@ fn trip_history() -> Vec<Entry> {
                 call_id: call_id.clone(),
                 name: "save_note".into(),
                 input: note,
-                provider_ids: None,
+                provider: None,
             })],
             RoundEnd::ToolUse,
         ),

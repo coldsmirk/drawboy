@@ -213,12 +213,12 @@ pub fn derive_ui_messages(
                 for content in &round.content {
                     match content {
                         AssistantContent::Reasoning(reasoning) => {
-                            let text = reasoning.display_text();
+                            let text = reasoning.text.clone();
                             if !text.is_empty() {
                                 assistant.push(AssistantPart::Reasoning { text });
                             }
                         }
-                        AssistantContent::Text { text } => {
+                        AssistantContent::Text { text, .. } => {
                             assistant.push(AssistantPart::Text { text: text.clone() });
                         }
                         AssistantContent::ToolCall(call) => {
@@ -364,14 +364,14 @@ mod tests {
     use super::*;
     use crate::failure::FailureClass;
     use crate::transcript::{
-        AssistantEntry, DataPart, ImageType, Origin, ReasoningBlock, ReasoningPiece, ToolCallBlock,
-        UserEntry,
+        AssistantEntry, DataPart, ImageType, Origin, ReasoningBlock, ToolCallBlock, UserEntry,
     };
 
     fn origin() -> Origin {
         Origin {
             provider: "deepseek".into(),
             model: "deepseek-v4-pro".into(),
+            wire: None,
         }
     }
 
@@ -389,7 +389,7 @@ mod tests {
             call_id: id.into(),
             name: name.into(),
             input: json!({}),
-            provider_ids: None,
+            provider: None,
         })
     }
 
@@ -418,11 +418,8 @@ mod tests {
             round(
                 vec![
                     AssistantContent::Reasoning(ReasoningBlock {
-                        id: None,
-                        pieces: vec![ReasoningPiece::Text {
-                            text: "look it up".into(),
-                            signature: None,
-                        }],
+                        text: "look it up".into(),
+                        ..ReasoningBlock::default()
                     }),
                     tool_call("c1", "list_notes"),
                     tool_call("c2", "note_stats"),
@@ -448,6 +445,7 @@ mod tests {
             }),
             round(
                 vec![AssistantContent::Text {
+                    native: None,
                     text: "没有笔记".into(),
                 }],
                 RoundEnd::Stop,

@@ -220,6 +220,10 @@ impl RegisteredTool {
     fn new(tool: Box<dyn Tool>, requires_approval: bool) -> Self {
         let name = tool.name().to_owned();
         assert!(
+            !name.is_empty(),
+            "a tool needs a name: providers refuse an empty one"
+        );
+        assert!(
             name != LOAD_TOOL_GROUP,
             "`{LOAD_TOOL_GROUP}` is reserved for drawboy's group loader"
         );
@@ -400,6 +404,12 @@ mod tests {
         let _ = ToolSet::new()
             .tool(Echo("same"))
             .group(ToolGroup::new("extra", "More tools.").tool(Echo("same")));
+    }
+
+    #[test]
+    #[should_panic(expected = "needs a name")]
+    fn a_tool_needs_a_name() {
+        let _ = ToolSet::new().tool(Echo(""));
     }
 
     #[test]

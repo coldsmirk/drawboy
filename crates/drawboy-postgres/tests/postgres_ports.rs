@@ -6,6 +6,7 @@
 //! Local run: `docker compose up -d postgres`, then
 //! `DRAWBOY_TEST_DATABASE_URL=postgres://drawboy:drawboy@localhost:55435/drawboy_test cargo test -p drawboy-postgres`.
 
+use sqlx::AssertSqlSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -59,10 +60,13 @@ async fn database() -> Option<(PgPool, tokio::sync::MutexGuard<'static, ()>)> {
     );
     let pool = connect(&url).await.expect("the test database is reachable");
     for table in TABLES.iter().chain(&["drawboy_schema_migrations"]) {
-        sqlx::query(&format!("DROP TABLE IF EXISTS {table} CASCADE"))
-            .execute(&pool)
-            .await
-            .expect("drop");
+        // The table names are this file's own constants.
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP TABLE IF EXISTS {table} CASCADE"
+        )))
+        .execute(&pool)
+        .await
+        .expect("drop");
     }
     migrate(&pool).await.expect("the schema migrates");
     Some((pool, guard))
@@ -70,10 +74,13 @@ async fn database() -> Option<(PgPool, tokio::sync::MutexGuard<'static, ()>)> {
 
 /// Empty every drawboy table (the conformance factories want fresh stores).
 async fn truncate(pool: &PgPool) {
-    sqlx::query(&format!("TRUNCATE {} CASCADE", TABLES.join(", ")))
-        .execute(pool)
-        .await
-        .expect("truncate");
+    sqlx::query(AssertSqlSafe(format!(
+        "TRUNCATE {} CASCADE",
+        TABLES.join(", ")
+    )))
+    .execute(pool)
+    .await
+    .expect("truncate");
 }
 
 #[tokio::test]

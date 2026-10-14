@@ -406,6 +406,18 @@ are provider state, the policy is memory state (Postgres keeps one settings tabl
 own key — the stored one is never sent anywhere else (a request-supplied URL would otherwise
 exfiltrate it).
 
+**A provider is one of rig's wires.** rig-core 0.44 binds a provider's wire (OpenAI Responses,
+Chat Completions and its dialects, Anthropic Messages, Ollama's native `/api/chat`) to the host's
+reqwest client through `rig-reqwest`, and adapts every request's history to its target wire
+itself: whether a round's provider items still match the target (same API, provider, model, and —
+where the wire binds them — the same tools and system prompt), how call ids and media must be
+spelled there. drawboy keeps the policy of which rounds are offered natively at all (the replay
+module's: the current turn, from the last tool-set change on) and persists each round's
+provider items verbatim beside its canonical fields (`ENTRY_FORMAT` 2), so a same-model replay
+hands back exactly what the provider issued. The engine's tests script rounds in drawboy's own
+terms (`transport::scripted`); the over-the-wire suite drives rig's real wires against the mock
+provider.
+
 **Env adoption, not env override.** An env-configured provider is adopted into the store the first
 time any provider operation runs, and never overwrites a stored row.
 

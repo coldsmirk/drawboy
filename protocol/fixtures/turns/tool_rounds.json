@@ -109,7 +109,7 @@
     {
       "id": "call_2",
       "name": "save_note",
-      "summary": "{\"id\":7,\"saved\":true,\"title\":\"Hello\"}",
+      "summary": "{\"saved\":true,\"id\":7,\"title\":\"Hello\"}",
       "type": "tool_output_available"
     },
     {
@@ -198,7 +198,7 @@
           },
           "name": "save_note",
           "state": "output_available",
-          "summary": "{\"id\":7,\"saved\":true,\"title\":\"Hello\"}",
+          "summary": "{\"saved\":true,\"id\":7,\"title\":\"Hello\"}",
           "tool_call_id": "call_2",
           "type": "tool"
         },

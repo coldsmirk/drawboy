@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rig::completion::ToolDefinition;
-use rig::message::Message;
+use rig::message::{Message, ToolName};
 use serde_json::json;
 
 use crate::compaction::{
@@ -45,7 +45,7 @@ use crate::replay::{ReplayInput, ReplayTarget, estimate_request_tokens, replay, 
 use crate::sink::{FrameSink, TurnCancel};
 use crate::tool::{LOAD_TOOL_GROUP, ToolSet};
 use crate::transcript::{
-    AssistantEntry, Entry, InterruptReason, Origin, RoundEnd, ToolCallBlock, UserEntry,
+    AssistantEntry, Entry, InterruptReason, Origin, RoundEnd, ToolCallBlock, UserEntry, WireOrigin,
 };
 use crate::transport::{MIN_OUTPUT_TOKENS, RoundFinish, RoundRequest, Transport};
 use crate::usage::TokenUsage;
@@ -377,10 +377,13 @@ impl Turn {
             .then_some(InterruptReason::ClientGone)
     }
 
-    fn origin(&self) -> Origin {
+    /// Who produced a round: this turn's provider and model, and the wire the provider's
+    /// terminal record named (a round that never got one replays canonically).
+    fn origin(&self, wire: Option<WireOrigin>) -> Origin {
         Origin {
             provider: self.transport.kind().id().to_owned(),
             model: self.transport.model_id().to_owned(),
+            wire,
         }
     }
 
@@ -389,9 +392,10 @@ impl Turn {
         content: Vec<crate::transcript::AssistantContent>,
         end: RoundEnd,
         usage: Option<TokenUsage>,
+        wire: Option<WireOrigin>,
     ) {
         self.tail.push(Entry::Assistant(AssistantEntry {
-            origin: self.origin(),
+            origin: self.origin(wire),
             content,
             end,
             usage,
@@ -423,6 +427,7 @@ impl Turn {
                 reason: InterruptReason::MaxRounds,
             },
             None,
+            None,
         );
         TurnEnd::Finished(FinishReason::MaxRounds)
     }
@@ -442,7 +447,7 @@ impl Turn {
                 _ => None,
             })
             .collect();
-        self.append_round(partial, RoundEnd::Interrupted { reason }, None);
+        self.append_round(partial, RoundEnd::Interrupted { reason }, None, None);
         for call in &calls {
             self.record_not_executed(call).await;
         }
@@ -501,10 +506,12 @@ impl Turn {
                     .filter(|group| self.active_groups.contains(&group.id))
                     .flat_map(|group| group.tools.iter()),
             )
-            .map(|tool| ToolDefinition {
-                name: tool.name().to_owned(),
-                description: tool.description.clone(),
-                parameters: tool.schema.schema().clone(),
+            .map(|tool| {
+                ToolDefinition::new(
+                    ToolName::new(tool.name()).expect("a ToolSet refuses an empty tool name"),
+                    tool.description.clone(),
+                    tool.schema.schema().clone(),
+                )
             })
             .collect();
         if !self.tools.groups.is_empty() {
@@ -528,16 +535,16 @@ impl Turn {
             .iter()
             .map(|group| group.id.as_str())
             .collect();
-        ToolDefinition {
-            name: LOAD_TOOL_GROUP.to_owned(),
-            description: format!(
+        ToolDefinition::new(
+            ToolName::new(LOAD_TOOL_GROUP).expect("the loader is named"),
+            format!(
                 "Load one group of additional tools. Only a small core is loaded up front; every \
                  other capability lives in a named group and MUST be loaded here before its tools \
                  can be called. Loading is instant, the group's tools become callable from your \
                  next step, and a loaded group stays loaded for the rest of the conversation. \
                  Groups:\n{catalog}"
             ),
-            parameters: json!({
+            json!({
                 "type": "object",
                 "properties": {
                     "group": { "type": "string", "enum": ids, "description": "The tool group to load." },
@@ -545,7 +552,7 @@ impl Turn {
                 "required": ["group"],
                 "additionalProperties": false,
             }),
-        }
+        )
     }
 
     fn render(&self) -> Vec<Message> {
@@ -804,7 +811,7 @@ impl Turn {
                 _ => RoundEnd::Stop,
             }
         };
-        self.append_round(builder.content, end.clone(), builder.usage);
+        self.append_round(builder.content, end.clone(), builder.usage, builder.wire);
         if let Some(usage) = builder.usage {
             let reported = Occupancy {
                 tokens: usage.occupancy(),

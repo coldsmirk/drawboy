@@ -8,6 +8,7 @@ use drawboy_host::store::{
     ProviderUpdate, PutOutcome, StoreError,
 };
 use serde::{Deserialize, Serialize};
+use sqlx::AssertSqlSafe;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
@@ -98,9 +99,9 @@ impl ProviderStore for PostgresProviderStore {
     }
 
     async fn list(&self) -> Result<Vec<ProviderRecord>, StoreError> {
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM drawboy_providers ORDER BY provider"
-        ))
+        )))
         .fetch_all(&self.pool)
         .await
         .map_err(store_error)?
@@ -110,9 +111,9 @@ impl ProviderStore for PostgresProviderStore {
     }
 
     async fn get(&self, provider: &str) -> Result<Option<ProviderRecord>, StoreError> {
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM drawboy_providers WHERE provider = $1"
-        ))
+        )))
         .bind(provider)
         .fetch_optional(&self.pool)
         .await
@@ -125,11 +126,11 @@ impl ProviderStore for PostgresProviderStore {
         let mut transaction = self.pool.begin().await.map_err(store_error)?;
         let row = match &update.api_key {
             // The key stays only where it was entered: the row must still name that endpoint.
-            KeyUpdate::Keep { base_url } => sqlx::query(&format!(
+            KeyUpdate::Keep { base_url } => sqlx::query(AssertSqlSafe(format!(
                 "UPDATE drawboy_providers SET model = $3, base_url = $4, settings = $5::json, \
                      updated_at = now() \
                  WHERE provider = $1 AND base_url = $2 RETURNING {COLUMNS}"
-            ))
+            )))
             .bind(provider)
             .bind(base_url)
             .bind(&update.model)
@@ -143,7 +144,7 @@ impl ProviderStore for PostgresProviderStore {
                     KeyUpdate::Set(key) => key.as_str(),
                     _ => "",
                 };
-                sqlx::query(&format!(
+                sqlx::query(AssertSqlSafe(format!(
                     "INSERT INTO drawboy_providers (provider, api_key, model, base_url, settings) \
                      VALUES ($1, $2, $3, $4, $5::json) \
                      ON CONFLICT (provider) DO UPDATE SET \
@@ -151,7 +152,7 @@ impl ProviderStore for PostgresProviderStore {
                          base_url = EXCLUDED.base_url, settings = EXCLUDED.settings, \
                          updated_at = now() \
                      RETURNING {COLUMNS}"
-                ))
+                )))
                 .bind(provider)
                 .bind(key)
                 .bind(&update.model)

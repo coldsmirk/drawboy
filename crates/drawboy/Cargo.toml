@@ -19,9 +19,12 @@ async-trait = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
 jsonschema = { workspace = true }
-# The provider transport: per-provider clients and one streaming completion per round.
+# The provider transport: per-provider wires and one streaming completion per round, sent through
+# the host's HTTP client.
 rig = { workspace = true }
-# The Ollama and Anthropic capability probes and the models.dev catalog refresh speak plain HTTP.
+rig-reqwest = { workspace = true }
+# The host's HTTP client; the capability probes, model listings, and the models.dev catalog
+# refresh speak plain HTTP on it too.
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -33,10 +36,9 @@ uuid = { workspace = true }
 axum = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The engine's unit tests script provider streams with rig's mock model; the integration tests
-# host the scripted HTTP mock provider (the mock-provider feature, self-enabled below) and drive
-# the real clients against it.
+# The engine's unit tests script rounds in drawboy's own terms; the integration tests host the
+# scripted HTTP mock provider (the mock-provider feature, self-enabled below) and drive rig's real
+# wires against it.
 axum = { workspace = true }
 drawboy = { path = ".", features = ["mock-provider"] }
-rig = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }

@@ -3,9 +3,12 @@
 //! A session's transcript is an append-only sequence of [`Entry`] values, persisted one row per
 //! entry as a [`StoredEntry`] (an encoding format number plus the entry's JSON). It is drawboy's
 //! schema — never a provider SDK's — so an upgrade of rig or of a provider changes only the replay
-//! mapping ([`crate::replay`]), never the stored record. Two views derive from it: the
-//! per-request model context ([`crate::context`]) and the display messages
-//! ([`crate::derive_ui_messages`]).
+//! mapping ([`crate::replay`]), never the stored record. What a provider issued for a round (a
+//! reasoning item's signature or encrypted payload, a call's id) is kept as that provider's own
+//! item, verbatim and opaque, beside drawboy's canonical fields: the canonical fields are what
+//! every view and every other model reads; the item is what a same-model replay hands back. Two
+//! views derive from it: the per-request model context ([`crate::replay`]) and the display
+//! messages ([`crate::derive_ui_messages`]).
 //!
 //! Shape: a user turn is one [`UserEntry`] followed by its rounds; a round is one
 //! [`AssistantEntry`] (one provider request's output, in stream order) followed by one
@@ -23,7 +26,11 @@ use crate::usage::TokenUsage;
 
 /// The entry encoding written today. Bump it — keeping a decoder for every earlier value — when an
 /// entry's JSON shape changes incompatibly; stored rows carry the number they were written with.
-pub const ENTRY_FORMAT: u16 = 1;
+///
+/// Format 2 keeps a provider's items verbatim ([`ReasoningBlock::native`], [`ProviderCall`]) where
+/// format 1 kept typed fragments of them (reasoning pieces, call and item ids); a format-1 entry
+/// decodes with its canonical fields and no provider items, so its rounds replay canonically.
+pub const ENTRY_FORMAT: u16 = 2;
 
 /// One persisted transcript entry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -145,11 +152,29 @@ impl AssistantEntry {
     }
 }
 
-/// Which provider (its `ProviderKind` id) and model produced a round.
+/// Which provider (its `ProviderKind` id) and model produced a round — and, where the transport
+/// reported it, the wire the round came over.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin {
     pub provider: String,
     pub model: String,
+    /// The wire identity a same-model replay is checked against before the round's provider items
+    /// go back (absent on rounds recorded before it was kept, which replay canonically).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire: Option<WireOrigin>,
+}
+
+/// The provider wire a round was produced on, as the transport reported it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireOrigin {
+    /// The wire format (`anthropic.messages`, `openai.responses`, `openai.chat`).
+    pub api: String,
+    /// The provider name the wire reports (`deepseek`, `openai`).
+    pub provider: String,
+    /// The fingerprint of the tools and system prompt the round was made under, for wires whose
+    /// provider items are bound to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
 }
 
 /// One piece of a round's output.
@@ -157,70 +182,46 @@ pub struct Origin {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AssistantContent {
     Reasoning(ReasoningBlock),
-    Text { text: String },
+    Text {
+        text: String,
+        /// The provider's own item for this text, verbatim (an output item's id, its citations).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native: Option<Value>,
+    },
     ToolCall(ToolCallBlock),
 }
 
 impl AssistantContent {
-    /// Whether the piece has a display form (a reasoning item of only redacted or encrypted
-    /// payloads has none).
+    /// Answer text with no provider item.
+    pub fn text(text: impl Into<String>) -> Self {
+        AssistantContent::Text {
+            text: text.into(),
+            native: None,
+        }
+    }
+
+    /// Whether the piece has a display form (redacted reasoning has none).
     pub fn is_visible(&self) -> bool {
         match self {
-            AssistantContent::Reasoning(block) => block.pieces.iter().any(|piece| match piece {
-                ReasoningPiece::Text { text, .. } | ReasoningPiece::Summary { text } => {
-                    !text.is_empty()
-                }
-                ReasoningPiece::Encrypted { .. } | ReasoningPiece::Redacted { .. } => false,
-            }),
-            AssistantContent::Text { text } => !text.is_empty(),
+            AssistantContent::Reasoning(block) => !block.text.is_empty(),
+            AssistantContent::Text { text, .. } => !text.is_empty(),
             AssistantContent::ToolCall(_) => true,
         }
     }
 }
 
-/// One reasoning item, kept lossless relative to what the provider returned: the display text
-/// alongside the opaque payloads (signatures, encrypted content) a same-model replay needs.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One reasoning item: the readable text as it streamed, and the provider's own item — its
+/// signature, its encrypted payload, its id — which a same-model replay must hand back intact.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReasoningBlock {
-    /// The provider's reasoning item id (OpenAI Responses `rs_…`).
+    /// The human-readable reasoning, summaries included, exactly as the live view showed it.
+    pub text: String,
+    /// Whether the provider withheld the reasoning (its item carries it, unreadable).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted: bool,
+    /// The provider's reasoning item, verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    pub pieces: Vec<ReasoningPiece>,
-}
-
-impl ReasoningBlock {
-    /// The human-readable reasoning: every text and summary piece, in order, joined exactly as
-    /// they streamed (a provider streams consecutive summary parts back to back), so the restored
-    /// view reads what the live one showed.
-    pub fn display_text(&self) -> String {
-        self.pieces
-            .iter()
-            .filter_map(|piece| match piece {
-                ReasoningPiece::Text { text, .. } | ReasoningPiece::Summary { text } => {
-                    Some(text.as_str())
-                }
-                ReasoningPiece::Encrypted { .. } | ReasoningPiece::Redacted { .. } => None,
-            })
-            .collect()
-    }
-}
-
-/// One piece of a reasoning item.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ReasoningPiece {
-    /// Reasoning text, with the provider's signature when it signs its thinking (Anthropic).
-    Text {
-        text: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        signature: Option<String>,
-    },
-    /// A provider-written summary of the reasoning (OpenAI Responses).
-    Summary { text: String },
-    /// Opaque encrypted reasoning a stateless replay must hand back (OpenAI Responses).
-    Encrypted { data: String },
-    /// Reasoning the provider redacted, kept as its opaque payload (Anthropic).
-    Redacted { data: String },
+    pub native: Option<Value>,
 }
 
 /// One tool call the model made.
@@ -233,19 +234,18 @@ pub struct ToolCallBlock {
     pub input: Value,
     /// What the provider issued for the call, replayed only to the call's origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_ids: Option<ProviderCallIds>,
+    pub provider: Option<ProviderCall>,
 }
 
-/// Provider-issued identifiers of one tool call.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderCallIds {
-    /// The call id the provider correlates results by (`toolu_…`, `call_…`).
+/// What a provider issued for one tool call.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProviderCall {
+    /// The call id the provider correlates results by (`toolu_…`, `call_…`), when it sent one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub call_id: Option<String>,
-    /// The provider's output-item id, where calls are items of their own (OpenAI Responses
-    /// `fc_…`).
+    pub id: Option<String>,
+    /// The provider's call item, verbatim (OpenAI Responses keeps its `fc_…` item id there).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub item_id: Option<String>,
+    pub native: Option<Value>,
 }
 
 /// How a round ended.
@@ -383,10 +383,68 @@ impl Entry {
 
     /// Decode one stored entry; `position` names it in the error.
     pub fn decode(stored: &StoredEntry, position: usize) -> Result<Entry, TranscriptError> {
+        let malformed = |source| TranscriptError::Malformed { position, source };
         match stored.format {
-            1 => serde_json::from_str(&stored.body)
-                .map_err(|source| TranscriptError::Malformed { position, source }),
+            1 => {
+                let mut body: Value = serde_json::from_str(&stored.body).map_err(malformed)?;
+                upgrade_format_1(&mut body);
+                serde_json::from_value(body).map_err(malformed)
+            }
+            2 => serde_json::from_str(&stored.body).map_err(malformed),
             other => Err(TranscriptError::UnsupportedFormat(other)),
+        }
+    }
+}
+
+/// Rewrite a format-1 entry into format 2's shape: a reasoning item's typed pieces become its
+/// readable text (and the redacted flag when only opaque pieces were left), a call's provider ids
+/// its provider call id. The provider items themselves were never kept, so the round replays
+/// canonically from here on.
+fn upgrade_format_1(entry: &mut Value) {
+    if entry.get("kind").and_then(Value::as_str) != Some("assistant") {
+        return;
+    }
+    if let Some(content) = entry.get_mut("content").and_then(Value::as_array_mut) {
+        for part in content.iter_mut() {
+            match part.get("type").and_then(Value::as_str) {
+                Some("reasoning") => {
+                    let pieces = part
+                        .get("pieces")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    let text: String = pieces
+                        .iter()
+                        .filter(|piece| {
+                            matches!(
+                                piece.get("type").and_then(Value::as_str),
+                                Some("text" | "summary")
+                            )
+                        })
+                        .filter_map(|piece| piece.get("text").and_then(Value::as_str))
+                        .collect();
+                    let redacted = text.is_empty()
+                        && pieces.iter().any(|piece| {
+                            piece.get("type").and_then(Value::as_str) == Some("redacted")
+                        });
+                    let mut upgraded = serde_json::Map::new();
+                    upgraded.insert("type".into(), "reasoning".into());
+                    upgraded.insert("text".into(), text.into());
+                    if redacted {
+                        upgraded.insert("redacted".into(), true.into());
+                    }
+                    *part = Value::Object(upgraded);
+                }
+                Some("tool_call") => {
+                    if let Some(object) = part.as_object_mut()
+                        && let Some(ids) = object.remove("provider_ids")
+                        && let Some(id) = ids.get("call_id").and_then(Value::as_str)
+                    {
+                        object.insert("provider".into(), serde_json::json!({ "id": id }));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -459,22 +517,27 @@ mod tests {
                 origin: Origin {
                     provider: "anthropic".into(),
                     model: "claude-sonnet-5".into(),
+                    wire: Some(WireOrigin {
+                        api: "anthropic.messages".into(),
+                        provider: "anthropic".into(),
+                        context: Some("00c0ffee00c0ffee".into()),
+                    }),
                 },
                 content: vec![
                     AssistantContent::Reasoning(ReasoningBlock {
-                        id: None,
-                        pieces: vec![ReasoningPiece::Text {
-                            text: "list them".into(),
-                            signature: Some("sig".into()),
-                        }],
+                        text: "list them".into(),
+                        redacted: false,
+                        native: Some(
+                            json!({"type": "thinking", "thinking": "list them", "signature": "sig"}),
+                        ),
                     }),
                     AssistantContent::ToolCall(ToolCallBlock {
                         call_id: "call_1".into(),
                         name: "list_notes".into(),
                         input: json!({}),
-                        provider_ids: Some(ProviderCallIds {
-                            call_id: Some("toolu_1".into()),
-                            item_id: None,
+                        provider: Some(ProviderCall {
+                            id: Some("toolu_1".into()),
+                            native: None,
                         }),
                     }),
                 ],
@@ -502,10 +565,9 @@ mod tests {
                 origin: Origin {
                     provider: "anthropic".into(),
                     model: "claude-sonnet-5".into(),
+                    wire: None,
                 },
-                content: vec![AssistantContent::Text {
-                    text: "没有笔记".into(),
-                }],
+                content: vec![AssistantContent::text("没有笔记")],
                 end: RoundEnd::Interrupted {
                     reason: InterruptReason::ProviderError {
                         class: FailureClass::Overloaded,
@@ -536,7 +598,68 @@ mod tests {
         let tool = sample_round()[1].encode();
         let value: Value = serde_json::from_str(&tool.body).unwrap();
         assert_eq!(value["content"][1]["type"], "tool_call");
-        assert_eq!(value["content"][1]["provider_ids"]["call_id"], "toolu_1");
+        assert_eq!(value["content"][1]["provider"]["id"], "toolu_1");
+        assert_eq!(value["content"][0]["native"]["signature"], "sig");
+    }
+
+    #[test]
+    fn format_1_entries_upgrade_to_their_canonical_fields() {
+        let stored = StoredEntry {
+            format: 1,
+            body: json!({
+                "kind": "assistant",
+                "origin": {"provider": "openai", "model": "gpt-5.6"},
+                "content": [
+                    {"type": "reasoning", "id": "rs_1", "pieces": [
+                        {"type": "summary", "text": "first"},
+                        {"type": "encrypted", "data": "x"},
+                        {"type": "summary", "text": "second"}
+                    ]},
+                    {"type": "reasoning", "pieces": [{"type": "redacted", "data": "y"}]},
+                    {"type": "text", "text": "done"},
+                    {"type": "tool_call", "call_id": "call_1", "name": "list_notes", "input": {},
+                     "provider_ids": {"call_id": "call_abc", "item_id": "fc_1"}}
+                ],
+                "end": {"type": "tool_use"}
+            })
+            .to_string(),
+        };
+        let Entry::Assistant(round) = Entry::decode(&stored, 0).unwrap() else {
+            panic!("an assistant entry");
+        };
+        assert_eq!(round.origin.wire, None);
+        assert_eq!(
+            round.content,
+            vec![
+                AssistantContent::Reasoning(ReasoningBlock {
+                    text: "firstsecond".into(),
+                    redacted: false,
+                    native: None,
+                }),
+                AssistantContent::Reasoning(ReasoningBlock {
+                    text: String::new(),
+                    redacted: true,
+                    native: None,
+                }),
+                AssistantContent::text("done"),
+                AssistantContent::ToolCall(ToolCallBlock {
+                    call_id: "call_1".into(),
+                    name: "list_notes".into(),
+                    input: json!({}),
+                    provider: Some(ProviderCall {
+                        id: Some("call_abc".into()),
+                        native: None,
+                    }),
+                }),
+            ]
+        );
+        // A user entry of format 1 is format 2 already.
+        let user = StoredEntry {
+            format: 1,
+            body: json!({"kind": "user", "message_id": "m", "content": [{"type": "text", "text": "hi"}]})
+                .to_string(),
+        };
+        assert!(matches!(Entry::decode(&user, 0).unwrap(), Entry::User(_)));
     }
 
     #[test]
@@ -555,23 +678,6 @@ mod tests {
             decode_entries(&stored, 0),
             Err(TranscriptError::UnsupportedFormat(99))
         ));
-    }
-
-    #[test]
-    fn reasoning_display_text_skips_opaque_pieces() {
-        let block = ReasoningBlock {
-            id: Some("rs_1".into()),
-            pieces: vec![
-                ReasoningPiece::Summary {
-                    text: "first".into(),
-                },
-                ReasoningPiece::Encrypted { data: "x".into() },
-                ReasoningPiece::Summary {
-                    text: "second".into(),
-                },
-            ],
-        };
-        assert_eq!(block.display_text(), "firstsecond");
     }
 
     #[test]

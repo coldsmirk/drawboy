@@ -86,7 +86,7 @@ deployment's.
   `DRAWBOY_TEST_DATABASE_URL` and refuses databases not ending in `_test` (`docker compose up -d
   postgres`, then `CREATE DATABASE drawboy_test OWNER drawboy` on 127.0.0.1:55435).
 - `cargo fmt --all --check` / `cargo clippy --workspace --all-targets --all-features -- -D
-  warnings` — pinned toolchain 1.96.0.
+  warnings` — pinned toolchain 1.99.0.
 - `pnpm -r typecheck` / `pnpm lint:check` / `pnpm lint:css:check` / `pnpm test` /
   `pnpm -r build` — Node ≥ 24, pnpm 11.10.0.
 - `UPDATE_PROTOCOL_FIXTURES=1 cargo test --workspace --all-features` — re-record the golden

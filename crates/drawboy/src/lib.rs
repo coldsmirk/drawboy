@@ -75,9 +75,9 @@ pub use tool::{
 };
 pub use transcript::{
     AssistantContent, AssistantEntry, DataPart, ENTRY_FORMAT, Entry, ImageType, InterruptReason,
-    Origin, ProviderCallIds, ReasoningBlock, ReasoningPiece, RoundEnd, StoredEntry, ToolCallBlock,
-    ToolOutcome, ToolResultEntry, TranscriptError, UserContent, UserEntry, decode_entries,
-    derive_title, encode_entries, mint_call_id,
+    Origin, ProviderCall, ReasoningBlock, RoundEnd, StoredEntry, ToolCallBlock, ToolOutcome,
+    ToolResultEntry, TranscriptError, UserContent, UserEntry, decode_entries, derive_title,
+    encode_entries, mint_call_id,
 };
 pub use transport::Transport;
 pub use ui_message::{

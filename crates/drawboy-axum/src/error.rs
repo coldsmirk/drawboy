@@ -81,14 +81,6 @@ fn model_unavailable(id: &str) -> ApiError {
     )
 }
 
-fn unavailable(message: String) -> ApiError {
-    ApiError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "provider_unavailable",
-        message,
-    )
-}
-
 fn shutting_down() -> ApiError {
     ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -119,7 +111,6 @@ impl From<TurnRefusal> for ApiError {
         match refusal {
             TurnRefusal::NotConfigured => not_configured(),
             TurnRefusal::ModelUnavailable(id) => model_unavailable(&id),
-            TurnRefusal::Unavailable(message) => unavailable(message),
             TurnRefusal::ShuttingDown => shutting_down(),
             TurnRefusal::Invalid(message) => Self::invalid(message),
             TurnRefusal::NotFound => Self::not_found("no such session"),
@@ -149,7 +140,6 @@ impl From<CompactError> for ApiError {
         match error {
             CompactError::NotConfigured => not_configured(),
             CompactError::ModelUnavailable(id) => model_unavailable(&id),
-            CompactError::Unavailable(message) => unavailable(message),
             CompactError::ShuttingDown => shutting_down(),
             CompactError::NotFound => Self::not_found("no such session"),
             CompactError::Busy => busy("a turn is running for this session"),

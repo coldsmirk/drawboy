@@ -1,23 +1,13 @@
-//! The engine's invariants, driven by scripted provider streams (rig's mock model) and scripted
-//! journals: record-before-execute, every exit commits, retries only before output, approvals,
-//! argument validation, deferred groups, folds — and parity: every run's frames, reduced the way a
-//! client reduces them, equal what the run's committed entries derive.
+//! The engine's invariants, driven by scripted provider rounds (drawboy's own test transport) and
+//! scripted journals: record-before-execute, every exit commits, retries only before output,
+//! approvals, argument validation, deferred groups, folds — and parity: every run's frames,
+//! reduced the way a client reduces them, equal what the run's committed entries derive.
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
-use rig::completion::{
-    CompletionError, CompletionModel, CompletionRequest, CompletionResponse,
-    FinishReason as RigFinish, Usage,
-};
-use rig::streaming::{
-    RawStreamingChoice, StreamFinal, StreamingCompletionResponse, normalize_stream,
-};
-use rig::test_utils::{MockCompletionModel, MockError, MockStreamEvent, MockTurn};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -28,102 +18,140 @@ use crate::model::{ModelProfile, ModelSource};
 use crate::provider::ProviderKind;
 use crate::sink::CancelReason;
 use crate::tool::{Tool, ToolContext, ToolEffect, ToolGroup};
-use crate::transcript::{AssistantContent, ToolOutcome, ToolResultEntry, UserContent};
+use crate::transcript::{
+    AssistantContent, ProviderCall, ToolOutcome, ToolResultEntry, UserContent,
+};
+use crate::transport::scripted::{Script, Step};
+use crate::transport::{Completion, RoundEvent, classify_response};
 use crate::ui_message::{AssistantPart, ToolState, UiMessage, UserPart, derive_ui_messages};
 
 const SESSION: &str = "s1";
 
-/// A rig model scripted per call: streaming rounds and summarizer completions come from rig's
-/// mock models; queued stalls answer the first stream calls with a stream that sends its prefix
-/// and then nothing, ever.
+/// The provider of a test: rounds and summaries scripted per call (see [`Script`]). Stalls answer
+/// the stream calls before every scripted round.
 #[derive(Clone)]
 struct Scripted {
-    stream: MockCompletionModel,
-    complete: MockCompletionModel,
-    stalls: Arc<Mutex<VecDeque<Option<String>>>>,
+    script: Script,
 }
 
 impl Scripted {
-    fn rounds(rounds: Vec<Vec<MockStreamEvent>>) -> Self {
+    fn rounds(rounds: Vec<Vec<Step>>) -> Self {
         Self {
-            stream: MockCompletionModel::from_stream_turns(rounds),
-            complete: MockCompletionModel::from_turns(Vec::<MockTurn>::new()),
-            stalls: Arc::default(),
+            script: Script::rounds(rounds),
         }
     }
 
-    fn summaries(mut self, turns: Vec<MockTurn>) -> Self {
-        self.complete = MockCompletionModel::from_turns(turns);
-        self
+    fn summaries(self, summaries: Vec<Result<Completion, ProviderFailure>>) -> Self {
+        Self {
+            script: self.script.summaries(summaries),
+        }
     }
 
     /// Answer the next stream call with `prefix` (if any), then silence.
     fn stall(self, prefix: Option<&str>) -> Self {
-        self.stalls
-            .lock()
-            .unwrap()
-            .push_back(prefix.map(str::to_owned));
-        self
+        let mut round: Vec<Step> = prefix.map(text).into_iter().collect();
+        round.push(Step::Stall);
+        Self {
+            script: self.script.first(round),
+        }
     }
 }
 
-impl CompletionModel for Scripted {
-    async fn completion(
-        &self,
-        request: CompletionRequest,
-    ) -> Result<CompletionResponse, CompletionError> {
-        self.complete.completion(request).await
-    }
-
-    async fn stream(
-        &self,
-        request: CompletionRequest,
-    ) -> Result<StreamingCompletionResponse, CompletionError> {
-        let stall = self.stalls.lock().unwrap().pop_front();
-        let Some(prefix) = stall else {
-            return self.stream.stream(request).await;
-        };
-        let head = futures::stream::iter(
-            prefix.map(|text| Ok(RawStreamingChoice::<StreamFinal>::Message(text))),
-        );
-        let silent = head.chain(futures::stream::pending());
-        Ok(StreamingCompletionResponse::stream(
-            "mock",
-            normalize_stream(Box::pin(silent), Ok::<StreamFinal, CompletionError>),
-        ))
+fn usage(input: u64, output: u64) -> TokenUsage {
+    TokenUsage {
+        input,
+        cache_read: 0,
+        cache_write: 0,
+        output,
+        reasoning: 0,
     }
 }
 
-fn usage(input: u64, output: u64) -> Usage {
-    let mut usage = Usage::new();
-    usage.input_tokens = input;
-    usage.output_tokens = output;
-    usage.total_tokens = input + output;
-    usage
+fn done(input: u64, output: u64) -> Step {
+    RoundEvent::Finished {
+        finish: None,
+        usage: Some(usage(input, output)),
+        origin: None,
+    }
+    .into()
 }
 
-fn done(input: u64, output: u64) -> MockStreamEvent {
-    MockStreamEvent::final_response(usage(input, output))
+fn done_with(finish: RoundFinish) -> Step {
+    RoundEvent::Finished {
+        finish: Some(finish),
+        usage: Some(usage(100, 10)),
+        origin: None,
+    }
+    .into()
 }
 
-fn done_with(reason: RigFinish) -> MockStreamEvent {
-    MockStreamEvent::FinalResponse(
-        StreamFinal::new("mock", usage(100, 10)).with_finish_reason(reason),
-    )
+fn provider_error(status: u16, body: &str) -> Step {
+    RoundEvent::Failed(classify_response(Some(status), body, None)).into()
 }
 
-fn provider_error(status: u16, body: &str) -> MockStreamEvent {
-    MockStreamEvent::Error(MockError::ProviderResponse(
-        rig::ProviderResponseError::new(axum::http::StatusCode::from_u16(status).unwrap(), body),
-    ))
+fn call(key: &str, name: &str, input: Value) -> Step {
+    RoundEvent::ToolCall {
+        key: key.into(),
+        name: name.into(),
+        input,
+        provider: None,
+    }
+    .into()
 }
 
-fn call(key: &str, name: &str, input: Value) -> MockStreamEvent {
-    MockStreamEvent::tool_call(key, name, input)
+/// A call the provider issued its own id for.
+fn provider_call(key: &str, name: &str, input: Value, id: &str) -> Step {
+    RoundEvent::ToolCall {
+        key: key.into(),
+        name: name.into(),
+        input,
+        provider: Some(ProviderCall {
+            id: Some(id.into()),
+            native: None,
+        }),
+    }
+    .into()
 }
 
-fn text(text: &str) -> MockStreamEvent {
-    MockStreamEvent::text(text)
+fn call_name(key: &str, name: &str) -> Step {
+    RoundEvent::ToolCallStart {
+        key: key.into(),
+        name: name.into(),
+    }
+    .into()
+}
+
+fn call_arguments(key: &str, delta: &str) -> Step {
+    RoundEvent::ToolCallDelta {
+        key: key.into(),
+        delta: delta.into(),
+    }
+    .into()
+}
+
+fn text(text: &str) -> Step {
+    RoundEvent::Text {
+        key: "text".into(),
+        text: text.into(),
+    }
+    .into()
+}
+
+fn reasoning(text: &str) -> Step {
+    RoundEvent::ReasoningDelta {
+        key: "reasoning".into(),
+        text: text.into(),
+    }
+    .into()
+}
+
+/// The summarizer's memo.
+fn memo(text: &str) -> Result<Completion, ProviderFailure> {
+    Ok(Completion {
+        text: text.into(),
+        finish: None,
+        usage: None,
+    })
 }
 
 fn profile(window: u32) -> ModelProfile {
@@ -357,7 +385,7 @@ impl Harness {
 
     fn on(kind: ProviderKind, model: Scripted, window: u32) -> Self {
         Self {
-            transport: Transport::from_model(kind, "test-model", profile(window), model),
+            transport: Transport::scripted(kind, "test-model", profile(window), model.script),
             tools: ToolSet::new(),
             history: History::default(),
             journal: Arc::default(),
@@ -838,10 +866,9 @@ fn filler(exchanges: usize, bytes: usize) -> Vec<Entry> {
                     origin: Origin {
                         provider: "deepseek".into(),
                         model: "test-model".into(),
+                        wire: None,
                     },
-                    content: vec![AssistantContent::Text {
-                        text: "y".repeat(bytes),
-                    }],
+                    content: vec![AssistantContent::text("y".repeat(bytes))],
                     end: RoundEnd::Stop,
                     usage: None,
                 }),
@@ -898,7 +925,7 @@ fn is_card(frame: &Frame) -> bool {
 #[tokio::test]
 async fn a_plain_reply_streams_blocks_inside_one_step() {
     let run = Harness::new(Scripted::rounds(vec![vec![
-        MockStreamEvent::reasoning_delta("think"),
+        reasoning("think"),
         text("Hello"),
         text(", world"),
         done(100, 10),
@@ -950,7 +977,7 @@ async fn a_tool_round_runs_the_call_and_records_its_result_and_data() {
     let calls = tool.calls.clone();
     let model = Scripted::rounds(vec![
         vec![
-            call("k1", "list_notes", json!({})).with_call_id("call_p1"),
+            provider_call("k1", "list_notes", json!({}), "call_p1"),
             done(100, 5),
         ],
         vec![text("No notes."), done(150, 5)],
@@ -987,9 +1014,9 @@ async fn a_tool_round_runs_the_call_and_records_its_result_and_data() {
     assert!(recorded.call_id.starts_with("call_"));
     assert_eq!(
         recorded
-            .provider_ids
+            .provider
             .as_ref()
-            .and_then(|ids| ids.call_id.as_deref()),
+            .and_then(|provider| provider.id.as_deref()),
         Some("call_p1")
     );
 }
@@ -1030,7 +1057,7 @@ async fn the_user_message_is_recorded_before_the_first_request() {
 
     // And a turn whose message cannot be recorded never reaches the provider.
     let model = Scripted::rounds(vec![vec![text("hi"), done(10, 1)]]);
-    let requests = model.stream.clone();
+    let requests = model.script.clone();
     let run = Harness::new(model)
         .journal(Journal::refusing_checkpoint(1, JournalOutcome::Unavailable))
         .run()
@@ -1039,7 +1066,7 @@ async fn the_user_message_is_recorded_before_the_first_request() {
         run.end(),
         TurnEnd::Interrupted(InterruptReason::AuditUnavailable)
     );
-    assert_eq!(requests.request_count(), 0);
+    assert_eq!(requests.round_requests().len(), 0);
 }
 
 #[tokio::test]
@@ -1244,11 +1271,11 @@ async fn a_client_that_stops_reading_mid_round_gets_no_further_call() {
     let turn = tokio::spawn(run_turn(
         TurnRequest {
             session_id: SESSION.into(),
-            transport: Transport::from_model(
+            transport: Transport::scripted(
                 ProviderKind::Deepseek,
                 "test-model",
                 profile(200_000),
-                model,
+                model.script,
             ),
             system: String::new(),
             context_document: None,
@@ -1299,7 +1326,7 @@ async fn a_superseded_checkpoint_stops_the_turn() {
         vec![call("k1", "list_notes", json!({})), done(100, 5)],
         vec![text("never"), done(100, 5)],
     ]);
-    let requests = model.stream.clone();
+    let requests = model.script.clone();
     let run = Harness::new(model)
         .tools(ToolSet::new().tool(Probe::new("list_notes", ToolEffect::ReadOnly)))
         // 1: the user message; 2: after the result.
@@ -1308,7 +1335,7 @@ async fn a_superseded_checkpoint_stops_the_turn() {
         .await;
     assert_eq!(run.end(), TurnEnd::Interrupted(InterruptReason::Superseded));
     assert_eq!(
-        requests.request_count(),
+        requests.round_requests().len(),
         1,
         "no round after the lease was lost"
     );
@@ -1546,19 +1573,14 @@ async fn a_stream_cut_after_output_is_not_retried() {
     let Some(Entry::Assistant(round)) = run.outcome.entries.last() else {
         panic!("the cut round is recorded")
     };
-    assert_eq!(
-        round.content,
-        [AssistantContent::Text {
-            text: "partial".into()
-        }]
-    );
+    assert_eq!(round.content, [AssistantContent::text("partial")]);
 }
 
 #[tokio::test]
 async fn a_call_left_unfinished_is_a_truncated_round() {
     let model = Scripted::rounds(vec![vec![
-        MockStreamEvent::tool_call_name_delta("k1", "save_note"),
-        MockStreamEvent::tool_call_arguments_delta("k1", "{\"title\":"),
+        call_name("k1", "save_note"),
+        call_arguments("k1", "{\"title\":"),
         done(100, 5),
     ]]);
     let tool = Probe::new("save_note", ToolEffect::Mutating);
@@ -1613,7 +1635,7 @@ async fn a_stalled_stream_times_out_and_is_retried() {
 
 #[tokio::test]
 async fn a_length_stop_is_the_turns_finish_reason() {
-    let model = Scripted::rounds(vec![vec![text("long…"), done_with(RigFinish::Length)]]);
+    let model = Scripted::rounds(vec![vec![text("long…"), done_with(RoundFinish::Length)]]);
     let run = Harness::new(model).run().await;
     assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Length));
     assert_eq!(
@@ -1708,7 +1730,7 @@ async fn a_group_tool_needs_its_group_loaded_first() {
         vec![call("k3", "export_notes", json!({})), done(120, 5)],
         vec![text("exported"), done(130, 5)],
     ]);
-    let requests = model.stream.clone();
+    let requests = model.script.clone();
     let run = Harness::new(model)
         .tools(
             ToolSet::new().group(
@@ -1734,12 +1756,12 @@ async fn a_group_tool_needs_its_group_loaded_first() {
     );
     assert_eq!(run.outcome.active_groups, ["export"]);
     // The group's tools reach the provider only after the load; the loader never changes.
-    let requests = requests.requests();
+    let requests = requests.round_requests();
     let names = |index: usize| -> Vec<String> {
         requests[index]
             .tools
             .iter()
-            .map(|tool| tool.name.clone())
+            .map(|tool| tool.name.to_string())
             .collect()
     };
     assert_eq!(names(0), [LOAD_TOOL_GROUP]);
@@ -1778,12 +1800,12 @@ async fn the_round_limit_finishes_the_turn_with_a_notice() {
 async fn tool_input_streams_under_one_id_before_the_call_completes() {
     let model = Scripted::rounds(vec![
         vec![
-            MockStreamEvent::tool_call_name_delta("k1", "list_notes"),
-            MockStreamEvent::tool_call_arguments_delta("k1", "{"),
+            call_name("k1", "list_notes"),
+            call_arguments("k1", "{"),
             // Text after a call began keeps its place after the call — in the frames and in the
             // committed round alike (the parity check).
             text("while calling"),
-            MockStreamEvent::tool_call_arguments_delta("k1", "}"),
+            call_arguments("k1", "}"),
             call("k1", "list_notes", json!({})),
             done(100, 5),
         ],
@@ -1838,9 +1860,13 @@ async fn inline_think_splits_into_reasoning_for_providers_that_inline_it() {
 #[tokio::test]
 async fn an_oversized_context_folds_before_the_request() {
     // 20 exchanges of ~4k tokens each against a 32k window: far over the threshold.
-    let model = Scripted::rounds(vec![vec![text("fresh"), done(5_000, 5)]]).summaries(vec![
-        MockTurn::text("the memo").with_usage(usage(30_000, 800)),
-    ]);
+    let model = Scripted::rounds(vec![vec![text("fresh"), done(5_000, 5)]]).summaries(vec![Ok(
+        Completion {
+            text: "the memo".into(),
+            finish: None,
+            usage: Some(usage(30_000, 800)),
+        },
+    )]);
     let run = Harness::on(ProviderKind::Deepseek, model, 32_000)
         .history(filler(20, 8_000))
         .run()
@@ -1884,7 +1910,7 @@ async fn a_fold_into_the_turn_takes_its_entries_out_of_the_context_only() {
     // Keeping one token verbatim, the fold after the turn cuts into the turn itself: its user
     // entry leaves the context — never the transcript.
     let model = Scripted::rounds(vec![vec![text("the answer"), done(990_000, 5)]])
-        .summaries(vec![MockTurn::text("the memo")]);
+        .summaries(vec![memo("the memo")]);
     let mut policy = policy();
     policy.compaction.keep_recent_tokens = 1;
     let run = Harness::on(ProviderKind::Deepseek, model, 1_000_000)
@@ -1914,7 +1940,7 @@ async fn a_fold_inside_the_turn_leaves_every_later_checkpoint_whole() {
         vec![call("c2", "save", json!({})), done(100, 5)],
         vec![text("saved twice"), done(100, 5)],
     ])
-    .summaries(vec![MockTurn::text("the memo")]);
+    .summaries(vec![memo("the memo")]);
     let mut policy = policy();
     policy.compaction.keep_recent_tokens = 1;
     let run = Harness::on(ProviderKind::Deepseek, model, 1_000_000)
@@ -1941,8 +1967,8 @@ async fn a_small_window_folds_a_history_larger_than_itself() {
     // Ten 1K-token entries against an 8K window: the policy's 20K of recent context would keep
     // all of it — the budget comes from the window instead.
     let model = Scripted::rounds(vec![vec![text("fits"), done(3_000, 5)]])
-        .summaries(vec![MockTurn::text("the memo")]);
-    let summaries = model.complete.clone();
+        .summaries(vec![memo("the memo")]);
+    let summaries = model.script.clone();
     let run = Harness::on(ProviderKind::Deepseek, model, 8_192)
         .history(filler(5, 4_000))
         .run()
@@ -1951,11 +1977,14 @@ async fn a_small_window_folds_a_history_larger_than_itself() {
     assert_eq!(run.outcome.folds.len(), 1);
     // The memo was asked for within a quarter of the room the window leaves, and the summary
     // request fits the window beside it.
-    let request = summaries.requests().pop().expect("a summary request");
+    let request = summaries
+        .summary_requests()
+        .pop()
+        .expect("a summary request");
     let cap = request.max_tokens.expect("the memo has a ceiling");
     assert!(cap <= (8_192 - 2_048) / 4, "{cap}");
     let prompt: u64 = request
-        .chat_history
+        .messages
         .iter()
         .map(|message| serde_json::to_string(message).unwrap().len() as u64 / 4)
         .sum();
@@ -1970,8 +1999,8 @@ async fn the_context_document_outlives_a_fold_that_takes_the_turns_message() {
         vec![call("c1", "save", json!({})), done(990_000, 5)],
         vec![text("saved"), done(100, 5)],
     ])
-    .summaries(vec![MockTurn::text("the memo")]);
-    let requests = model.stream.clone();
+    .summaries(vec![memo("the memo")]);
+    let requests = model.script.clone();
     let mut policy = policy();
     policy.compaction.keep_recent_tokens = 1;
     let run = Harness::on(ProviderKind::Deepseek, model, 1_000_000)
@@ -1982,11 +2011,11 @@ async fn the_context_document_outlives_a_fold_that_takes_the_turns_message() {
         .await;
     assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
     assert_eq!(run.outcome.folds.len(), 1);
-    let requests = requests.requests();
+    let requests = requests.round_requests();
     assert_eq!(requests.len(), 2);
     for (index, request) in requests.iter().enumerate() {
         assert!(
-            format!("{:?}", request.chat_history).contains("page=notes"),
+            format!("{:?}", request.messages).contains("page=notes"),
             "request {index} lost the context document"
         );
     }
@@ -2001,7 +2030,7 @@ async fn a_context_overflow_folds_once_and_retries() {
         r#"{"error":{"message":"This model's maximum context length is exceeded","type":"invalid_request_error","code":"context_length_exceeded"}}"#,
     );
     let model = Scripted::rounds(vec![vec![overflow], vec![text("fits now"), done(100, 5)]])
-        .summaries(vec![MockTurn::text("memo")]);
+        .summaries(vec![memo("memo")]);
     let run = Harness::on(ProviderKind::Deepseek, model, 1_000_000)
         .history(filler(6, 4_000))
         .run()
@@ -2027,13 +2056,14 @@ async fn a_failed_summary_folds_by_truncation_keeping_the_ledger() {
                 origin: Origin {
                     provider: "deepseek".into(),
                     model: "test-model".into(),
+                    wire: None,
                 },
                 content: vec![AssistantContent::ToolCall(
                     crate::transcript::ToolCallBlock {
                         call_id: "call_x".into(),
                         name: "save_note".into(),
                         input: json!({ "title": "milk" }),
-                        provider_ids: None,
+                        provider: None,
                     },
                 )],
                 end: RoundEnd::ToolUse,
@@ -2049,8 +2079,9 @@ async fn a_failed_summary_folds_by_truncation_keeping_the_ledger() {
             }),
         ],
     );
-    let model = Scripted::rounds(vec![vec![text("ok"), done(100, 5)]])
-        .summaries(vec![MockTurn::error("summarizer down")]);
+    let model = Scripted::rounds(vec![vec![text("ok"), done(100, 5)]]).summaries(vec![Err(
+        ProviderFailure::new(FailureClass::Network, "summarizer down"),
+    )]);
     let run = Harness::on(ProviderKind::Deepseek, model, 32_000)
         .history(tail)
         .run()
@@ -2071,12 +2102,12 @@ async fn a_manual_compaction_seams_at_the_end() {
         tail,
         occupancy: None,
     };
-    let model = Scripted::rounds(Vec::new()).summaries(vec![MockTurn::text("memo")]);
-    let transport = Transport::from_model(
+    let model = Scripted::rounds(Vec::new()).summaries(vec![memo("memo")]);
+    let transport = Transport::scripted(
         ProviderKind::Deepseek,
         "test-model",
         profile(200_000),
-        model,
+        model.script,
     );
     let compacted = compact(
         &transport,

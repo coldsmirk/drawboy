@@ -2,12 +2,12 @@
 //! declarative table (purser's proven pattern, adapted to env-driven server config).
 //!
 //! Architectural rule: **adding a provider touches this table and one arm of
-//! [`crate::Transport::connect`]** (rig's per-provider clients are distinct concrete types).
+//! [`crate::Transport::connect`]** (each provider is one of rig's wires).
 //! Everything else reads these declarations through [`ProviderKind::profile`].
 
-/// Supported providers — rig's native clients (Zai is Zhipu / Z.ai, the GLM models; the name
-/// follows rig's). The lowercase id is the `{PREFIX}_PROVIDER` value (see [`crate::AssistantConfig::from_env`]);
-/// renaming one breaks configs.
+/// Supported providers — rig's wires (Zai is Zhipu / Z.ai, the GLM models; the name follows
+/// rig's). The lowercase id is the `{PREFIX}_PROVIDER` value (see
+/// [`crate::AssistantConfig::from_env`]); renaming one breaks configs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
     Deepseek,
@@ -282,9 +282,7 @@ impl ProviderKind {
             .unwrap_or(self.profile().default_base_url)
             .trim_end_matches('/');
         match self {
-            ProviderKind::Anthropic => {
-                rig::providers::anthropic::client::normalize_anthropic_base_url(base)
-            }
+            ProviderKind::Anthropic => rig::providers::anthropic::wire::normalize_base_url(base),
             _ => base.to_owned(),
         }
     }

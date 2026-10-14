@@ -2,7 +2,7 @@
   "compacted": true,
   "context": {
     "source": "estimated",
-    "tokens": 159,
+    "tokens": 149,
     "window": 1000000
   },
   "memo": "The user saved a note titled Hello, then asked for a long answer.",

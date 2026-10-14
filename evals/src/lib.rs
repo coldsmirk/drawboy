@@ -124,7 +124,7 @@ impl TurnRun {
                         .content
                         .iter()
                         .filter_map(|piece| match piece {
-                            AssistantContent::Text { text } => Some(text.as_str()),
+                            AssistantContent::Text { text, .. } => Some(text.as_str()),
                             _ => None,
                         })
                         .collect::<Vec<_>>()
@@ -252,8 +252,7 @@ impl Evaluator {
         case: &FoldCase,
         usage: &mut TokenUsage,
     ) -> Result<Vec<Check>, String> {
-        let transport =
-            Transport::connect(&self.subject, &self.http).map_err(|failure| failure.to_string())?;
+        let transport = Transport::connect(&self.subject, &self.http);
         let tail = (case.history)();
         let history = History {
             fold: None,
@@ -309,8 +308,7 @@ impl Evaluator {
 
     /// Run one turn the way a host does: every frame read, every card answered.
     async fn drive(&self, config: &AssistantConfig, setup: Setup<'_>) -> Result<TurnRun, String> {
-        let transport =
-            Transport::connect(config, &self.http).map_err(|failure| failure.to_string())?;
+        let transport = Transport::connect(config, &self.http);
         let (sender, mut receiver) = mpsc::channel(1024);
         let broker = Arc::new(InteractionBroker::new());
         let request = TurnRequest {
@@ -407,9 +405,10 @@ mod tests {
 
     use super::*;
 
-    /// Whether a request carries the judge's instructions.
+    /// Whether a request carries the judge's instructions — its system message, whose content the
+    /// wire spells as text parts.
     fn from_judge(body: &Value) -> bool {
-        body["messages"][0]["content"]
+        body["messages"][0]["content"][0]["text"]
             .as_str()
             .is_some_and(|system| system.starts_with("You grade"))
     }

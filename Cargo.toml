@@ -5,7 +5,7 @@ members = ["crates/*", "evals", "examples/minimal-host", "playground/host"]
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
-rust-version = "1.96"
+rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/coldsmirk/drawboy"
 
@@ -18,10 +18,12 @@ drawboy-host = { path = "crates/drawboy-host" }
 drawboy-axum = { path = "crates/drawboy-axum" }
 drawboy-postgres = { path = "crates/drawboy-postgres" }
 
-# --- the LLM transport: rig-core's per-provider clients and one streaming completion per round.
-#     drawboy owns the tool loop and the transcript model on top of it, so hosts never import rig
-#     and no rig type is ever persisted. ---
-rig = { package = "rig-core", version = "0.42", default-features = false, features = ["reqwest", "rustls"] }
+# --- the LLM transport: rig-core's provider wires and one streaming completion per round. drawboy
+#     owns the tool loop and the transcript model on top of it, so hosts never import rig and no
+#     rig type is ever persisted. rig-core carries no HTTP client of its own: rig-reqwest puts the
+#     host's reqwest client (its pool, TLS, and proxy policy) under every wire. ---
+rig = { package = "rig-core", version = "0.44", default-features = false }
+rig-reqwest = { version = "0.44", default-features = false, features = ["rustls"] }
 
 # --- runtime / server ---
 axum = "0.8.9"
@@ -33,7 +35,7 @@ futures = "0.3"
 
 # --- persistence (drawboy-postgres): sqlx keeps the adapter ORM-free — hosts bring their own
 #     data layer; the adapter only needs parameterized SQL and LISTEN/NOTIFY. ---
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "macros"] }
 
 # --- shared plumbing ---
 # The same major rig uses, so one HTTP/TLS stack (rustls on aws-lc-rs) serves every call.
@@ -41,7 +43,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "que
 # Tool-argument validation against each tool's declared JSON Schema. Default features off: no
 # remote `$ref` resolution (and no second HTTP stack).
 jsonschema = { version = "0.58", default-features = false }
-base64 = "0.22"
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

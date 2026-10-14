@@ -87,7 +87,7 @@ impl Recorded {
 
 /// Run one turn of `script` against `config`.
 pub async fn drive(config: &AssistantConfig, script: Script) -> Recorded {
-    let transport = Transport::connect(config, &reqwest::Client::new()).expect("the client builds");
+    let transport = Transport::connect(config, &reqwest::Client::new());
     let (sender, mut receiver) = mpsc::channel(1024);
     let broker = Arc::new(InteractionBroker::new());
     let cancel = TurnCancel::new();

@@ -402,6 +402,7 @@ async fn a_fold_before_the_request() {
     let origin = Origin {
         provider: "deepseek".into(),
         model: drawboy::mock::MOCK_MODEL.into(),
+        wire: None,
     };
     let tail: Vec<Entry> = (0..6)
         .flat_map(|index| {
@@ -414,9 +415,7 @@ async fn a_fold_before_the_request() {
                 }),
                 Entry::Assistant(AssistantEntry {
                     origin: origin.clone(),
-                    content: vec![AssistantContent::Text {
-                        text: "y".repeat(20_000),
-                    }],
+                    content: vec![AssistantContent::text("y".repeat(20_000))],
                     end: RoundEnd::Stop,
                     usage: None,
                 }),

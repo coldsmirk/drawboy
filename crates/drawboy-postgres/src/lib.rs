@@ -7,6 +7,12 @@
 //!
 //! The schema is versioned: run [`migrate`] at boot (every replica may; an advisory lock
 //! serializes them).
+//!
+//! **Every SQL string here is built from compile-time constants** — column lists, retention
+//! intervals, table names written in this crate — never from caller text; a value reaches a
+//! statement only as a bind parameter. That is the audit sqlx's `SqlSafeStr` asks for, and it is
+//! why the `format!`-built statements wear `AssertSqlSafe`, at each call site, where an auditor
+//! looks for it.
 
 mod error;
 mod memories;

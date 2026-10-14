@@ -15,6 +15,7 @@ use drawboy_host::store::{
     LeaseStatus, NewSession, SessionCursor, SessionMeta, SessionRead, SessionSearchHit,
     SessionStart, SessionStore, SessionSummary, StoreError, TurnCommit,
 };
+use sqlx::AssertSqlSafe;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -240,11 +241,11 @@ fn like_pattern(query: &str) -> String {
 #[async_trait]
 impl SessionStore for PostgresSessionStore {
     async fn create(&self, session: &NewSession) -> Result<Option<SessionMeta>, StoreError> {
-        let inserted = sqlx::query(&format!(
+        let inserted = sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO drawboy_sessions (id, owner, title, turn_token, locked_until, turn_message_id) \
              VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6) \
              ON CONFLICT (id) DO NOTHING RETURNING {META}"
-        ))
+        )))
         .bind(&session.id)
         .bind(session.owner.id())
         .bind(&session.title)
@@ -258,9 +259,9 @@ impl SessionStore for PostgresSessionStore {
             return meta_from(&row).map(Some);
         }
         // The id exists: this token's own create landing earlier (a replay), or someone else's.
-        let replay = sqlx::query(&format!(
+        let replay = sqlx::query(AssertSqlSafe(format!(
             "SELECT {META} FROM drawboy_sessions WHERE id = $1 AND owner = $2 AND turn_token = $3"
-        ))
+        )))
         .bind(&session.id)
         .bind(session.owner.id())
         .bind(session.token)
@@ -272,7 +273,7 @@ impl SessionStore for PostgresSessionStore {
 
     async fn claim(&self, request: &ClaimRequest) -> Result<ClaimOutcome, StoreError> {
         let mut transaction = self.begin().await?;
-        let claimed = sqlx::query(&format!(
+        let claimed = sqlx::query(AssertSqlSafe(format!(
             "UPDATE drawboy_sessions \
              SET turn_token = $3, locked_until = now() + make_interval(secs => $4), \
                  turn_message_id = $5, cancel_requested = false, parked_id = NULL, \
@@ -280,7 +281,7 @@ impl SessionStore for PostgresSessionStore {
              WHERE id = $1 AND owner = $2 \
                AND (turn_token IS NULL OR locked_until <= now() OR turn_token = $3) \
              RETURNING {META}"
-        ))
+        )))
         .bind(&request.session_id)
         .bind(request.owner.id())
         .bind(request.token)
@@ -562,9 +563,9 @@ impl SessionStore for PostgresSessionStore {
         owner: &Principal,
         session_id: &str,
     ) -> Result<Option<SessionMeta>, StoreError> {
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "SELECT {META} FROM drawboy_sessions WHERE id = $1 AND owner = $2"
-        ))
+        )))
         .bind(session_id)
         .bind(owner.id())
         .fetch_optional(&self.pool)
@@ -585,9 +586,9 @@ impl SessionStore for PostgresSessionStore {
             .execute(&mut *transaction)
             .await
             .map_err(store_error)?;
-        let Some(row) = sqlx::query(&format!(
+        let Some(row) = sqlx::query(AssertSqlSafe(format!(
             "SELECT {META} FROM drawboy_sessions WHERE id = $1 AND owner = $2"
-        ))
+        )))
         .bind(session_id)
         .bind(owner.id())
         .fetch_optional(&mut *transaction)

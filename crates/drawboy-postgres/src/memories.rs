@@ -5,6 +5,7 @@
 use async_trait::async_trait;
 use drawboy::{MemoryKind, MemoryScope, MemorySettings};
 use drawboy_host::store::{InsertOutcome, MemoryRecord, MemoryStore, NewMemory, StoreError};
+use sqlx::AssertSqlSafe;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
@@ -83,11 +84,11 @@ impl MemoryStore for PostgresMemoryStore {
     }
 
     async fn for_turn(&self, scope_key: Option<&str>) -> Result<Vec<MemoryRecord>, StoreError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM drawboy_memories \
              WHERE NOT disabled AND (scope = 'platform' OR (scope = 'scoped' AND scope_key = $1)) \
              ORDER BY created_at DESC, id DESC"
-        ))
+        )))
         .bind(scope_key)
         .fetch_all(&self.pool)
         .await
@@ -100,11 +101,11 @@ impl MemoryStore for PostgresMemoryStore {
         scope: Option<MemoryScope>,
         scope_key: Option<&str>,
     ) -> Result<Vec<MemoryRecord>, StoreError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM drawboy_memories \
              WHERE ($1::text IS NULL OR scope = $1) AND ($2::text IS NULL OR scope_key = $2) \
              ORDER BY created_at DESC, id DESC"
-        ))
+        )))
         .bind(scope.map(MemoryScope::as_str))
         .bind(scope_key)
         .fetch_all(&self.pool)
@@ -114,9 +115,9 @@ impl MemoryStore for PostgresMemoryStore {
     }
 
     async fn get(&self, id: &str) -> Result<Option<MemoryRecord>, StoreError> {
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM drawboy_memories WHERE id = $1"
-        ))
+        )))
         .bind(id)
         .fetch_optional(&self.pool)
         .await
@@ -152,10 +153,10 @@ impl MemoryStore for PostgresMemoryStore {
             transaction.rollback().await.map_err(store_error)?;
             return Ok(InsertOutcome::CapExceeded { count, cap });
         }
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO drawboy_memories (id, scope, scope_key, kind, content, source_session) \
              VALUES ($1, $2, $3, $4, $5, $6) RETURNING {COLUMNS}"
-        ))
+        )))
         .bind(&entry.id)
         .bind(entry.scope.as_str())
         .bind(&entry.scope_key)
@@ -177,10 +178,10 @@ impl MemoryStore for PostgresMemoryStore {
         content: &str,
         disabled: bool,
     ) -> Result<Option<MemoryRecord>, StoreError> {
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "UPDATE drawboy_memories SET kind = $2, content = $3, disabled = $4, updated_at = now() \
              WHERE id = $1 RETURNING {COLUMNS}"
-        ))
+        )))
         .bind(id)
         .bind(kind.as_str())
         .bind(content)

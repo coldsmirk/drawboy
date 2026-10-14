@@ -254,8 +254,7 @@ pub fn finish_chunk(reason: &str) -> Value {
     chunk(json!({}), Some(reason))
 }
 
-/// A finish chunk that also carries usage. The cache-split fields are mandatory in the DeepSeek
-/// dialect.
+/// A finish chunk that also carries usage, the cache split included as DeepSeek reports it.
 pub fn finish_chunk_with_usage(reason: &str, prompt: u64, completion: u64) -> Value {
     finish_chunk_with_cached_usage(reason, prompt, 0, completion)
 }

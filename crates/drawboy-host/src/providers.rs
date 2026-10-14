@@ -500,10 +500,7 @@ impl ProviderService {
             latency_ms: None,
             error: Some(error),
         };
-        let transport = match Transport::connect(&config, &self.http) {
-            Ok(transport) => transport,
-            Err(failure) => return Ok(failed(failure.detail)),
-        };
+        let transport = Transport::connect(&config, &self.http);
         let started = Instant::now();
         Ok(match transport.test_connection().await {
             Ok(()) => ConnectionTest {

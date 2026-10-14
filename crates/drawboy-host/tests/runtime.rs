@@ -678,13 +678,14 @@ async fn a_crashed_turns_checkpoint_stands_for_the_next_turn() {
             origin: drawboy::Origin {
                 provider: "deepseek".to_owned(),
                 model: config.model.clone(),
+                wire: None,
             },
             content: vec![drawboy::AssistantContent::ToolCall(
                 drawboy::ToolCallBlock {
                     call_id: "call_1".to_owned(),
                     name: "save_note".to_owned(),
                     input: json!({}),
-                    provider_ids: None,
+                    provider: None,
                 },
             )],
             end: drawboy::RoundEnd::ToolUse,
@@ -769,7 +770,7 @@ impl SessionStore for Flaky {
     ) -> Result<CompleteOutcome, StoreError> {
         if self
             .commit_failures
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                 left.checked_sub(1)
             })
             .is_ok()

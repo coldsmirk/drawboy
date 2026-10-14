@@ -248,10 +248,9 @@ fn exchange(index: usize, bytes: usize) -> [Entry; 2] {
             origin: Origin {
                 provider: "deepseek".into(),
                 model: drawboy::mock::MOCK_MODEL.into(),
+                wire: None,
             },
-            content: vec![AssistantContent::Text {
-                text: "y".repeat(bytes),
-            }],
+            content: vec![AssistantContent::text("y".repeat(bytes))],
             end: RoundEnd::Stop,
             usage: None,
         }),

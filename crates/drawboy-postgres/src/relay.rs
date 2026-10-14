@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use drawboy::InteractionAnswer;
 use drawboy_host::RelaySink;
 use drawboy_host::store::{Published, Relay, RelayedAnswer, StoreError};
+use sqlx::AssertSqlSafe;
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 
@@ -46,9 +47,9 @@ impl PostgresRelay {
 impl Relay for PostgresRelay {
     async fn publish_answer(&self, answer: &RelayedAnswer) -> Result<Published, StoreError> {
         let mut transaction = self.pool.begin().await.map_err(store_error)?;
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "DELETE FROM drawboy_interaction_answers WHERE created_at < now() - interval '{ANSWER_RETENTION}'"
-        ))
+        )))
         .execute(&mut *transaction)
         .await
         .map_err(store_error)?;

@@ -304,7 +304,7 @@ pub(crate) fn estimate_entry_tokens(entry: &Entry) -> u64 {
             .content
             .iter()
             .map(|content| match content {
-                AssistantContent::Text { text } => bytes(text),
+                AssistantContent::Text { text, .. } => bytes(text),
                 AssistantContent::ToolCall(call) => {
                     bytes(&call.name) + bytes(&compact_json(&call.input))
                 }
@@ -410,7 +410,7 @@ fn transcript_lines(entries: &[Entry]) -> Vec<String> {
             Entry::Assistant(round) => {
                 for content in &round.content {
                     match content {
-                        AssistantContent::Text { text } if !text.trim().is_empty() => {
+                        AssistantContent::Text { text, .. } if !text.trim().is_empty() => {
                             lines.push(format!("Assistant:\n{}", text.trim()));
                         }
                         AssistantContent::ToolCall(call) => lines.push(format!(
@@ -508,8 +508,9 @@ mod tests {
             origin: Origin {
                 provider: "deepseek".into(),
                 model: "deepseek-v4-pro".into(),
+                wire: None,
             },
-            content: vec![AssistantContent::Text { text: text.into() }],
+            content: vec![AssistantContent::text(text)],
             end: RoundEnd::Stop,
             usage: None,
         })
@@ -520,12 +521,13 @@ mod tests {
             origin: Origin {
                 provider: "deepseek".into(),
                 model: "deepseek-v4-pro".into(),
+                wire: None,
             },
             content: vec![AssistantContent::ToolCall(ToolCallBlock {
                 call_id: id.into(),
                 name: name.into(),
                 input,
-                provider_ids: None,
+                provider: None,
             })],
             end: RoundEnd::ToolUse,
             usage: None,

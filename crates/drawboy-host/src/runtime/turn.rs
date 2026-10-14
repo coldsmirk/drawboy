@@ -87,9 +87,6 @@ pub enum TurnRefusal {
     /// The request names a model that is not offered (any longer).
     #[error("the model '{0}' is not offered")]
     ModelUnavailable(String),
-    /// The configured provider cannot be reached as configured (display-ready).
-    #[error("{0}")]
-    Unavailable(String),
     #[error("the assistant is shutting down")]
     ShuttingDown,
     /// The request is malformed or over a limit (display-ready).
@@ -150,8 +147,7 @@ pub(crate) async fn start(
             Unchosen::NotOffered(id) => TurnRefusal::ModelUnavailable(id),
         })?;
     let prepared = prepare(request, &config, &inner.limits)?;
-    let transport = Transport::connect(&config, &inner.http)
-        .map_err(|failure| TurnRefusal::Unavailable(failure.detail))?;
+    let transport = Transport::connect(&config, &inner.http);
     let (sender, receiver) = mpsc::channel(FRAME_BUFFER);
     let (ready, handshake) = oneshot::channel();
     let task = TurnTask {
@@ -499,6 +495,7 @@ impl TurnTask {
             origin: Origin {
                 provider: config.kind.id().to_owned(),
                 model: config.model.clone(),
+                wire: None,
             },
             occupancy: start.meta.occupancy,
             active_groups: start.meta.active_groups.clone(),

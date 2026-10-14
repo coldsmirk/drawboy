@@ -5,14 +5,16 @@
 //! the same messages, and a new round only appends — because prompt caches and signed reasoning
 //! both bind to the exact prefix a provider saw before:
 //!
-//! - **Native vs canonical rounds.** A round replays *natively* — with its reasoning, reasoning
-//!   signatures, and provider-issued call ids — only to the model that produced it, and only
-//!   inside the current turn from the last change of the tool set on (the caller's
-//!   `native_from`). Every other round replays *canonically*: text and tool calls under
-//!   drawboy's own call ids, which every provider accepts, and no reasoning. Dropping reasoning is
-//!   only ever done from the front of the conversation (earlier turns, earlier rounds), which is
-//!   what keeps later signatures valid; and a call never travels without the reasoning its
-//!   provider pairs it with (an OpenAI `fc_…` item id is sent only alongside its reasoning item).
+//! - **Native vs canonical rounds.** A round replays *natively* — its reasoning and the
+//!   provider's own items (signatures, encrypted reasoning, call and item ids), under the wire
+//!   origin it was recorded with — only to the model that produced it, and only inside the
+//!   current turn from the last change of the tool set on (the caller's `native_from`). Every
+//!   other round replays *canonically*: text and tool calls under drawboy's own call ids, which
+//!   every provider accepts, and no reasoning. Dropping reasoning is only ever done from the
+//!   front of the conversation (earlier turns, earlier rounds), which is what keeps later
+//!   signatures valid. What one target wire makes of a native round — whether its items still
+//!   match, how its ids and media must be spelled — is rig's to decide as it encodes the request
+//!   (its history adaptation); drawboy decides only which rounds are offered natively.
 //! - **The memo.** A fold's memo and ledger ([`FoldRecord::context_text`]) stand in for the
 //!   entries before the watermark, as a user message (followed by an acknowledgement when the
 //!   tail starts with a user entry, keeping roles alternating).
@@ -27,19 +29,18 @@
 
 use rig::completion::ToolDefinition;
 use rig::message::{
-    AssistantContent as RigContent, DocumentSourceKind, Image, ImageMediaType, Message,
-    ProviderCallId, Text, ToolCall, ToolCallId, ToolFunction, ToolResult, ToolResultContent,
-    UserContent as RigUser,
+    AssistantContent as RigContent, AssistantMessage, CallId, DocumentSourceKind, Image,
+    ImageMediaType, Message, Origin as RigOrigin, Reasoning, Text, ToolCall, ToolFunction,
+    ToolName, ToolResult, ToolResultContent, UserContent as RigUser,
 };
 use serde_json::{Value, json};
 
 use crate::compaction::{ESTIMATE_BYTES_PER_TOKEN, FoldRecord, IMAGE_TOKEN_ESTIMATE};
 use crate::provider::ProviderKind;
 use crate::transcript::{
-    AssistantContent, AssistantEntry, Entry, ImageType, InterruptReason, RoundEnd, ToolCallBlock,
-    UserContent,
+    AssistantContent, AssistantEntry, Entry, ImageType, InterruptReason, Origin, RoundEnd,
+    ToolCallBlock, ToolOutcome, UserContent,
 };
-use crate::transport::rig_reasoning;
 use crate::ui_message::clip_json;
 
 /// How many inline images a request keeps in all (newest first) — beyond the current message's
@@ -55,6 +56,10 @@ const IMAGE_PLACEHOLDER: &str = "[image omitted from this request]";
 
 /// What an image renders as for a model without image input.
 const NO_VISION_PLACEHOLDER: &str = "[image omitted: the current model cannot view images]";
+
+/// The name a call replays under when the model never finished naming it (it was cut off before
+/// its name arrived — its recorded result says it never ran). Providers refuse an empty name.
+const UNNAMED_CALL: &str = "unnamed_call";
 
 /// The model a request is rendered for.
 #[derive(Clone, Copy, Debug)]
@@ -147,8 +152,7 @@ pub(crate) fn replay(input: &ReplayInput<'_>) -> Vec<Message> {
                                 RigUser::Image(Image {
                                     data: DocumentSourceKind::Base64(data.clone()),
                                     media_type: Some(rig_image_type(*media_type)),
-                                    detail: None,
-                                    additional_params: None,
+                                    ..Image::default()
                                 })
                             } else if input.target.vision {
                                 RigUser::text(IMAGE_PLACEHOLDER)
@@ -172,34 +176,40 @@ pub(crate) fn replay(input: &ReplayInput<'_>) -> Vec<Message> {
                 let (content, calls) = assistant_content(round, native);
                 round_calls = calls;
                 let note = end_note(&round.end);
+                let origin = native.then(|| rig_origin(&round.origin)).flatten();
                 if round_calls.is_empty() {
                     let mut content = content;
                     if let Some(note) = note {
                         content.push(RigContent::text(note));
                     }
                     if !content.is_empty() {
-                        messages.push(Message::Assistant { id: None, content });
+                        messages.push(assistant_message(content, origin));
                     }
                 } else {
-                    messages.push(Message::Assistant { id: None, content });
+                    messages.push(assistant_message(content, origin));
                     // A note about a round that made calls follows the calls' results.
                     pending_note = note;
                 }
             }
             Entry::ToolResult(result) => {
-                let (id, provider) = round_calls
+                let (call, name) = round_calls
                     .iter()
                     .find(|call| call.call_id == result.call_id)
-                    .map(|call| (call.id.clone(), call.provider.clone()))
-                    .unwrap_or_else(|| (tool_call_id(&result.call_id), None));
+                    .map(|call| (call.id.clone(), call.name.clone()))
+                    .unwrap_or_else(|| {
+                        (
+                            CallId::from_wire(result.call_id.clone()),
+                            tool_name(&result.name),
+                        )
+                    });
                 results.push(RigUser::ToolResult(ToolResult {
-                    call: id,
-                    provider,
-                    name: result.name.clone(),
-                    content: vec![ToolResultContent::Text(Text::from(render_output(
+                    call,
+                    name,
+                    content: vec![ToolResultContent::Text(Text::new(render_output(
                         &result.output,
                         input.max_tool_output_bytes,
                     )))],
+                    is_error: result.outcome != ToolOutcome::Succeeded,
                 }));
             }
         }
@@ -208,29 +218,46 @@ pub(crate) fn replay(input: &ReplayInput<'_>) -> Vec<Message> {
     messages
 }
 
-/// One call as a round replayed it: drawboy's id, and the ids its result must answer to.
+/// One call as a round replayed it: drawboy's id, and the id and name its result must answer
+/// to.
 struct ReplayedCall {
     call_id: String,
-    id: ToolCallId,
-    provider: Option<ProviderCallId>,
+    id: CallId,
+    name: ToolName,
 }
 
-/// A round's content as rig content, and its calls as replayed.
+/// An assistant turn: `content`, from `origin` when it replays natively.
+fn assistant_message(content: Vec<RigContent>, origin: Option<RigOrigin>) -> Message {
+    Message::Assistant(AssistantMessage::new(content).with_origin(origin))
+}
+
+/// A round's content as rig content, and its calls as replayed. Natively, each block carries the
+/// provider's own item; canonically, reasoning stays behind and calls go under drawboy's ids.
 fn assistant_content(round: &AssistantEntry, native: bool) -> (Vec<RigContent>, Vec<ReplayedCall>) {
+    let with_item = |block: RigContent, item: &Option<Value>| match item {
+        Some(item) if native => block.with_native(item.clone()),
+        _ => block,
+    };
     let mut content = Vec::with_capacity(round.content.len());
     let mut calls = Vec::new();
     for part in &round.content {
         match part {
-            AssistantContent::Reasoning(block) if native => {
-                content.push(RigContent::Reasoning(rig_reasoning(block)));
-            }
+            AssistantContent::Reasoning(block) if native => content.push(with_item(
+                RigContent::Reasoning(Reasoning {
+                    text: block.text.clone(),
+                    redacted: block.redacted,
+                    native: None,
+                }),
+                &block.native,
+            )),
             AssistantContent::Reasoning(_) => {}
-            AssistantContent::Text { text } if !text.is_empty() => {
-                content.push(RigContent::text(text.clone()));
+            AssistantContent::Text { text, native: item } if !text.is_empty() => {
+                content.push(with_item(RigContent::Text(Text::new(text.clone())), item));
             }
             AssistantContent::Text { .. } => {}
             AssistantContent::ToolCall(call) => {
-                let (id, provider) = replayed_ids(call, native);
+                let id = replayed_id(call, native);
+                let name = tool_name(&call.name);
                 // Providers take a call's arguments only as an object; a call cut off before its
                 // input completed (or one whose arguments were never an object) replays as `{}` —
                 // its recorded result says what became of it.
@@ -239,17 +266,21 @@ fn assistant_content(round: &AssistantEntry, native: bool) -> (Vec<RigContent>, 
                 } else {
                     json!({})
                 };
-                content.push(RigContent::ToolCall(ToolCall {
-                    id: id.clone(),
-                    provider: provider.clone(),
-                    function: ToolFunction::new(call.name.clone(), arguments),
-                    signature: None,
-                    additional_params: None,
-                }));
+                let item = call
+                    .provider
+                    .as_ref()
+                    .and_then(|provider| provider.native.clone());
+                content.push(with_item(
+                    RigContent::ToolCall(ToolCall::new(
+                        id.clone(),
+                        ToolFunction::new(name.clone(), arguments),
+                    )),
+                    &item,
+                ));
                 calls.push(ReplayedCall {
                     call_id: call.call_id.clone(),
                     id,
-                    provider,
+                    name,
                 });
             }
         }
@@ -257,28 +288,35 @@ fn assistant_content(round: &AssistantEntry, native: bool) -> (Vec<RigContent>, 
     (content, calls)
 }
 
-/// The ids a call replays under: natively, the provider's own (its call id as rig's handle too,
-/// so the result correlates on the provider's wire); canonically, drawboy's id alone.
-fn replayed_ids(call: &ToolCallBlock, native: bool) -> (ToolCallId, Option<ProviderCallId>) {
+/// The id a call replays under: natively, the provider's own, so the result correlates on the
+/// provider's wire; canonically — or when the provider issued none — drawboy's.
+fn replayed_id(call: &ToolCallBlock, native: bool) -> CallId {
     let provider = native
-        .then_some(call.provider_ids.as_ref())
+        .then_some(call.provider.as_ref())
         .flatten()
-        .and_then(|ids| {
-            Some(ProviderCallId {
-                call_id: ids.call_id.clone().filter(|id| !id.is_empty())?,
-                item_id: ids.item_id.clone(),
-            })
-        });
-    let id = provider
-        .as_ref()
-        .map(|ids| tool_call_id(&ids.call_id))
-        .unwrap_or_else(|| tool_call_id(&call.call_id));
-    (id, provider)
+        .and_then(|provider| provider.id.clone());
+    CallId::from_wire(provider.unwrap_or_else(|| call.call_id.clone()))
 }
 
-fn tool_call_id(id: &str) -> ToolCallId {
-    // drawboy call ids and provider call ids are non-empty by construction.
-    ToolCallId::new(id).expect("call ids are non-empty")
+fn tool_name(name: &str) -> ToolName {
+    ToolName::new(name)
+        .unwrap_or_else(|_| ToolName::new(UNNAMED_CALL).expect("the placeholder is a name"))
+}
+
+/// The wire origin a native round is offered under: what rig compares against the target before
+/// it keeps the round's provider items. A round recorded without one replays canonically.
+fn rig_origin(origin: &Origin) -> Option<RigOrigin> {
+    let wire = origin.wire.as_ref()?;
+    let mut rig = RigOrigin::new(
+        wire.api.clone(),
+        wire.provider.clone(),
+        origin.model.clone(),
+    );
+    rig.context = wire
+        .context
+        .as_ref()
+        .and_then(|context| serde_json::from_value(json!(context)).ok());
+    Some(rig)
 }
 
 /// The English note a round's abnormal end leaves for the model.
@@ -355,31 +393,51 @@ pub(crate) fn render_output(output: &Value, budget: usize) -> String {
     }
 }
 
-/// The local token estimate of a request: serialized bytes over
-/// [`ESTIMATE_BYTES_PER_TOKEN`], with each inline image counted at its flat estimate instead of
-/// its base64 length.
+/// The local token estimate of a request: its content's serialized bytes over
+/// [`ESTIMATE_BYTES_PER_TOKEN`] — each inline image at its flat estimate instead of its base64
+/// length, and without the provider items native rounds carry (signatures and ciphertext, which
+/// the provider does not count as the model's input).
 pub(crate) fn estimate_request_tokens(messages: &[Message], tools: &[ToolDefinition]) -> u64 {
-    request_bytes(messages, tools) as u64 / ESTIMATE_BYTES_PER_TOKEN
+    measure(messages, tools, false) as u64 / ESTIMATE_BYTES_PER_TOKEN
 }
 
-/// The request's size in bytes as the byte budget measures it (images at their flat estimate).
+/// The request's size in bytes as the byte budget measures it: everything it carries, the
+/// provider items included, with images at their flat estimate.
 pub(crate) fn request_bytes(messages: &[Message], tools: &[ToolDefinition]) -> usize {
+    measure(messages, tools, true)
+}
+
+fn measure(messages: &[Message], tools: &[ToolDefinition], with_items: bool) -> usize {
     let mut bytes = 0usize;
     for message in messages {
-        let serialized = serde_json::to_string(message).expect("messages always serialize");
-        let mut len = serialized.len();
-        if let Message::User { content } = message {
-            for part in content {
-                if let RigUser::Image(Image {
-                    data: DocumentSourceKind::Base64(data),
-                    ..
-                }) = part
-                {
-                    len = len.saturating_sub(data.len())
-                        + (IMAGE_TOKEN_ESTIMATE * ESTIMATE_BYTES_PER_TOKEN) as usize;
-                }
+        let len = match message {
+            Message::Assistant(turn) if !with_items => {
+                let content: Vec<RigContent> =
+                    turn.content.iter().map(RigContent::canonical).collect();
+                serde_json::to_string(&content)
+                    .expect("messages always serialize")
+                    .len()
             }
-        }
+            Message::User { content } => {
+                let mut len = serde_json::to_string(message)
+                    .expect("messages always serialize")
+                    .len();
+                for part in content {
+                    if let RigUser::Image(Image {
+                        data: DocumentSourceKind::Base64(data),
+                        ..
+                    }) = part
+                    {
+                        len = len.saturating_sub(data.len())
+                            + (IMAGE_TOKEN_ESTIMATE * ESTIMATE_BYTES_PER_TOKEN) as usize;
+                    }
+                }
+                len
+            }
+            _ => serde_json::to_string(message)
+                .expect("messages always serialize")
+                .len(),
+        };
         bytes += len;
     }
     for tool in tools {
@@ -399,8 +457,7 @@ mod tests {
     use super::*;
     use crate::frame::CompactionMode;
     use crate::transcript::{
-        Origin, ProviderCallIds, ReasoningBlock, ReasoningPiece, ToolOutcome, ToolResultEntry,
-        UserEntry,
+        ProviderCall, ReasoningBlock, ToolOutcome, ToolResultEntry, UserEntry, WireOrigin,
     };
 
     fn user(text: &str) -> Entry {
@@ -414,6 +471,11 @@ mod tests {
         Origin {
             provider: provider.into(),
             model: model.into(),
+            wire: Some(WireOrigin {
+                api: "openai.responses".into(),
+                provider: provider.into(),
+                context: Some("0123456789abcdef".into()),
+            }),
         }
     }
 
@@ -421,24 +483,25 @@ mod tests {
         let mut content = Vec::new();
         if reasoning {
             content.push(AssistantContent::Reasoning(ReasoningBlock {
-                id: Some("rs_1".into()),
-                pieces: vec![
-                    ReasoningPiece::Summary {
-                        text: "look".into(),
-                    },
-                    ReasoningPiece::Encrypted {
-                        data: "blob".into(),
-                    },
-                ],
+                text: "look".into(),
+                redacted: false,
+                native: Some(json!({
+                    "type": "reasoning", "id": "rs_1",
+                    "summary": [{"type": "summary_text", "text": "look"}],
+                    "encrypted_content": "blob",
+                })),
             }));
         }
         content.push(AssistantContent::ToolCall(ToolCallBlock {
             call_id: "call_d1".into(),
             name: "list_notes".into(),
             input: json!({}),
-            provider_ids: Some(ProviderCallIds {
-                call_id: Some("call_p1".into()),
-                item_id: Some("fc_1".into()),
+            provider: Some(ProviderCall {
+                id: Some("call_p1".into()),
+                native: Some(json!({
+                    "type": "function_call", "id": "fc_1", "call_id": "call_p1",
+                    "name": "list_notes", "arguments": "{}",
+                })),
             }),
         }));
         Entry::Assistant(AssistantEntry {
@@ -483,11 +546,16 @@ mod tests {
         }
     }
 
-    fn call_of(message: &Message) -> &ToolCall {
-        let Message::Assistant { content, .. } = message else {
+    fn turn_of(message: &Message) -> &AssistantMessage {
+        let Message::Assistant(turn) = message else {
             panic!("expected an assistant message");
         };
-        content
+        turn
+    }
+
+    fn call_of(message: &Message) -> &ToolCall {
+        turn_of(message)
+            .content
             .iter()
             .find_map(|part| match part {
                 RigContent::ToolCall(call) => Some(call),
@@ -506,24 +574,30 @@ mod tests {
         let messages = replay(&input(&tail, 0, 0, ProviderKind::Openai, "gpt-5.6"));
         // system, user, assistant, tool results
         assert_eq!(messages.len(), 4);
-        let Message::Assistant { content, .. } = &messages[2] else {
-            panic!()
-        };
-        assert!(matches!(content[0], RigContent::Reasoning(_)));
-        let call = call_of(&messages[2]);
-        assert_eq!(call.id.as_str(), "call_p1");
+        let turn = turn_of(&messages[2]);
+        let origin = turn
+            .origin
+            .as_ref()
+            .expect("a native round keeps its wire origin");
+        assert_eq!(origin.api.as_str(), "openai.responses");
+        assert_eq!(origin.model, "gpt-5.6");
+        assert!(origin.context.is_some());
+        assert!(matches!(turn.content[0], RigContent::Reasoning(_)));
         assert_eq!(
-            call.provider.as_ref().unwrap().item_id.as_deref(),
-            Some("fc_1")
+            turn.content[0].native_item().unwrap()["encrypted_content"],
+            "blob"
         );
+        let call = call_of(&messages[2]);
+        assert_eq!(call.id.wire(), "call_p1");
+        assert_eq!(turn.content[1].native_item().unwrap()["id"], "fc_1");
         let Message::User { content } = &messages[3] else {
             panic!()
         };
         let RigUser::ToolResult(result) = &content[0] else {
             panic!()
         };
-        assert_eq!(result.call.as_str(), "call_p1");
-        assert!(result.provider.is_some());
+        assert_eq!(result.call.wire(), "call_p1");
+        assert!(!result.is_error);
     }
 
     #[test]
@@ -538,19 +612,23 @@ mod tests {
         ];
         // An earlier turn, same model: canonical (no reasoning, drawboy's id, no item id).
         let messages = replay(&input(&tail, 3, 3, ProviderKind::Openai, "gpt-5.6"));
-        let earlier = call_of(&messages[2]);
-        assert_eq!(earlier.id.as_str(), "call_d1");
-        assert!(earlier.provider.is_none());
-        let Message::Assistant { content, .. } = &messages[2] else {
-            panic!()
-        };
+        let earlier = turn_of(&messages[2]);
+        assert_eq!(call_of(&messages[2]).id.wire(), "call_d1");
+        assert!(earlier.origin.is_none());
         assert!(
-            !content
+            earlier
+                .content
+                .iter()
+                .all(|part| part.native_item().is_none())
+        );
+        assert!(
+            !earlier
+                .content
                 .iter()
                 .any(|part| matches!(part, RigContent::Reasoning(_)))
         );
         // The current turn: native.
-        assert_eq!(call_of(&messages[5]).id.as_str(), "call_p1");
+        assert_eq!(call_of(&messages[5]).id.wire(), "call_p1");
         // Another model: canonical everywhere.
         let messages = replay(&input(
             &tail,
@@ -559,10 +637,45 @@ mod tests {
             ProviderKind::Anthropic,
             "claude-sonnet-5",
         ));
-        assert_eq!(call_of(&messages[5]).id.as_str(), "call_d1");
+        assert_eq!(call_of(&messages[5]).id.wire(), "call_d1");
         // The tool set changed after the current turn's round: canonical.
         let messages = replay(&input(&tail, 3, 6, ProviderKind::Openai, "gpt-5.6"));
-        assert_eq!(call_of(&messages[5]).id.as_str(), "call_d1");
+        assert_eq!(call_of(&messages[5]).id.wire(), "call_d1");
+        // A round recorded without its wire origin (format 1) replays canonically.
+        let mut unwired = tail.clone();
+        if let Entry::Assistant(round) = &mut unwired[4] {
+            round.origin.wire = None;
+        }
+        let messages = replay(&input(&unwired, 3, 3, ProviderKind::Openai, "gpt-5.6"));
+        assert!(turn_of(&messages[5]).origin.is_none());
+    }
+
+    #[test]
+    fn results_say_whether_their_call_failed() {
+        let mut failed = result();
+        if let Entry::ToolResult(result) = &mut failed {
+            result.outcome = ToolOutcome::Denied;
+        }
+        let tail = vec![
+            user("go"),
+            call_round(origin("deepseek", "deepseek-v4-pro"), false),
+            failed,
+        ];
+        let messages = replay(&input(
+            &tail,
+            0,
+            0,
+            ProviderKind::Deepseek,
+            "deepseek-v4-pro",
+        ));
+        let Message::User { content } = &messages[3] else {
+            panic!()
+        };
+        let RigUser::ToolResult(result) = &content[0] else {
+            panic!()
+        };
+        assert!(result.is_error);
+        assert_eq!(result.name, "list_notes");
     }
 
     #[test]
@@ -586,7 +699,7 @@ mod tests {
             panic!()
         };
         assert!(text.text.contains("earlier work"));
-        assert!(matches!(messages[2], Message::Assistant { .. }));
+        assert!(matches!(messages[2], Message::Assistant(_)));
         assert!(matches!(messages[3], Message::User { .. }));
 
         // A tail that starts mid-turn (a split fold) needs no acknowledgement.
@@ -597,7 +710,7 @@ mod tests {
         let mut request = input(&tail, 0, 0, ProviderKind::Deepseek, "deepseek-v4-pro");
         request.fold = Some(&fold);
         let messages = replay(&request);
-        assert!(matches!(messages[2], Message::Assistant { .. }));
+        assert!(matches!(messages[2], Message::Assistant(_)));
     }
 
     #[test]
@@ -618,10 +731,7 @@ mod tests {
         ));
         // system, user, assistant(call), user(result), assistant(note), user
         assert_eq!(messages.len(), 6);
-        let Message::Assistant { content, .. } = &messages[4] else {
-            panic!()
-        };
-        let RigContent::Text(text) = &content[0] else {
+        let RigContent::Text(text) = &turn_of(&messages[4]).content[0] else {
             panic!()
         };
         assert!(text.text.contains("ran out of time"));
@@ -732,7 +842,7 @@ mod tests {
             image_user(3),
             Entry::Assistant(AssistantEntry {
                 origin: origin("openai", "gpt-5.6"),
-                content: vec![AssistantContent::Text { text: "ok".into() }],
+                content: vec![AssistantContent::text("ok")],
                 end: RoundEnd::Stop,
                 usage: None,
             }),
@@ -763,7 +873,7 @@ mod tests {
             image_user(3),
             Entry::Assistant(AssistantEntry {
                 origin: origin("openai", "gpt-5.6"),
-                content: vec![AssistantContent::Text { text: "ok".into() }],
+                content: vec![AssistantContent::text("ok")],
                 end: RoundEnd::Stop,
                 usage: None,
             }),
@@ -793,11 +903,26 @@ mod tests {
             content: vec![RigUser::Image(Image {
                 data: DocumentSourceKind::Base64("A".repeat(400_000)),
                 media_type: Some(ImageMediaType::PNG),
-                detail: None,
-                additional_params: None,
+                ..Image::default()
             })],
         }];
         let tokens = estimate_request_tokens(&with_image, &[]);
         assert!(tokens < IMAGE_TOKEN_ESTIMATE + 100, "{tokens}");
+    }
+
+    #[test]
+    fn the_estimate_leaves_provider_items_out_and_the_byte_budget_keeps_them() {
+        let tail = vec![
+            user("list"),
+            call_round(origin("openai", "gpt-5.6"), true),
+            result(),
+        ];
+        let native = replay(&input(&tail, 0, 0, ProviderKind::Openai, "gpt-5.6"));
+        let canonical = replay(&input(&tail, 0, 3, ProviderKind::Openai, "gpt-5.6"));
+        assert!(request_bytes(&native, &[]) > request_bytes(&canonical, &[]));
+        assert!(
+            estimate_request_tokens(&native, &[])
+                <= request_bytes(&native, &[]) as u64 / ESTIMATE_BYTES_PER_TOKEN
+        );
     }
 }

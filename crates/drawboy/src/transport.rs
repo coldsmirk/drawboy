@@ -1,24 +1,27 @@
 //! The provider transport: rig-core as the pipe to a model — one streaming completion per round.
 //!
-//! drawboy owns everything around the pipe (the tool loop, the transcript, replay, retries);
-//! this module owns the pipe itself. It builds a provider's client once per configuration
-//! (sharing the host's HTTP connection pool), shapes each request's parameters from the model's
-//! frozen [`ModelProfile`], maps rig's stream items onto drawboy's [`RoundEvent`]s, normalizes
-//! token usage across providers, and classifies every failure into a [`ProviderFailure`].
+//! drawboy owns everything around the pipe (the tool loop, the transcript, what a request
+//! replays, retries); this module owns the pipe itself. It builds a provider's model once per
+//! configuration on the host's HTTP client (one connection pool, one TLS and proxy policy),
+//! shapes each request's parameters from the model's frozen [`ModelProfile`], maps rig's stream
+//! events onto drawboy's [`RoundEvent`]s, normalizes token usage, and classifies every failure
+//! into a [`ProviderFailure`].
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use futures::future::BoxFuture;
-use rig::client::{CompletionClient, Nothing};
-use rig::completion::{
-    CompletionError, CompletionModel, CompletionRequest, CompletionResponse, FinishReason,
-    ToolDefinition, Usage,
-};
-use rig::message::{AssistantContent as RigContent, Message, Reasoning, ReasoningContent};
-use rig::providers::{anthropic, deepseek, minimax, ollama, openai, zai};
-use rig::streaming::{StreamedAssistantContent, StreamingCompletionResponse, ToolCallDeltaContent};
+use rig::DynModel;
+use rig::completion::{CacheRetention, CompletionRequest, FinishReason, ToolDefinition, Usage};
+use rig::error::ProviderError;
+use rig::message::{AssistantContent as RigContent, CallId, Message, Origin as RigOrigin};
+use rig::operation::Completion as CompletionOperation;
+use rig::providers::anthropic::AnthropicConfig;
+use rig::providers::ollama::OllamaConfig;
+use rig::providers::ollama::extension::OllamaOptions;
+use rig::providers::openai::OpenAIConfig;
+use rig::providers::openai::wire::{self as openai_wire, Dialect};
+use rig::streaming::{CompletionStream, Item, PartKind, StreamEvent};
+use rig_reqwest::ReqwestClient;
 use serde_json::{Map, Value, json};
 
 use crate::config::{AssistantConfig, ReasoningEffort};
@@ -26,7 +29,7 @@ use crate::failure::{FailureClass, ProviderFailure};
 use crate::model::{ModelProfile, ThinkingControl};
 use crate::provider::ProviderKind;
 use crate::think::strip_think;
-use crate::transcript::{ProviderCallIds, ReasoningBlock, ReasoningPiece};
+use crate::transcript::{ProviderCall, ReasoningBlock, WireOrigin};
 use crate::usage::TokenUsage;
 
 /// Sampling temperature where the model accepts one — steadier for tool and configuration work.
@@ -48,44 +51,23 @@ const MIN_THINKING_BUDGET: u64 = 1_024;
 /// Tokens budgeted thinking always leaves the answer (the budget must stay below the cap).
 const MIN_ANSWER_TOKENS: u64 = 1_024;
 
-/// A provider model with the provider's request/response types erased — what lets one
-/// [`Transport`] hold any of rig's concrete completion models.
-trait ErasedModel: Send + Sync {
-    fn stream(
-        &self,
-        request: CompletionRequest,
-    ) -> BoxFuture<'_, Result<StreamingCompletionResponse, CompletionError>>;
-    fn complete(
-        &self,
-        request: CompletionRequest,
-    ) -> BoxFuture<'_, Result<CompletionResponse, CompletionError>>;
-}
-
-impl<M: CompletionModel + 'static> ErasedModel for M {
-    fn stream(
-        &self,
-        request: CompletionRequest,
-    ) -> BoxFuture<'_, Result<StreamingCompletionResponse, CompletionError>> {
-        Box::pin(CompletionModel::stream(self, request))
-    }
-
-    fn complete(
-        &self,
-        request: CompletionRequest,
-    ) -> BoxFuture<'_, Result<CompletionResponse, CompletionError>> {
-        Box::pin(CompletionModel::completion(self, request))
-    }
-}
-
 /// One configured model, ready to serve requests. Built once per configuration and cheap to
-/// clone: every clone shares the provider client and its connection pool.
+/// clone: every clone shares the provider's model and its connection pool.
 #[derive(Clone)]
 pub struct Transport {
     kind: ProviderKind,
     model_id: String,
     profile: ModelProfile,
     reasoning_effort: Option<ReasoningEffort>,
-    model: Arc<dyn ErasedModel>,
+    backend: Backend,
+}
+
+/// What answers the requests: a provider over rig, or — in the engine's own tests — a script.
+#[derive(Clone)]
+enum Backend {
+    Rig(DynModel<CompletionOperation>),
+    #[cfg(test)]
+    Scripted(scripted::Script),
 }
 
 impl std::fmt::Debug for Transport {
@@ -98,112 +80,68 @@ impl std::fmt::Debug for Transport {
 }
 
 impl Transport {
-    /// Build the provider client for `config` on the shared `http` client (its pool, timeouts,
-    /// and proxy settings serve every request).
-    pub fn connect(
-        config: &AssistantConfig,
-        http: &reqwest::Client,
-    ) -> Result<Self, ProviderFailure> {
-        let key = config.api_key.clone();
+    /// The model `config` names, on the shared `http` client (its pool, timeouts, and proxy
+    /// settings serve every request). Nothing is sent until a request is made: an unreachable
+    /// endpoint or a refused key is a request's failure.
+    pub fn connect(config: &AssistantConfig, http: &reqwest::Client) -> Self {
+        let http = ReqwestClient::from(http.clone());
+        let key = config.api_key.as_str();
         let base = config.base_url.as_deref();
-        let refused = |error: rig::http_client::Error| {
-            ProviderFailure::new(
-                FailureClass::InvalidRequest,
-                format!(
-                    "the {} client could not be built: {error}",
-                    config.kind.label()
-                ),
-            )
+        let model = config.model.as_str();
+        let openai = |dialect: &Dialect| {
+            let mut provider = OpenAIConfig::with_key(dialect, key);
+            if let Some(base) = base {
+                provider = provider.with_base_url(base);
+            }
+            provider.connect(http.clone())
         };
-        let model: Arc<dyn ErasedModel> = match config.kind {
-            ProviderKind::Deepseek => {
-                let mut builder = deepseek::Client::builder().api_key(key);
-                if let Some(base) = base {
-                    builder = builder.base_url(base);
-                }
-                let client = builder.http_client(http.clone()).build().map_err(refused)?;
-                Arc::new(client.completion_model(&config.model))
-            }
-            ProviderKind::Openai => {
-                let mut builder = openai::Client::builder().api_key(key);
-                if let Some(base) = base {
-                    builder = builder.base_url(base);
-                }
-                let client = builder.http_client(http.clone()).build().map_err(refused)?;
-                Arc::new(client.completion_model(&config.model))
-            }
+        let model: DynModel<CompletionOperation> = match config.kind {
+            ProviderKind::Openai => openai(&openai_wire::OPENAI).responses(model).erase(),
+            ProviderKind::Deepseek => openai(&openai_wire::DEEPSEEK).chat(model).erase(),
+            ProviderKind::Minimax => openai(&openai_wire::MINIMAX).chat(model).erase(),
+            ProviderKind::Zai => openai(&openai_wire::ZAI).chat(model).erase(),
             ProviderKind::Anthropic => {
-                let mut builder = anthropic::Client::builder().api_key(key);
+                let mut provider = AnthropicConfig::new(key);
                 if let Some(base) = base {
-                    builder = builder.base_url(base);
+                    provider = provider.with_base_url(base);
                 }
-                let client = builder.http_client(http.clone()).build().map_err(refused)?;
-                // Automatic prompt caching: one top-level `cache_control` lets the API place the
-                // breakpoint on the growing conversation prefix, so each round reads the prefix
-                // the previous round wrote.
-                Arc::new(
-                    client
-                        .completion_model(&config.model)
-                        .with_automatic_caching(),
-                )
-            }
-            ProviderKind::Minimax => {
-                let mut builder = minimax::Client::builder().api_key(key);
-                if let Some(base) = base {
-                    builder = builder.base_url(base);
-                }
-                let client = builder.http_client(http.clone()).build().map_err(refused)?;
-                Arc::new(client.completion_model(&config.model))
-            }
-            ProviderKind::Zai => {
-                let mut builder = zai::Client::builder().api_key(key);
-                if let Some(base) = base {
-                    builder = builder.base_url(base);
-                }
-                let client = builder.http_client(http.clone()).build().map_err(refused)?;
-                Arc::new(client.completion_model(&config.model))
+                provider.connect(http).completion(model).erase()
             }
             ProviderKind::Ollama => {
-                let client = if key.trim().is_empty() {
-                    let mut builder = ollama::Client::builder().api_key(Nothing);
-                    if let Some(base) = base {
-                        builder = builder.base_url(base);
-                    }
-                    builder.http_client(http.clone()).build()
-                } else {
-                    let mut builder = ollama::Client::builder().api_key(key.as_str());
-                    if let Some(base) = base {
-                        builder = builder.base_url(base);
-                    }
-                    builder.http_client(http.clone()).build()
+                let mut daemon = OllamaConfig::new();
+                if let Some(base) = base {
+                    daemon = daemon.with_base_url(base);
                 }
-                .map_err(refused)?;
-                Arc::new(client.completion_model(&config.model))
+                if !key.trim().is_empty() {
+                    daemon = daemon.with_api_key(key);
+                }
+                // The native `/api/chat`: the only route that takes `num_ctx`.
+                daemon.connect(http).native_completion(model).erase()
             }
         };
-        Ok(Self {
+        Self {
             kind: config.kind,
             model_id: config.model.clone(),
             profile: config.profile.clone(),
             reasoning_effort: config.reasoning_effort(),
-            model,
-        })
+            backend: Backend::Rig(model),
+        }
     }
 
-    /// A transport over an arbitrary rig model — the engine's test seam.
+    /// A transport answering from `script` — the engine's test seam.
     #[cfg(test)]
-    pub(crate) fn from_model(
+    pub(crate) fn scripted(
         kind: ProviderKind,
         model_id: &str,
         profile: ModelProfile,
-        model: impl CompletionModel + 'static,
+        script: scripted::Script,
     ) -> Self {
         Self {
             kind,
             model_id: model_id.to_owned(),
             profile,
             reasoning_effort: None,
-            model: Arc::new(model),
+            backend: Backend::Scripted(script),
         }
     }
 
@@ -291,6 +229,7 @@ impl Transport {
             // Thinking fixes the sampling temperature.
             temperature: thinking.is_none().then(|| self.temperature()).flatten(),
             additional_params: (!params.is_empty()).then_some(Value::Object(params)),
+            num_ctx: self.num_ctx(),
         }
     }
 
@@ -318,6 +257,7 @@ impl Transport {
             max_tokens: Some(max_tokens),
             temperature: self.temperature(),
             additional_params: (!params.is_empty()).then_some(Value::Object(params)),
+            num_ctx: self.num_ctx(),
         }
     }
 
@@ -326,14 +266,20 @@ impl Transport {
         let mut params = Map::new();
         if self.kind == ProviderKind::Openai {
             // drawboy replays the whole conversation on every request; nothing needs storing
-            // server-side, and a stateless request keeps reasoning items self-contained.
+            // server-side, and a stateless request keeps reasoning items self-contained (rig
+            // then asks for the encrypted reasoning a replay hands back).
             params.insert("store".into(), json!(false));
         }
-        if self.kind.profile().needs_explicit_num_ctx {
-            // Omitting it silently truncates the context to the daemon's default.
-            params.insert("num_ctx".into(), json!(self.profile.window));
-        }
         params
+    }
+
+    /// The context window to allocate, where the provider must be told: an Ollama daemon
+    /// silently truncates to its small default otherwise.
+    fn num_ctx(&self) -> Option<u32> {
+        self.kind
+            .profile()
+            .needs_explicit_num_ctx
+            .then_some(self.profile.window)
     }
 
     /// The sampling temperature to send, if any: the model's own verdict when the data has one,
@@ -382,43 +328,54 @@ impl Transport {
         (provider.requires_max_tokens || headroom < cap).then(|| cap.min(headroom))
     }
 
-    fn build(request: RoundRequest) -> Result<CompletionRequest, ProviderFailure> {
-        let request = CompletionRequest {
-            model: None,
-            preamble: None,
-            chat_history: request.messages,
-            documents: Vec::new(),
-            tools: request.tools,
-            temperature: request.temperature,
-            max_tokens: request.max_tokens,
-            tool_choice: None,
-            additional_params: request.additional_params,
-            output_schema: None,
-            // Never let rig's telemetry spans carry conversation content.
-            record_telemetry_content: false,
-        };
-        request
-            .validate_message_content()
-            .map_err(|error| classify(&error))?;
-        Ok(request)
+    /// rig's request for `request`, with the parameters this provider always carries.
+    fn build(&self, request: RoundRequest) -> CompletionRequest {
+        let RoundRequest {
+            messages,
+            tools,
+            max_tokens,
+            temperature,
+            additional_params,
+            num_ctx,
+        } = request;
+        let mut built = CompletionRequest::from(messages);
+        built.tools = tools;
+        built.max_tokens = max_tokens;
+        built.temperature = temperature;
+        built.additional_params = additional_params;
+        // A finish reason outside rig's vocabulary — a compatible server's own spelling — ends
+        // the round as a stop, as the round's content says; it never fails a turn whose output
+        // arrived whole.
+        built.accept_unknown_finish_reasons = true;
+        if self.kind == ProviderKind::Anthropic {
+            // Automatic prompt caching: the provider places the breakpoint on the growing
+            // conversation prefix, so each round reads the prefix the previous round wrote.
+            built.options.cache = Some(CacheRetention::Short);
+        }
+        if let Some(num_ctx) = num_ctx {
+            built = built.provider_option(OllamaOptions::default().num_ctx(num_ctx));
+        }
+        built
     }
 
-    /// Open one streaming round. Request-building failures (and, for some providers, the HTTP
-    /// status) surface here; everything else arrives on the stream.
+    /// Open one streaming round. A request rig refuses to encode fails here; everything else —
+    /// the request itself goes out on the stream's first poll — arrives on the stream.
     pub(crate) async fn stream(
         &self,
         request: RoundRequest,
     ) -> Result<RoundStream, ProviderFailure> {
-        let request = Self::build(request)?;
-        let stream = self
-            .model
-            .stream(request)
-            .await
-            .map_err(|error| classify(&error))?;
-        Ok(RoundStream {
-            inner: stream,
-            kind: self.kind,
-        })
+        match &self.backend {
+            Backend::Rig(model) => {
+                let stream = model
+                    .stream(self.build(request))
+                    .map_err(|error| classify(&error))?;
+                Ok(RoundStream::Rig(Box::new(RigRound {
+                    stream: Some(stream),
+                })))
+            }
+            #[cfg(test)]
+            Backend::Scripted(script) => script.stream(request),
+        }
     }
 
     /// One non-streaming completion: the summarizer's and the connectivity probe's call.
@@ -426,20 +383,15 @@ impl Transport {
         &self,
         request: RoundRequest,
     ) -> Result<Completion, ProviderFailure> {
-        let request = Self::build(request)?;
-        let response = self
-            .model
-            .complete(request)
-            .await
-            .map_err(|error| classify(&error))?;
-        let text: String = response
-            .choice
-            .iter()
-            .filter_map(|content| match content {
-                RigContent::Text(text) => Some(text.text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let response = match &self.backend {
+            Backend::Rig(model) => model
+                .call(self.build(request))
+                .await
+                .map_err(|error| classify(&error))?,
+            #[cfg(test)]
+            Backend::Scripted(script) => return script.complete(request),
+        };
+        let text = response.text();
         let text = if self.kind.profile().inline_think {
             strip_think(&text)
         } else {
@@ -448,7 +400,7 @@ impl Transport {
         Ok(Completion {
             text: text.trim().to_owned(),
             finish: response.finish_reason().map(RoundFinish::from),
-            usage: normalize_usage(self.kind, &response.usage),
+            usage: normalize_usage(&response.usage),
         })
     }
 
@@ -467,14 +419,17 @@ impl Transport {
 }
 
 /// One request, in rig's message model (see [`crate::replay`]).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct RoundRequest {
     /// The whole conversation, a leading `system` message first.
     pub messages: Vec<Message>,
     pub tools: Vec<ToolDefinition>,
     pub max_tokens: Option<u64>,
     pub temperature: Option<f64>,
+    /// Provider parameters beyond the portable ones, merged into the request body last.
     pub additional_params: Option<Value>,
+    /// The context window an Ollama daemon must allocate.
+    pub num_ctx: Option<u32>,
 }
 
 /// How a request switches thinking on.
@@ -516,7 +471,6 @@ pub(crate) enum RoundFinish {
 impl From<FinishReason> for RoundFinish {
     fn from(reason: FinishReason) -> Self {
         match reason {
-            FinishReason::Stop => RoundFinish::Stop,
             FinishReason::ToolCalls => RoundFinish::ToolUse,
             FinishReason::Length => RoundFinish::Length,
             FinishReason::ContentFilter => RoundFinish::ContentFilter,
@@ -524,182 +478,256 @@ impl From<FinishReason> for RoundFinish {
             FinishReason::Other(other) if other.eq_ignore_ascii_case("refusal") => {
                 RoundFinish::ContentFilter
             }
-            FinishReason::Other(_) => RoundFinish::Stop,
+            _ => RoundFinish::Stop,
         }
     }
 }
 
-/// One event of a streaming round, provider-neutral.
+/// One event of a streaming round, provider-neutral. `key` correlates a stream part's events (a
+/// per-round correlator, never persisted).
 #[derive(Debug)]
 pub(crate) enum RoundEvent {
     /// Reply text.
-    Text(String),
-    /// Reasoning text for the reasoning item `key` (a per-round correlator).
+    Text { key: String, text: String },
+    /// The text part `key` ended; the provider's own item for it, if the provider has one.
+    TextEnd { key: String, native: Option<Value> },
+    /// Reasoning text.
     ReasoningDelta { key: String, text: String },
     /// The reasoning item `key`, complete — it replaces what its deltas accumulated.
     Reasoning { key: String, block: ReasoningBlock },
-    /// A tool call began (`key` correlates it with its later events).
+    /// A tool call began.
     ToolCallStart { key: String, name: String },
     /// A fragment of a tool call's raw argument text.
     ToolCallDelta { key: String, delta: String },
-    /// A tool call, complete.
+    /// A tool call, complete. `input` is the arguments object — or, when the model's arguments
+    /// were not one, their raw text, which the schema check then refuses.
     ToolCall {
         key: String,
         name: String,
         input: Value,
-        provider_ids: Option<ProviderCallIds>,
+        provider: Option<ProviderCall>,
     },
     /// The provider's terminal record: the round ended normally.
     Finished {
         finish: Option<RoundFinish>,
         usage: Option<TokenUsage>,
+        /// The wire the round came over, as the provider's reply named it.
+        origin: Option<WireOrigin>,
     },
-    /// The provider failed. Not necessarily the end of the stream (a malformed frame is
-    /// followed by more), but a round whose stream ends without [`RoundEvent::Finished`] failed.
+    /// The provider failed. A round whose stream ends without [`RoundEvent::Finished`] failed.
     Failed(ProviderFailure),
 }
 
 /// One open streaming round.
-pub(crate) struct RoundStream {
-    inner: StreamingCompletionResponse,
-    kind: ProviderKind,
+pub(crate) enum RoundStream {
+    Rig(Box<RigRound>),
+    #[cfg(test)]
+    Scripted(scripted::Round),
 }
 
 impl RoundStream {
     /// The next event; `None` when the stream ended.
     pub(crate) async fn next(&mut self) -> Option<RoundEvent> {
-        loop {
-            let item = self.inner.next().await?;
-            let event = match item {
-                Err(error) => RoundEvent::Failed(classify(&error)),
-                Ok(StreamedAssistantContent::Text(text)) => RoundEvent::Text(text.text),
-                Ok(StreamedAssistantContent::ReasoningDelta { id, reasoning, .. }) => {
-                    RoundEvent::ReasoningDelta {
-                        key: id,
-                        text: reasoning,
-                    }
-                }
-                Ok(StreamedAssistantContent::Reasoning { reasoning, id }) => {
-                    RoundEvent::Reasoning {
-                        key: id,
-                        block: reasoning_block(reasoning),
-                    }
-                }
-                Ok(StreamedAssistantContent::ToolCallDelta {
-                    internal_call_id,
-                    content,
-                }) => match content {
-                    ToolCallDeltaContent::Name(name) => RoundEvent::ToolCallStart {
-                        key: internal_call_id,
-                        name,
-                    },
-                    ToolCallDeltaContent::Delta(delta) => RoundEvent::ToolCallDelta {
-                        key: internal_call_id,
-                        delta,
-                    },
-                },
-                Ok(StreamedAssistantContent::ToolCall {
-                    tool_call,
-                    internal_call_id,
-                }) => RoundEvent::ToolCall {
-                    key: internal_call_id,
-                    name: tool_call.function.name,
-                    input: tool_call.function.arguments,
-                    provider_ids: tool_call.provider.map(|ids| ProviderCallIds {
-                        call_id: Some(ids.call_id),
-                        item_id: ids.item_id,
-                    }),
-                },
-                Ok(StreamedAssistantContent::Final(record)) => RoundEvent::Finished {
-                    finish: record.finish_reason.map(RoundFinish::from),
-                    usage: normalize_usage(self.kind, &record.usage),
-                },
-                // Provider-native items rig does not model (hosted-tool results): nothing drawboy
-                // renders or replays.
-                Ok(StreamedAssistantContent::Unknown(_)) => continue,
-            };
-            return Some(event);
+        match self {
+            RoundStream::Rig(round) => round.next().await,
+            #[cfg(test)]
+            RoundStream::Scripted(round) => round.next().await,
         }
     }
 }
 
-fn reasoning_block(reasoning: Reasoning) -> ReasoningBlock {
-    ReasoningBlock {
-        id: reasoning.id,
-        pieces: reasoning
-            .content
-            .into_iter()
-            .map(|content| match content {
-                ReasoningContent::Text { text, signature } => {
-                    ReasoningPiece::Text { text, signature }
+/// A round streaming from rig: its events, then the reply rig folded from them.
+pub(crate) struct RigRound {
+    /// `None` once the reply ended or failed.
+    stream: Option<CompletionStream>,
+}
+
+impl RigRound {
+    async fn next(&mut self) -> Option<RoundEvent> {
+        loop {
+            let stream = self.stream.as_mut()?;
+            match stream.next().await {
+                // The error is the stream's last item.
+                Some(Err(error)) => {
+                    self.stream = None;
+                    return Some(RoundEvent::Failed(classify(&error)));
                 }
-                ReasoningContent::Summary(text) => ReasoningPiece::Summary { text },
-                ReasoningContent::Encrypted(data) => ReasoningPiece::Encrypted { data },
-                ReasoningContent::Redacted { data } => ReasoningPiece::Redacted { data },
-            })
-            .collect(),
+                Some(Ok(Item::Event(event))) => {
+                    if let Some(event) = round_event(event) {
+                        return Some(event);
+                    }
+                }
+                // A payload rig does not model: nothing drawboy renders or replays.
+                Some(Ok(Item::Unknown(_))) => {}
+                None => {
+                    let stream = self.stream.take()?;
+                    return Some(match stream.finish().await {
+                        Ok(reply) => RoundEvent::Finished {
+                            finish: reply.finish_reason().map(RoundFinish::from),
+                            usage: normalize_usage(&reply.usage),
+                            origin: Some(wire_origin(&reply.origin)),
+                        },
+                        // Most often the stream's end without the provider's (`Truncated`).
+                        Err(error) => RoundEvent::Failed(classify(&error)),
+                    });
+                }
+            }
+        }
     }
 }
 
-/// rig reasoning from a stored block (the replay direction).
-pub(crate) fn rig_reasoning(block: &ReasoningBlock) -> Reasoning {
-    let mut reasoning = Reasoning {
-        id: block.id.clone(),
-        content: Vec::with_capacity(block.pieces.len()),
-    };
-    for piece in &block.pieces {
-        reasoning.content.push(match piece {
-            ReasoningPiece::Text { text, signature } => ReasoningContent::Text {
-                text: text.clone(),
-                signature: signature.clone(),
-            },
-            ReasoningPiece::Summary { text } => ReasoningContent::Summary(text.clone()),
-            ReasoningPiece::Encrypted { data } => ReasoningContent::Encrypted(data.clone()),
-            ReasoningPiece::Redacted { data } => ReasoningContent::Redacted { data: data.clone() },
-        });
-    }
-    reasoning
+/// One rig stream event as drawboy's, keyed by the stream part it belongs to. A part's start
+/// carries nothing drawboy shows but a call's name; images and provider-only items are nothing
+/// drawboy renders or replays.
+fn round_event(event: StreamEvent) -> Option<RoundEvent> {
+    let key = |part: rig::streaming::Part| part.index().to_string();
+    Some(match event {
+        StreamEvent::Start {
+            part,
+            kind: PartKind::ToolCall,
+            name,
+        } => RoundEvent::ToolCallStart {
+            key: key(part),
+            name: name.map(String::from).unwrap_or_default(),
+        },
+        StreamEvent::Start { .. } => return None,
+        StreamEvent::Text { part, text } => RoundEvent::Text {
+            key: key(part),
+            text,
+        },
+        StreamEvent::Reasoning { part, text } => RoundEvent::ReasoningDelta {
+            key: key(part),
+            text,
+        },
+        StreamEvent::Arguments { part, json } => RoundEvent::ToolCallDelta {
+            key: key(part),
+            delta: json,
+        },
+        StreamEvent::End { part, content } => {
+            let native = content.native_item().cloned();
+            match content {
+                RigContent::Text(_) => RoundEvent::TextEnd {
+                    key: key(part),
+                    native,
+                },
+                RigContent::Reasoning(reasoning) => RoundEvent::Reasoning {
+                    key: key(part),
+                    block: ReasoningBlock {
+                        text: reasoning.text,
+                        redacted: reasoning.redacted,
+                        native,
+                    },
+                },
+                RigContent::ToolCall(call) => {
+                    let input = match call.function.invalid_arguments {
+                        Some(raw) => Value::String(raw),
+                        None => Value::Object(call.function.arguments),
+                    };
+                    RoundEvent::ToolCall {
+                        key: key(part),
+                        name: call.function.name.into(),
+                        input,
+                        provider: provider_call(&call.id, native),
+                    }
+                }
+                _ => return None,
+            }
+        }
+    })
 }
 
-/// Normalize rig's usage report (see [`TokenUsage`]): Anthropic's `input_tokens` already excludes
-/// cached tokens; the OpenAI-shaped APIs include them. All zeros is rig's "not reported".
-fn normalize_usage(kind: ProviderKind, usage: &Usage) -> Option<TokenUsage> {
-    if usage.input_tokens == 0
-        && usage.output_tokens == 0
-        && usage.cached_input_tokens == 0
-        && usage.cache_creation_input_tokens == 0
-    {
+/// What the provider issued for a call: its id (a call rig had to identify itself carries none)
+/// and its item.
+fn provider_call(id: &CallId, native: Option<Value>) -> Option<ProviderCall> {
+    let id = id.provider().map(|id| id.as_str().to_owned());
+    (id.is_some() || native.is_some()).then_some(ProviderCall { id, native })
+}
+
+/// The wire a reply came over, as drawboy keeps it.
+fn wire_origin(origin: &RigOrigin) -> WireOrigin {
+    WireOrigin {
+        api: origin.api.as_str().to_owned(),
+        provider: origin.provider.clone(),
+        context: origin.context.and_then(|fingerprint| {
+            serde_json::to_value(fingerprint)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+        }),
+    }
+}
+
+/// rig's account of a request's tokens as drawboy keeps it (see [`TokenUsage`]): every input
+/// counter of rig's includes the cached part, drawboy's `input` excludes it.
+fn normalize_usage(usage: &Usage) -> Option<TokenUsage> {
+    if !usage.is_reported() {
         return None;
     }
-    let input = match kind {
-        ProviderKind::Anthropic | ProviderKind::Ollama => usage.input_tokens,
-        ProviderKind::Deepseek
-        | ProviderKind::Openai
-        | ProviderKind::Minimax
-        | ProviderKind::Zai => usage
-            .input_tokens
-            .saturating_sub(usage.cached_input_tokens + usage.cache_creation_input_tokens),
-    };
+    let cache_read = usage.cached_input_tokens.unwrap_or(0);
+    let cache_write = usage.cache_creation_input_tokens.unwrap_or(0);
     Some(TokenUsage {
-        input,
-        cache_read: usage.cached_input_tokens,
-        cache_write: usage.cache_creation_input_tokens,
-        output: usage.output_tokens,
-        reasoning: usage.reasoning_tokens,
+        input: usage
+            .input_tokens
+            .unwrap_or(0)
+            .saturating_sub(cache_read + cache_write),
+        cache_read,
+        cache_write,
+        output: usage.output_tokens.unwrap_or(0),
+        reasoning: usage.reasoning_tokens.unwrap_or(0),
     })
 }
 
 /// Classify a rig failure. Structure first — the provider's error type and code, then the HTTP
 /// status — and message wording only where a provider expresses a condition in nothing else
 /// (context overflow, quota exhaustion on a 429).
-pub(crate) fn classify(error: &CompletionError) -> ProviderFailure {
-    let status = error
-        .provider_response_status()
-        .map(|status| status.as_u16());
-    let body = error.provider_response_body();
-    let parsed = body.and_then(|body| serde_json::from_str::<Value>(body).ok());
+pub(crate) fn classify(error: &ProviderError) -> ProviderFailure {
+    if let Some(response) = error.provider_response() {
+        return classify_response(
+            response.status.map(|status| status.as_u16()),
+            &response.body,
+            error.provider_response_headers(),
+        );
+    }
+    let class = match error {
+        ProviderError::Http(failure) => match failure.as_ref() {
+            rig::http_client::Error::Instance(inner)
+                if inner
+                    .downcast_ref::<reqwest::Error>()
+                    .is_some_and(reqwest::Error::is_timeout) =>
+            {
+                FailureClass::Timeout
+            }
+            _ => FailureClass::Network,
+        },
+        // The reply ended without the provider's end.
+        ProviderError::Truncated => FailureClass::Truncated,
+        // A failure the provider reported in prose alone.
+        ProviderError::Provider(message) if is_context_overflow(message) => {
+            FailureClass::ContextOverflow
+        }
+        ProviderError::Provider(_) => FailureClass::Network,
+        ProviderError::Request(_) | ProviderError::Url(_) | ProviderError::UnsupportedOption(_) => {
+            FailureClass::InvalidRequest
+        }
+        _ => FailureClass::Other,
+    };
+    ProviderFailure {
+        class,
+        status: None,
+        retry_after: None,
+        detail: error.to_string().chars().take(DETAIL_CHARS).collect(),
+    }
+}
+
+/// Classify a provider's error reply: its status (none for an error event mid-stream), its body,
+/// and its headers.
+pub(crate) fn classify_response(
+    status: Option<u16>,
+    body: &str,
+    headers: Option<&reqwest::header::HeaderMap>,
+) -> ProviderFailure {
+    let parsed = serde_json::from_str::<Value>(body).ok();
     let fields = parsed.as_ref().map(error_fields).unwrap_or_default();
-    let retry_after = error.provider_response_headers().and_then(|headers| {
+    let retry_after = headers.and_then(|headers| {
         retry_after(
             headers
                 .get("retry-after-ms")
@@ -712,36 +740,13 @@ pub(crate) fn classify(error: &CompletionError) -> ProviderFailure {
     let message = fields
         .message
         .clone()
-        .or_else(|| body.map(str::to_owned))
-        .unwrap_or_else(|| error.to_string());
-
+        .unwrap_or_else(|| body.trim().to_owned());
     let class = class_from_codes(&fields)
         .or_else(|| status.map(|status| class_from_status(status, &message)))
-        .unwrap_or_else(|| match error {
-            CompletionError::HttpError(rig::http_client::Error::Instance(inner)) => {
-                match inner.downcast_ref::<reqwest::Error>() {
-                    Some(error) if error.is_timeout() => FailureClass::Timeout,
-                    _ => FailureClass::Network,
-                }
-            }
-            // A transport failure on a streaming provider arrives flattened to text; a
-            // mid-stream error event without a recognizable code lands here too.
-            CompletionError::HttpError(_) | CompletionError::ProviderError(_) => {
-                FailureClass::Network
-            }
-            CompletionError::ProviderResponse(_) => {
-                if is_context_overflow(&message) {
-                    FailureClass::ContextOverflow
-                } else {
-                    FailureClass::Other
-                }
-            }
-            CompletionError::RequestError(_) | CompletionError::UrlError(_) => {
-                FailureClass::InvalidRequest
-            }
-            CompletionError::JsonError(_) | CompletionError::ResponseError(_) => {
-                FailureClass::Other
-            }
+        .unwrap_or(if is_context_overflow(&message) {
+            FailureClass::ContextOverflow
+        } else {
+            FailureClass::Other
         });
     ProviderFailure {
         class,
@@ -883,14 +888,129 @@ fn retry_after(milliseconds: Option<&str>, seconds_or_date: Option<&str>) -> Opt
     Some(wait.to_std().unwrap_or(Duration::ZERO))
 }
 
+/// The engine's test provider: rounds and summaries scripted in drawboy's own terms, every
+/// request kept for inspection. It answers in the events [`RigRound`] produces, so the engine is
+/// tested apart from rig, whose mapping the over-the-wire suite drives against a real HTTP mock.
+#[cfg(test)]
+pub(crate) mod scripted {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use super::{Completion, ProviderFailure, RoundEvent, RoundRequest, RoundStream};
+    use crate::failure::FailureClass;
+
+    /// One step of a scripted round.
+    #[derive(Debug)]
+    pub(crate) enum Step {
+        Event(Box<RoundEvent>),
+        /// Silence from here on, for good: a provider that stalled.
+        Stall,
+    }
+
+    impl From<RoundEvent> for Step {
+        fn from(event: RoundEvent) -> Self {
+            Step::Event(Box::new(event))
+        }
+    }
+
+    /// A provider answering from a script, cheap to clone (clones share the script and the
+    /// record of requests).
+    #[derive(Clone, Default)]
+    pub(crate) struct Script(Arc<Mutex<State>>);
+
+    #[derive(Default)]
+    struct State {
+        rounds: VecDeque<Vec<Step>>,
+        summaries: VecDeque<Result<Completion, ProviderFailure>>,
+        round_requests: Vec<RoundRequest>,
+        summary_requests: Vec<RoundRequest>,
+    }
+
+    impl Script {
+        /// Answer the stream calls with `rounds`, in order.
+        pub(crate) fn rounds(rounds: Vec<Vec<Step>>) -> Self {
+            let script = Self::default();
+            script.0.lock().unwrap().rounds = rounds.into();
+            script
+        }
+
+        /// Answer the next stream call — before every round queued so far — with `round`.
+        pub(crate) fn first(self, round: Vec<Step>) -> Self {
+            self.0.lock().unwrap().rounds.push_front(round);
+            self
+        }
+
+        /// Answer the summarizer's calls with `summaries`, in order.
+        pub(crate) fn summaries(self, summaries: Vec<Result<Completion, ProviderFailure>>) -> Self {
+            self.0.lock().unwrap().summaries = summaries.into();
+            self
+        }
+
+        /// Every round request made so far.
+        pub(crate) fn round_requests(&self) -> Vec<RoundRequest> {
+            self.0.lock().unwrap().round_requests.clone()
+        }
+
+        /// Every summary request made so far.
+        pub(crate) fn summary_requests(&self) -> Vec<RoundRequest> {
+            self.0.lock().unwrap().summary_requests.clone()
+        }
+
+        pub(super) fn stream(&self, request: RoundRequest) -> Result<RoundStream, ProviderFailure> {
+            let mut state = self.0.lock().unwrap();
+            state.round_requests.push(request);
+            let round = state.rounds.pop_front().ok_or_else(|| {
+                ProviderFailure::new(
+                    FailureClass::InvalidRequest,
+                    "the script has no more rounds",
+                )
+            })?;
+            Ok(RoundStream::Scripted(Round {
+                steps: round.into(),
+            }))
+        }
+
+        pub(super) fn complete(
+            &self,
+            request: RoundRequest,
+        ) -> Result<Completion, ProviderFailure> {
+            let mut state = self.0.lock().unwrap();
+            state.summary_requests.push(request);
+            state.summaries.pop_front().unwrap_or_else(|| {
+                Err(ProviderFailure::new(
+                    FailureClass::InvalidRequest,
+                    "the script has no more summaries",
+                ))
+            })
+        }
+    }
+
+    /// One scripted round, streaming.
+    pub(crate) struct Round {
+        steps: VecDeque<Step>,
+    }
+
+    impl Round {
+        pub(super) async fn next(&mut self) -> Option<RoundEvent> {
+            match self.steps.pop_front()? {
+                Step::Event(event) => Some(*event),
+                Step::Stall => futures::future::pending().await,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use rig::message::{Reasoning, Text, ToolCall, ToolFunction, ToolName};
+    use serde_json::json;
+
     use super::*;
     use crate::model::{ModelFacts, ModelSettings};
 
     fn configured(kind: ProviderKind, model: &str, settings: ModelSettings) -> Transport {
         let config = AssistantConfig::resolve(kind, "key", model, None, settings);
-        Transport::connect(&config, &reqwest::Client::new()).unwrap()
+        Transport::connect(&config, &reqwest::Client::new())
     }
 
     fn transport(kind: ProviderKind, model: &str) -> Transport {
@@ -925,7 +1045,10 @@ mod tests {
     #[test]
     fn every_provider_connects() {
         for kind in ProviderKind::ALL {
-            let model = kind.default_model();
+            let model = match kind.default_model() {
+                model if model.is_empty() => "served-model".to_owned(),
+                model => model,
+            };
             let transport = transport(kind, &model);
             assert_eq!(transport.kind(), kind);
             assert_eq!(transport.model_id(), model);
@@ -1076,6 +1199,16 @@ mod tests {
     }
 
     #[test]
+    fn anthropic_requests_ask_for_automatic_caching() {
+        let anthropic = transport(ProviderKind::Anthropic, "claude-sonnet-5");
+        let built = anthropic.build(round(&anthropic, 0));
+        assert_eq!(built.options.cache, Some(CacheRetention::Short));
+        assert!(built.accept_unknown_finish_reasons);
+        let deepseek = transport(ProviderKind::Deepseek, "deepseek-v4-pro");
+        assert_eq!(deepseek.build(round(&deepseek, 0)).options.cache, None);
+    }
+
+    #[test]
     fn ollama_sizes_its_context_and_drops_tools_a_model_cannot_call() {
         let ollama = with_facts(
             ProviderKind::Ollama,
@@ -1087,19 +1220,19 @@ mod tests {
             },
             None,
         );
-        let tool = ToolDefinition {
-            name: "t".into(),
-            description: "d".into(),
-            parameters: json!({ "type": "object" }),
-        };
-        let request = ollama.round_request(Vec::new(), vec![tool], 0, "s");
-        assert_eq!(params(&request)["num_ctx"], 131_072);
-        assert!(request.tools.is_empty());
-        assert!(
-            round(&transport(ProviderKind::Deepseek, "deepseek-v4-pro"), 0)
-                .additional_params
-                .is_none()
+        let tool = ToolDefinition::new(
+            ToolName::new("t").unwrap(),
+            "d",
+            json!({ "type": "object" }),
         );
+        let request = ollama.round_request(Vec::new(), vec![tool], 0, "s");
+        assert_eq!(request.num_ctx, Some(131_072));
+        assert!(request.additional_params.is_none());
+        assert!(request.tools.is_empty());
+        assert!(!ollama.build(request).provider_options.is_empty());
+        let deepseek = round(&transport(ProviderKind::Deepseek, "deepseek-v4-pro"), 0);
+        assert!(deepseek.additional_params.is_none());
+        assert_eq!(deepseek.num_ctx, None);
     }
 
     #[test]
@@ -1115,88 +1248,91 @@ mod tests {
 
     #[test]
     fn usage_is_normalized_to_exclude_cached_input() {
-        let usage = Usage {
-            input_tokens: 1_000,
-            output_tokens: 200,
-            total_tokens: 1_200,
-            cached_input_tokens: 800,
-            cache_creation_input_tokens: 0,
-            tool_use_prompt_tokens: 0,
-            reasoning_tokens: 50,
-        };
-        let openai = normalize_usage(ProviderKind::Openai, &usage).unwrap();
-        assert_eq!(openai.input, 200);
-        assert_eq!(openai.cache_read, 800);
-        assert_eq!(openai.prompt_tokens(), 1_000);
-        let anthropic = normalize_usage(ProviderKind::Anthropic, &usage).unwrap();
-        assert_eq!(anthropic.input, 1_000);
-        assert_eq!(anthropic.prompt_tokens(), 1_800);
-        assert_eq!(normalize_usage(ProviderKind::Openai, &Usage::new()), None);
-    }
-
-    fn provider_error(status: u16, body: &str) -> CompletionError {
-        CompletionError::ProviderResponse(rig::ProviderResponseError::new(
-            axum::http::StatusCode::from_u16(status).unwrap(),
-            body,
-        ))
+        let usage = Usage::new()
+            .input_tokens(1_000)
+            .output_tokens(200)
+            .cached_input_tokens(800)
+            .reasoning_tokens(50);
+        let normalized = normalize_usage(&usage).unwrap();
+        assert_eq!(normalized.input, 200);
+        assert_eq!(normalized.cache_read, 800);
+        assert_eq!(normalized.reasoning, 50);
+        assert_eq!(normalized.prompt_tokens(), 1_000);
+        assert_eq!(normalize_usage(&Usage::new()), None);
     }
 
     #[test]
     fn failures_are_classified_by_structure_first() {
-        let overloaded = classify(&provider_error(
-            529,
+        let overloaded = classify_response(
+            Some(529),
             r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
-        ));
+            None,
+        );
         assert_eq!(overloaded.class, FailureClass::Overloaded);
         assert_eq!(overloaded.status, Some(529));
         assert_eq!(overloaded.detail, "Overloaded");
 
-        let overflow = classify(&provider_error(
-            400,
+        let overflow = classify_response(
+            Some(400),
             r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
-        ));
+            None,
+        );
         assert_eq!(overflow.class, FailureClass::ContextOverflow);
 
-        let quota = classify(&provider_error(
-            429,
+        let quota = classify_response(
+            Some(429),
             r#"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}"#,
-        ));
+            None,
+        );
         assert_eq!(quota.class, FailureClass::QuotaExceeded);
 
-        let limited = classify(&provider_error(429, r#"{"error":{"message":"slow down"}}"#));
+        let limited = classify_response(Some(429), r#"{"error":{"message":"slow down"}}"#, None);
         assert_eq!(limited.class, FailureClass::RateLimited);
         assert!(limited.class.is_transient());
 
-        let openai_overflow = classify(&provider_error(
-            400,
+        let openai_overflow = classify_response(
+            Some(400),
             r#"{"error":{"message":"too long","type":"invalid_request_error","code":"context_length_exceeded"}}"#,
-        ));
+            None,
+        );
         assert_eq!(openai_overflow.class, FailureClass::ContextOverflow);
 
         assert_eq!(
-            classify(&provider_error(401, "nope")).class,
+            classify_response(Some(401), "nope", None).class,
             FailureClass::Authentication
         );
         assert_eq!(
-            classify(&provider_error(502, "<html>")).class,
+            classify_response(Some(502), "<html>", None).class,
             FailureClass::ServerError
         );
+        // A mid-stream error event (no HTTP status) is classified by its body.
+        let mid_stream = classify_response(
+            None,
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#,
+            None,
+        );
+        assert_eq!(mid_stream.class, FailureClass::Overloaded);
+        assert_eq!(mid_stream.status, None);
+
+        // rig's own failures.
         assert_eq!(
-            classify(&CompletionError::ProviderError("connection reset".into())).class,
+            classify(&ProviderError::Provider("connection reset".into())).class,
             FailureClass::Network
         );
         assert_eq!(
-            classify(&CompletionError::RequestError("bad".into())).class,
+            classify(&ProviderError::request("bad")).class,
             FailureClass::InvalidRequest
         );
-        // A mid-stream error event (no HTTP status) is classified by its body.
-        let mid_stream = classify(&CompletionError::ProviderResponse(
-            rig::ProviderResponseError::without_status(
-                r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#,
-            ),
+        assert_eq!(
+            classify(&ProviderError::Truncated).class,
+            FailureClass::Truncated
+        );
+        let rejected = classify(&ProviderError::from_http_response(
+            reqwest::StatusCode::FORBIDDEN,
+            r#"{"error":{"message":"no access to this model"}}"#,
         ));
-        assert_eq!(mid_stream.class, FailureClass::Overloaded);
-        assert_eq!(mid_stream.status, None);
+        assert_eq!(rejected.class, FailureClass::PermissionDenied);
+        assert_eq!(rejected.detail, "no access to this model");
     }
 
     #[test]
@@ -1232,12 +1368,78 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_round_trips_between_rig_and_the_transcript() {
-        let mut rig = Reasoning::new_with_signature("think", Some("sig".into()));
-        rig.id = Some("rs_1".into());
-        rig.content.push(ReasoningContent::Encrypted("blob".into()));
-        let block = reasoning_block(rig.clone());
-        assert_eq!(block.id.as_deref(), Some("rs_1"));
-        assert_eq!(rig_reasoning(&block), rig);
+    fn stream_parts_become_round_events_with_their_provider_items() {
+        let reasoning = RigContent::Reasoning(Reasoning::new("think"))
+            .with_native(json!({"type": "thinking", "thinking": "think", "signature": "sig"}));
+        let Some(RoundEvent::Reasoning { key, block }) = round_event(StreamEvent::End {
+            part: part(0),
+            content: reasoning,
+        }) else {
+            panic!("a reasoning block");
+        };
+        assert_eq!(key, "0");
+        assert_eq!(block.text, "think");
+        assert_eq!(block.native.unwrap()["signature"], "sig");
+
+        let call = RigContent::ToolCall(ToolCall::from_wire(
+            "toolu_1",
+            ToolFunction::new(ToolName::new("save").unwrap(), json!({"title": "milk"})),
+        ));
+        let Some(RoundEvent::ToolCall {
+            name,
+            input,
+            provider,
+            ..
+        }) = round_event(StreamEvent::End {
+            part: part(1),
+            content: call,
+        })
+        else {
+            panic!("a tool call");
+        };
+        assert_eq!(name, "save");
+        assert_eq!(input, json!({"title": "milk"}));
+        assert_eq!(provider.unwrap().id.as_deref(), Some("toolu_1"));
+
+        // Arguments that were never an object reach the schema check as the text they were.
+        let broken = RigContent::ToolCall(ToolCall::from_wire(
+            "call_2",
+            ToolFunction::parse(ToolName::new("save").unwrap(), "{\"title\": "),
+        ));
+        let Some(RoundEvent::ToolCall { input, .. }) = round_event(StreamEvent::End {
+            part: part(2),
+            content: broken,
+        }) else {
+            panic!("a tool call");
+        };
+        assert_eq!(input, json!("{\"title\": "));
+
+        let text = RigContent::Text(Text::new("hi"));
+        assert!(matches!(
+            round_event(StreamEvent::End {
+                part: part(3),
+                content: text
+            }),
+            Some(RoundEvent::TextEnd { native: None, .. })
+        ));
+    }
+
+    /// A stream part, as rig numbers them (its constructor is rig's own).
+    fn part(index: u32) -> rig::streaming::Part {
+        serde_json::from_value(json!(index)).unwrap()
+    }
+
+    #[test]
+    fn a_wire_origin_keeps_the_context_fingerprint_as_hex() {
+        let mut origin = RigOrigin::new("anthropic.messages", "anthropic", "claude-sonnet-5");
+        origin.context = Some(serde_json::from_value(json!("00000000deadbeef")).unwrap());
+        assert_eq!(
+            wire_origin(&origin),
+            WireOrigin {
+                api: "anthropic.messages".into(),
+                provider: "anthropic".into(),
+                context: Some("00000000deadbeef".into()),
+            }
+        );
     }
 }

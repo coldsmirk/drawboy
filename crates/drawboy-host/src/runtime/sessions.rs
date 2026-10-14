@@ -175,8 +175,6 @@ pub enum CompactError {
     /// The request names a model that is not offered (any longer).
     #[error("the model '{0}' is not offered")]
     ModelUnavailable(String),
-    #[error("{0}")]
-    Unavailable(String),
     #[error("the assistant is shutting down")]
     ShuttingDown,
     #[error("no such session")]
@@ -210,8 +208,7 @@ pub(crate) async fn compact(
                 Unchosen::Off => CompactError::NotConfigured,
                 Unchosen::NotOffered(id) => CompactError::ModelUnavailable(id),
             })?;
-    let transport = Transport::connect(&config, &inner.http)
-        .map_err(|failure| CompactError::Unavailable(failure.detail))?;
+    let transport = Transport::connect(&config, &inner.http);
     // Detached from the caller: the claim, the fold, and the commit always run to their end.
     let task = inner.tasks.spawn(fold_session(
         inner.clone(),

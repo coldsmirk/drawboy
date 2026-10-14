@@ -303,7 +303,7 @@ with a conventional status. `code` is stable and machine-readable; `message` is 
 | `413` | `payload_too_large` |
 | `422` | `invalid_request` — validation (limits, ids, unknown fields, answer shapes) |
 | `500` | `internal`, `storage_error`, `unreadable_session` (a transcript this server version cannot read) |
-| `503` | `not_configured`, `provider_unavailable`, `storage_unavailable`, `shutting_down` |
+| `503` | `not_configured`, `storage_unavailable`, `shutting_down` |
 
 ### 7.2 Chat
 

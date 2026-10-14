@@ -14,7 +14,7 @@ use crate::frame::Frame;
 use crate::sink::{ClientGone, FrameSink};
 use crate::think::ThinkStream;
 use crate::transcript::{
-    AssistantContent, ReasoningBlock, ReasoningPiece, ToolCallBlock, mint_call_id,
+    AssistantContent, ReasoningBlock, ToolCallBlock, WireOrigin, mint_call_id,
 };
 use crate::transport::{RoundEvent, RoundFinish};
 use crate::usage::TokenUsage;
@@ -27,8 +27,13 @@ pub(super) struct RoundBuilder {
     inline_think: bool,
     think: ThinkStream,
     pub(super) content: Vec<AssistantContent>,
-    /// The content item the open text block writes to.
-    open_text: Option<usize>,
+    /// The content item (and the stream part) the open text block writes to.
+    open_text: Option<(usize, String)>,
+    /// The stream part the latest text arrived on (where the `<think>` splitter's tail goes).
+    last_text: String,
+    /// Text parts by stream key → content index of the part's block (where its provider item
+    /// lands when the part ends).
+    texts: HashMap<String, usize>,
     /// The content item (and the reasoning key) the open reasoning block writes to.
     open_reasoning: Option<(usize, String)>,
     /// Reasoning items by stream key → content index of the item's latest block.
@@ -41,6 +46,8 @@ pub(super) struct RoundBuilder {
     pub(super) finished: bool,
     pub(super) finish: Option<RoundFinish>,
     pub(super) usage: Option<TokenUsage>,
+    /// The wire the round came over, as the provider's terminal record named it.
+    pub(super) wire: Option<WireOrigin>,
     /// The first failure the stream reported.
     pub(super) failure: Option<ProviderFailure>,
     /// Whether any frame of this round reached the client — a retry is only ever attempted
@@ -55,6 +62,8 @@ impl RoundBuilder {
             think: ThinkStream::default(),
             content: Vec::new(),
             open_text: None,
+            last_text: String::new(),
+            texts: HashMap::new(),
             open_reasoning: None,
             reasoning: HashMap::new(),
             calls: HashMap::new(),
@@ -62,6 +71,7 @@ impl RoundBuilder {
             finished: false,
             finish: None,
             usage: None,
+            wire: None,
             failure: None,
             emitted: false,
         }
@@ -95,18 +105,29 @@ impl RoundBuilder {
         shaper: &mut FrameShaper,
     ) -> Result<(), ClientGone> {
         match event {
-            RoundEvent::Text(text) => {
+            RoundEvent::Text { key, text } => {
+                self.last_text.clone_from(&key);
                 if self.inline_think {
                     for chunk in self.think.push(&text) {
                         if chunk.reasoning {
                             self.reasoning_text(INLINE_THINK_KEY, chunk.text, frames, shaper)
                                 .await?;
                         } else {
-                            self.body_text(chunk.text, frames, shaper).await?;
+                            self.body_text(&key, chunk.text, frames, shaper).await?;
                         }
                     }
                 } else if !text.is_empty() {
-                    self.body_text(text, frames, shaper).await?;
+                    self.body_text(&key, text, frames, shaper).await?;
+                }
+            }
+            RoundEvent::TextEnd { key, native } => {
+                // Text split out of `<think>` is no longer what the provider's item holds: it
+                // replays from its own fields.
+                if !self.inline_think
+                    && let Some(&index) = self.texts.get(&key)
+                    && let AssistantContent::Text { native: slot, .. } = &mut self.content[index]
+                {
+                    *slot = native;
                 }
             }
             RoundEvent::ReasoningDelta { key, text } => {
@@ -134,7 +155,7 @@ impl RoundBuilder {
                 key,
                 name,
                 input,
-                provider_ids,
+                provider,
             } => {
                 let (id, index) = match self.calls.get(&key) {
                     Some((id, index)) => (id.clone(), *index),
@@ -145,7 +166,7 @@ impl RoundBuilder {
                             call_id: id.clone(),
                             name: String::new(),
                             input: Value::Null,
-                            provider_ids: None,
+                            provider: None,
                         }));
                         let index = self.content.len() - 1;
                         self.calls.insert(key.clone(), (id.clone(), index));
@@ -157,15 +178,20 @@ impl RoundBuilder {
                     call_id: id.clone(),
                     name: name.clone(),
                     input: input.clone(),
-                    provider_ids,
+                    provider,
                 });
                 self.send(frames, Frame::ToolInputAvailable { id, name, input })
                     .await?;
             }
-            RoundEvent::Finished { finish, usage } => {
+            RoundEvent::Finished {
+                finish,
+                usage,
+                origin,
+            } => {
                 self.finished = true;
                 self.finish = finish;
                 self.usage = usage;
+                self.wire = origin;
             }
             RoundEvent::Failed(failure) => {
                 self.failure.get_or_insert(failure);
@@ -188,7 +214,8 @@ impl RoundBuilder {
                 self.reasoning_text(INLINE_THINK_KEY, chunk.text, frames, shaper)
                     .await?;
             } else {
-                self.body_text(chunk.text, frames, shaper).await?;
+                let key = self.last_text.clone();
+                self.body_text(&key, chunk.text, frames, shaper).await?;
             }
         }
         self.open_text = None;
@@ -211,7 +238,7 @@ impl RoundBuilder {
             call_id: id.clone(),
             name: name.clone(),
             input: Value::Null,
-            provider_ids: None,
+            provider: None,
         }));
         self.calls
             .insert(key.clone(), (id.clone(), self.content.len() - 1));
@@ -247,6 +274,7 @@ impl RoundBuilder {
 
     async fn body_text(
         &mut self,
+        key: &str,
         text: String,
         frames: &FrameSink,
         shaper: &mut FrameShaper,
@@ -255,19 +283,22 @@ impl RoundBuilder {
             return Ok(());
         }
         self.emitted = true;
-        let continuing = self.open_text.is_some() && shaper.is_open(BlockKind::Text);
+        let continuing = self.open_text.as_ref().is_some_and(|(_, open)| open == key)
+            && shaper.is_open(BlockKind::Text);
         shaper
             .delta(frames, BlockKind::Text, text.clone(), continuing)
             .await?;
-        match self.open_text.filter(|_| continuing) {
-            Some(index) => {
-                if let AssistantContent::Text { text: body } = &mut self.content[index] {
+        match self.open_text.as_ref().filter(|_| continuing) {
+            Some((index, _)) => {
+                if let AssistantContent::Text { text: body, .. } = &mut self.content[*index] {
                     body.push_str(&text);
                 }
             }
             None => {
-                self.content.push(AssistantContent::Text { text });
-                self.open_text = Some(self.content.len() - 1);
+                self.content.push(AssistantContent::text(text));
+                let index = self.content.len() - 1;
+                self.texts.insert(key.to_owned(), index);
+                self.open_text = Some((index, key.to_owned()));
                 self.open_reasoning = None;
             }
         }
@@ -297,23 +328,15 @@ impl RoundBuilder {
             self.open_reasoning.as_ref().expect("checked").0
         } else {
             self.content
-                .push(AssistantContent::Reasoning(ReasoningBlock {
-                    id: None,
-                    pieces: vec![ReasoningPiece::Text {
-                        text: String::new(),
-                        signature: None,
-                    }],
-                }));
+                .push(AssistantContent::Reasoning(ReasoningBlock::default()));
             let index = self.content.len() - 1;
             self.reasoning.insert(key.to_owned(), index);
             self.open_reasoning = Some((index, key.to_owned()));
             self.open_text = None;
             index
         };
-        if let AssistantContent::Reasoning(block) = &mut self.content[index]
-            && let Some(ReasoningPiece::Text { text: body, .. }) = block.pieces.last_mut()
-        {
-            body.push_str(&text);
+        if let AssistantContent::Reasoning(block) = &mut self.content[index] {
+            block.text.push_str(&text);
         }
         Ok(())
     }
@@ -332,7 +355,7 @@ impl RoundBuilder {
             self.content[index] = AssistantContent::Reasoning(block);
             return Ok(());
         }
-        let text = block.display_text();
+        let text = block.text.clone();
         if text.is_empty() {
             // Redacted or omitted reasoning: nothing to show, but a same-model replay needs it.
             self.content.push(AssistantContent::Reasoning(block));
