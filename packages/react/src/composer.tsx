@@ -69,6 +69,8 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
   const queue = useAssistantSelector(state => state.queue);
   const handedBack = useAssistantSelector(state => state.handedBack);
   const vision = useAssistantSelector(state => currentModel(state)?.vision ?? false);
+  // The server said the assistant is off: nothing sent now would be answered.
+  const off = useAssistantSelector(state => state.assistant?.enabled === false);
   const limits = useAssistantSelector(state => state.assistant?.limits ?? null);
   const composerFocus = useComposerFocus();
   const [draft, setDraft] = useState("");
@@ -101,7 +103,7 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
   // Images the picked model cannot read (it was picked after they were attached, or they came
   // back from a send): the send waits until they are removed or a model that reads them is picked.
   const imagesRefused = pendingImages.length > 0 && !vision;
-  const canSend = !empty && !tooLong && !imagesRefused && !loadingSession && !compactionHoldsLease;
+  const canSend = !off && !empty && !tooLong && !imagesRefused && !loadingSession && !compactionHoldsLease;
 
   function changeImages(change: (current: PendingImage[]) => PendingImage[]) {
     images.current = change(images.current);
@@ -327,13 +329,16 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
             ref={textarea}
             autosize
             classNames={{ input: "drawboy-composer-input" }}
+            disabled={off}
             maxRows={6}
             minRows={1}
             value={draft}
             variant="unstyled"
-            placeholder={vision
-              ? locale.composerPlaceholderWithImages
-              : locale.composerPlaceholder}
+            placeholder={off
+              ? locale.composerPlaceholderOff
+              : vision
+                ? locale.composerPlaceholderWithImages
+                : locale.composerPlaceholder}
             onChange={event => {
               setDraft(event.currentTarget.value);
               setHint(null);

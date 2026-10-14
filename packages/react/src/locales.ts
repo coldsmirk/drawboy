@@ -32,6 +32,10 @@ export interface AssistantLocale {
   emptyDescription: string;
   composerPlaceholder: string;
   composerPlaceholderWithImages: string;
+  /**
+   * The composer's placeholder while the assistant is off (it takes no input then).
+   */
+  composerPlaceholderOff: string;
   send: string;
   /**
    * The send button while a reply runs: the message waits for it.
@@ -180,6 +184,7 @@ export const en: AssistantLocale = {
   composerPlaceholder: "Ask something… (Enter to send, Shift+Enter for a new line)",
   composerPlaceholderWithImages:
     "Ask something… (Enter to send, Shift+Enter for a new line; paste or drop images)",
+  composerPlaceholderOff: "The assistant is off.",
   send: "Send",
   queueSend: "Send when this reply ends",
   stop: "Stop generating",
@@ -343,6 +348,7 @@ export const zhCN: AssistantLocale = {
   emptyDescription: "随时提问——工具操作会先经你确认。",
   composerPlaceholder: "问点什么…（Enter 发送，Shift+Enter 换行）",
   composerPlaceholderWithImages: "问点什么…（Enter 发送，Shift+Enter 换行；支持粘贴 / 拖入图片）",
+  composerPlaceholderOff: "助手尚未启用。",
   send: "发送",
   queueSend: "本轮回复结束后发送",
   stop: "停止生成",

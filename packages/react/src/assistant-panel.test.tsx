@@ -276,6 +276,21 @@ describe("AssistantPanel", () => {
     expect(screen.queryByText("The message was not sent.")).not.toBeInTheDocument();
   });
 
+  it("takes no input while the assistant is off", async () => {
+    const client = fakeClient({}, {
+      ...STATUS,
+      enabled: false,
+      models: [],
+      default_model: null
+    });
+
+    renderWithAssistant(<AssistantPanel suggestions={["Anything new?"]} />, client);
+
+    await vi.waitFor(() => expect(screen.getByRole("textbox")).toBeDisabled());
+    expect(screen.getByRole("textbox")).toHaveAttribute("placeholder", "The assistant is off.");
+    expect(screen.queryByRole("button", { name: "Anything new?" })).not.toBeInTheDocument();
+  });
+
   it("leaves notices to a host that surfaces them itself", () => {
     const client = fakeClient({ notice: { code: "delete_failed" } });
 
