@@ -290,6 +290,16 @@ describe("AssistantPanel", () => {
     expect(screen.queryByText("the assistant is not configured")).not.toBeInTheDocument();
   });
 
+  it("shows a loader, not its welcome, while a conversation loads into an empty view", () => {
+    const client = fakeClient({ loadingSession: true });
+
+    renderWithAssistant(<AssistantPanel suggestions={["Anything new?"]} />, client);
+
+    expect(screen.getByLabelText("Loading the conversation…")).toBeInTheDocument();
+    expect(screen.queryByText("How can I help?")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Anything new?" })).not.toBeInTheDocument();
+  });
+
   it("takes no input while the assistant is off", async () => {
     const client = fakeClient({}, {
       ...STATUS,

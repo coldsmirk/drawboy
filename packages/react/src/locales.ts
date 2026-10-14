@@ -29,6 +29,10 @@ export interface AssistantLocale {
   deleteSession: string;
   confirmDelete: string;
   emptyTitle: string;
+  /**
+   * A stored conversation is loading into the empty view (the loader's accessible name).
+   */
+  loadingSession: string;
   emptyDescription: string;
   composerPlaceholder: string;
   composerPlaceholderWithImages: string;
@@ -186,6 +190,7 @@ export const en: AssistantLocale = {
   deleteSession: "Delete conversation",
   confirmDelete: "Click again to delete",
   emptyTitle: "How can I help?",
+  loadingSession: "Loading the conversation…",
   emptyDescription: "Ask anything — tools run with your approval.",
   composerPlaceholder: "Ask something… (Enter to send, Shift+Enter for a new line)",
   composerPlaceholderWithImages:
@@ -365,6 +370,7 @@ export const zhCN: AssistantLocale = {
   deleteSession: "删除对话",
   confirmDelete: "再次点击以删除",
   emptyTitle: "有什么可以帮你？",
+  loadingSession: "正在加载对话…",
   emptyDescription: "随时提问——工具操作会先经你确认。",
   composerPlaceholder: "问点什么…（Enter 发送，Shift+Enter 换行）",
   composerPlaceholderWithImages: "问点什么…（Enter 发送，Shift+Enter 换行；支持粘贴 / 拖入图片）",

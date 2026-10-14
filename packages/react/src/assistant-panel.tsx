@@ -7,7 +7,7 @@ import type { AdminClient, UiMessage } from "@coldsmirk/drawboy-core";
 import type { MantineTransition } from "@mantine/core";
 import type { ReactNode } from "react";
 
-import { ActionIcon, Group, Portal, Stack, Text, Tooltip, Transition } from "@mantine/core";
+import { ActionIcon, Group, Loader, Portal, Stack, Text, Tooltip, Transition } from "@mantine/core";
 import { useState } from "react";
 
 import { Composer } from "./composer";
@@ -81,6 +81,8 @@ export function AssistantPanel({
   const client = useAssistant();
   const locale = useAssistantLocale();
   const hasMessages = useAssistantSelector(state => state.messages.length > 0);
+  // A stored conversation loading into an empty view: its welcome would flash before it.
+  const loadingInto = useAssistantSelector(state => state.loadingSession && state.messages.length === 0);
   const [switcherOpen, setSwitcherOpen] = useState(false);
 
   return (
@@ -108,21 +110,27 @@ export function AssistantPanel({
 
       {hasMessages
         ? <Conversation actions={messageActions} />
-        : (
-            <div className="drawboy-empty">
-              <Stack align="center" gap="xs">
-                <IconSparkles className="drawboy-brand" size={28} />
-                <Text fw={600}>{locale.emptyTitle}</Text>
+        : loadingInto
+          ? (
+              <div className="drawboy-empty">
+                <Loader aria-label={locale.loadingSession} size="sm" />
+              </div>
+            )
+          : (
+              <div className="drawboy-empty">
+                <Stack align="center" gap="xs">
+                  <IconSparkles className="drawboy-brand" size={28} />
+                  <Text fw={600}>{locale.emptyTitle}</Text>
 
-                <Text c="dimmed" size="sm">
-                  {locale.emptyDescription}
-                </Text>
+                  <Text c="dimmed" size="sm">
+                    {locale.emptyDescription}
+                  </Text>
 
-                {emptyState}
-                <Suggestions getContext={getContext} prompts={suggestions} />
-              </Stack>
-            </div>
-          )}
+                  {emptyState}
+                  <Suggestions getContext={getContext} prompts={suggestions} />
+                </Stack>
+              </div>
+            )}
 
       <Stack className="drawboy-panel-foot" gap="xs">
         {notices ? <NoticeBanner /> : null}
