@@ -391,7 +391,7 @@ impl AssistantBuilder {
             lease: self.lease,
             http,
         });
-        let sink = RelaySink::new(broker, turns, inner.relay.clone());
+        let sink = RelaySink::new(broker, turns, inner.relay.clone(), inner.shutdown.clone());
         inner.relay.listen(sink.clone());
         tokio::spawn(resync_parked(
             sink,

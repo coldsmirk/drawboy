@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use drawboy::{CancelReason, InteractionBroker, Resolution, TurnCancel};
+use tokio_util::sync::CancellationToken;
 
 use crate::store::Relay;
 
@@ -92,6 +93,7 @@ pub struct RelaySink {
     broker: Arc<InteractionBroker>,
     turns: Arc<TurnRegistry>,
     relay: Arc<dyn Relay>,
+    shutdown: CancellationToken,
 }
 
 impl RelaySink {
@@ -99,12 +101,20 @@ impl RelaySink {
         broker: Arc<InteractionBroker>,
         turns: Arc<TurnRegistry>,
         relay: Arc<dyn Relay>,
+        shutdown: CancellationToken,
     ) -> Self {
         Self {
             broker,
             turns,
             relay,
+            shutdown,
         }
+    }
+
+    /// Resolves once the assistant shuts down: a listener stops listening then, and lets go of
+    /// what it held (a database connection, a subscription).
+    pub async fn closed(&self) {
+        self.shutdown.cancelled().await;
     }
 
     /// An answer was published for `interaction_id`: take it if the card is parked here.

@@ -53,7 +53,8 @@ pub trait Relay: Send + Sync + 'static {
     /// the assistant is built). After every (re)connect the listener calls
     /// [`RelaySink::resync`], which collects what a connection gap may have missed. (The runtime
     /// also collects the parked cards' answers every few seconds: a signal is a wakeup, never the
-    /// only chance to deliver an answer.)
+    /// only chance to deliver an answer.) A listener that holds anything stops once
+    /// [`RelaySink::closed`] resolves — the assistant shut down.
     fn listen(&self, sink: RelaySink);
 }
 

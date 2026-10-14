@@ -139,15 +139,23 @@ fn cancel_published(sink: &RelaySink, payload: &str) {
     }
 }
 
-/// The listening loop: a dedicated connection, rebuilt under backoff for the process's life.
+/// The listening loop: a dedicated connection, rebuilt under backoff until the assistant shuts
+/// down, which drops it.
 async fn listen(pool: PgPool, sink: RelaySink) {
     let mut backoff = MIN_BACKOFF;
     loop {
-        match serve(&pool, &sink).await {
+        let served = tokio::select! {
+            () = sink.closed() => return,
+            served = serve(&pool, &sink) => served,
+        };
+        match served {
             Ok(()) => backoff = MIN_BACKOFF,
             Err(error) => {
                 tracing::warn!(%error, ?backoff, "the relay listener lost its connection; reconnecting");
-                tokio::time::sleep(backoff).await;
+                tokio::select! {
+                    () = sink.closed() => return,
+                    () = tokio::time::sleep(backoff) => {}
+                }
                 backoff = (backoff * 2).min(MAX_BACKOFF);
             }
         }
