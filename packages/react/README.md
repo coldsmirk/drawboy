@@ -121,4 +121,4 @@ formed one.
 `--drawboy-muted`, `--drawboy-ok`, `--drawboy-failed`, `--drawboy-denied`, `--drawboy-waiting`,
 `--drawboy-radius`, `--drawboy-radius-input`, `--drawboy-pad`, `--drawboy-message-gap`,
 `--drawboy-user-bubble`, `--drawboy-code-bg`, `--drawboy-table-header`, `--drawboy-drop-veil`,
-`--drawboy-foot-max`, `--drawboy-drawer-z`, `--drawboy-html-preview-height`.
+`--drawboy-foot-max`, `--drawboy-foot-max-parked`, `--drawboy-drawer-z`, `--drawboy-html-preview-height`.

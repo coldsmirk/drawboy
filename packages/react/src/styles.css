@@ -103,18 +103,26 @@
 
   /* Inert except in panels too short for even the floors below — then the foot scrolls rather
      than clipping the composer off the bottom edge. The one native scroll in the kit, by
-     necessity: a ScrollArea here would scroll the whole foot where a parked question card must
-     shrink first (its own ScrollArea keeps the title and the submit row in view). */
+     necessity: a ScrollArea here would scroll the whole foot where a parked card must shrink
+     first (its own ScrollArea keeps the title and the buttons in view). */
   overflow-y: auto;
   border-top: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
 }
 
-/* Only a parked question card may shrink (it scrolls internally); the composer never does. */
+/* While a card is parked the decision is in hand: the foot may take more of the panel, so the
+   card's own content — an approval's arguments, a question's options — keeps a readable window
+   in a short panel. The transcript keeps the rest, scrollable as ever. */
+.drawboy-panel-foot[data-parked] {
+  max-height: var(--drawboy-foot-max-parked, 70%);
+}
+
+/* Only a parked card may shrink (it scrolls internally); the composer never does. */
 .drawboy-panel-foot > * {
   flex-shrink: 0;
 }
 
-.drawboy-panel-foot > .drawboy-card-frame-question {
+.drawboy-panel-foot > .drawboy-card-frame-question,
+.drawboy-panel-foot > .drawboy-card-frame-approval {
   flex-shrink: 1;
   min-height: 0;
 }
@@ -436,7 +444,26 @@
 }
 
 .drawboy-card-approval {
+  flex-shrink: 1;
+  min-height: 0;
   border-color: var(--drawboy-waiting, var(--mantine-color-yellow-8));
+}
+
+/* An approval's arguments scroll between the pinned title and the pinned decision row when the
+   panel has no room for them whole — a long definition never pushes the buttons, or the
+   composer, out of reach. */
+.drawboy-card-approval > * {
+  flex-shrink: 0;
+}
+
+.drawboy-card-approval > .drawboy-card-arguments {
+  flex-shrink: 1;
+  min-height: 0;
+}
+
+/* Arguments taller than this floor never shrink past it — a sliver of JSON reads as nothing. */
+.drawboy-card-approval > .drawboy-card-arguments-tall {
+  min-height: 96px;
 }
 
 .drawboy-card-question {

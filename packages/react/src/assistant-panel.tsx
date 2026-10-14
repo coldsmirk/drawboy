@@ -81,6 +81,7 @@ export function AssistantPanel({
   const client = useAssistant();
   const locale = useAssistantLocale();
   const hasMessages = useAssistantSelector(state => state.messages.length > 0);
+  const parked = useAssistantSelector(state => state.pendingInteraction !== null);
   // A stored conversation loading into an empty view: its welcome would flash before it.
   const loadingInto = useAssistantSelector(state => state.loadingSession && state.messages.length === 0);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -132,7 +133,7 @@ export function AssistantPanel({
               </div>
             )}
 
-      <Stack className="drawboy-panel-foot" gap="xs">
+      <Stack className="drawboy-panel-foot" data-parked={parked || undefined} gap="xs">
         {notices ? <NoticeBanner /> : null}
         <InteractionCard />
 

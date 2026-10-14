@@ -299,6 +299,13 @@ export function QuestionCard({
   );
 }
 
+/**
+ * How many lines the arguments render as (the floor applies only to more than a few).
+ */
+function argumentLines(payload: unknown): number {
+  return (JSON.stringify(payload, null, 2) ?? "").split("\n").length;
+}
+
 export function ApprovalCard({
   pending,
   answering,
@@ -350,7 +357,9 @@ export function ApprovalCard({
         {locale.approvalExplanation}
       </Text>
 
-      <JsonBlock maxHeight={240} value={pending.payload} />
+      <ScrollArea className={clsx("drawboy-card-arguments", argumentLines(pending.payload) > 4 && "drawboy-card-arguments-tall")}>
+        <JsonBlock maxHeight={240} value={pending.payload} />
+      </ScrollArea>
 
       <Group gap="sm" justify="flex-end">
         <Button
