@@ -306,6 +306,7 @@ export function ApprovalCard({
 }: CardProps) {
   const locale = useAssistantLocale();
   const { tools } = useAssistantUi();
+  const Subject = tools[pending.name]?.subject;
   // Which verdict is on its way (its button shows the wait).
   const [verdict, setVerdict] = useState<boolean | null>(null);
 
@@ -332,6 +333,18 @@ export function ApprovalCard({
         <Text component="span" fw={600}>
           {tools[pending.name]?.label ?? locale.builtinToolLabels[pending.name] ?? pending.name}
         </Text>
+
+        {Subject
+          ? (
+              <Text component="span" fw={600}>
+                {" "}
+
+                <RenderBoundary fallback={null} resetKey={pending.payload}>
+                  <Subject input={pending.payload} />
+                </RenderBoundary>
+              </Text>
+            )
+          : null}
 
         {" — "}
         {locale.approvalExplanation}

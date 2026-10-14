@@ -44,6 +44,21 @@ describe("ApprovalCard", () => {
     expect(client.answered).toEqual([{ approved: true }]);
   });
 
+  it("names what the call changes in the host's terms", () => {
+    const client = fakeClient({ pendingInteraction: { ...approval, payload: { id: "n-42" } } });
+
+    renderWithAssistant(<InteractionCard />, client, {
+      tools: {
+        save_note: {
+          label: "保存笔记",
+          subject: ({ input }) => <>{`《周报》（${(input as { id: string }).id}）`}</>
+        }
+      }
+    });
+
+    expect(screen.getByText("《周报》（n-42）")).toBeInTheDocument();
+  });
+
   it("goes inert while its answer travels, and takes focus when it appears", () => {
     const client = fakeClient({ pendingInteraction: approval, answering: true });
 

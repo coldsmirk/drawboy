@@ -12,7 +12,7 @@ import type {
   InteractionKind,
   ToolState
 } from "@coldsmirk/drawboy-core";
-import type { ReactNode, RefObject } from "react";
+import type { ComponentType, ReactNode, RefObject } from "react";
 import type { Components, Options } from "react-markdown";
 
 import type { AssistantLocale } from "./locales";
@@ -63,7 +63,8 @@ export type InteractionRenderer = (card: InteractionCardProps) => ReactNode;
  * {@link AssistantProviderProps.tools}. Every field is optional and layered over the kit's
  * defaults: a missing `label` falls back to the locale's built-in tool names, then the wire
  * name; a missing `icon` to the built-in tools' icons, then the generic tool glyph; a missing
- * `render` to the default `ToolCard`; a missing `interaction` to the kind's card.
+ * `subject` to the call's most id-ish argument; a missing `render` to the default `ToolCard`; a
+ * missing `interaction` to the kind's card.
  */
 export interface ToolFace {
   /**
@@ -75,6 +76,13 @@ export interface ToolFace {
    * the rendered SVG's size and color.
    */
   icon?: ReactNode;
+  /**
+   * What a call is about, in the host's own terms — the record it reads or changes, named as the
+   * host's UI names it, where the arguments carry only an id. Shown beside the label on the tool
+   * card's header and on the approval card, so a transcript scans and an approval names what it
+   * changes. A component, so it may look the record up; it renders nothing to show nothing.
+   */
+  subject?: ComponentType<{ input: unknown }>;
   /**
    * Replaces the default ToolCard for this tool wholesale.
    */

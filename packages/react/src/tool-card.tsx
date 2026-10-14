@@ -13,6 +13,7 @@ import { Collapse, Group, Loader, Stack, Text, UnstyledButton } from "@mantine/c
 import clsx from "clsx";
 import { useId } from "react";
 
+import { RenderBoundary } from "./boundary";
 import { JsonBlock, SummaryBlock } from "./code-block";
 import { useAssistantLocale, useAssistantUi } from "./context";
 import {
@@ -133,7 +134,8 @@ export function ToolCardHeader({
   const locale = useAssistantLocale();
   const { tools } = useAssistantUi();
   const face = tools[part.name];
-  const headline = headlineArg(part.input);
+  const Subject = face?.subject;
+  const headline = Subject ? null : headlineArg(part.input);
   const tone = STATE_TONE[part.state];
 
   return (
@@ -153,13 +155,21 @@ export function ToolCardHeader({
             {face?.label ?? locale.builtinToolLabels[part.name] ?? part.name}
           </Text>
 
-          {headline
+          {Subject
             ? (
-                <Text c="dimmed" className="drawboy-mono drawboy-truncate" size="xs">
-                  {headline}
+                <Text c="dimmed" className="drawboy-truncate" component="span" size="xs">
+                  <RenderBoundary fallback={null} resetKey={part.input}>
+                    <Subject input={part.input} />
+                  </RenderBoundary>
                 </Text>
               )
-            : null}
+            : headline
+              ? (
+                  <Text c="dimmed" className="drawboy-mono drawboy-truncate" size="xs">
+                    {headline}
+                  </Text>
+                )
+              : null}
         </Group>
 
         <Group className="drawboy-shrink0" gap={6} wrap="nowrap">

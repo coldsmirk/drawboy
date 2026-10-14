@@ -35,8 +35,11 @@ import "@coldsmirk/drawboy-react/styles.css";
 ```
 
 - **`tools`** is the per-tool registry: `label` names the card (and the approval card), `icon`
-  leads its header (any icon set — size and color are normalized), `render` replaces the card
-  wholesale, `interaction` replaces the tool's approval or question card.
+  leads its header (any icon set — size and color are normalized), `subject` names what a call is
+  about in the host's own terms (a component given the call's input — it may look the record up)
+  beside the label on the card's header and on the approval card, where the arguments carry only
+  an id; `render` replaces the card wholesale, `interaction` replaces the tool's approval or
+  question card.
 - **`interactionRenderers`** (by card kind), **`dataRenderers`** (by `data_type`), and
   **`fenceRenderers`** (fenced code by language; `mermaid` diagrams and sandboxed `html` previews
   ship by default, `null` turns one off) are the other override points. A renderer that throws
