@@ -194,7 +194,7 @@ pub trait UsageRecorder: Send + Sync {
 }
 ```
 
-`ProviderRecord` carries the key as entered (never returned by any API), the model, the base URL,
+`ProviderRecord` carries the key as entered — stored in plaintext, by decision (§9) — the model, the base URL,
 and `ModelSettings` (the operator's window/vision/effort overrides plus the provider's measured
 `ModelFacts`). An `OfferedModel` is a model users may choose beside the default: its provider, the
 model id, the label users see, and the `ModelFacts` measured at the endpoint it records
@@ -406,6 +406,15 @@ are provider state, the policy is memory state (Postgres keeps one settings tabl
 **The stored API key belongs to its endpoint.** A draft that changes the base URL must bring its
 own key — the stored one is never sent anywhere else (a request-supplied URL would otherwise
 exfiltrate it).
+
+**Provider keys are stored in plaintext — by decision, not by omission.** The key is a credential
+the server must present verbatim on every request, so encrypting it at rest would need a second
+secret the same server holds anyway: it protects the key only from someone who has the database
+and not the server, and that copy of the database is the deployment's to protect (access,
+backups, disk encryption). What drawboy does guarantee: no API returns the key (reads carry
+`has_api_key`), no `Debug` prints it (`AssistantConfig` redacts it), a request never carries it
+anywhere but the endpoint it was entered for, and an operator replaces or clears it but never
+reads it back.
 
 **A provider is one of rig's wires.** rig-core 0.44 binds a provider's wire (OpenAI Responses,
 Chat Completions and its dialects, Anthropic Messages, Ollama's native `/api/chat`) to the host's
