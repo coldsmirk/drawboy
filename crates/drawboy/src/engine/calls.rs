@@ -118,6 +118,19 @@ impl Turn {
                 return self.after_result().await;
             }
         };
+        // The tool's own verdict on arguments the schema cannot judge — before the user is asked
+        // to approve a call that would be refused anyway.
+        if let Err(refusal) = tool.tool.check_arguments(&input) {
+            self.record(
+                call,
+                mutating,
+                ToolOutcome::Failed,
+                json!({ "error": refusal }),
+                Vec::new(),
+            )
+            .await;
+            return self.after_result().await;
+        }
 
         let clock = ParkClock::default();
         if requires_approval {

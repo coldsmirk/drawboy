@@ -226,7 +226,8 @@ pub trait Host: Send + Sync + 'static {
 `TurnContext` gives the hooks the **trusted** principal, the session id, and the **untrusted**
 client context (whatever the client sent). Tools implement `drawboy::Tool` — `name`,
 `description`, `input_schema`, `effect` (required: `ReadOnly` or `Mutating`), an optional
-`prepare_arguments`, and `call(input, &ToolContext)` — and gather into a `ToolSet`
+`prepare_arguments`, an optional `check_arguments` (a refusal over the arguments' content, decided
+before any approval card is shown), and `call(input, &ToolContext)` — and gather into a `ToolSet`
 (`tool`, `tool_requiring_approval`, deferred `group`s behind the stable `load_tool_group` meta
 tool, `max_tool_runtime`). `ToolContext` gives a call its id, its data sink, and its interactions.
 

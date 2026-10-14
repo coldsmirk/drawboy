@@ -1387,6 +1387,68 @@ async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs(
     }
 }
 
+/// A write that refuses titles naming a credential, as a host refuses content its schema allows.
+struct Picky(Probe);
+
+#[async_trait]
+impl Tool for Picky {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn description(&self) -> &str {
+        self.0.description()
+    }
+
+    fn input_schema(&self) -> Value {
+        self.0.input_schema()
+    }
+
+    fn effect(&self) -> ToolEffect {
+        self.0.effect()
+    }
+
+    fn check_arguments(&self, input: &Value) -> Result<(), String> {
+        match input["title"].as_str() {
+            Some(title) if title.contains("password") => Err("no credentials here".into()),
+            _ => Ok(()),
+        }
+    }
+
+    async fn call(&self, input: Value, context: &ToolContext) -> Value {
+        self.0.call(input, context).await
+    }
+}
+
+#[tokio::test]
+async fn arguments_a_tool_refuses_never_reach_an_approval_card() {
+    let tool = Probe::new("save_note", ToolEffect::Mutating);
+    let calls = tool.calls.clone();
+    let model = Scripted::rounds(vec![
+        vec![
+            call(
+                "k1",
+                "save_note",
+                json!({ "title": "the password is hunter2" }),
+            ),
+            done(100, 5),
+        ],
+        vec![text("I cannot store that."), done(120, 5)],
+    ]);
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool_requiring_approval(Picky(tool)))
+        .answer(InteractionAnswer::Approval { approved: true })
+        .run()
+        .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(run.results(), [("save_note", ToolOutcome::Failed)]);
+    assert_eq!(
+        run.result("save_note").output,
+        json!({ "error": "no credentials here" })
+    );
+    assert!(!run.kinds().contains(&"interaction_request"));
+}
+
 #[tokio::test]
 async fn an_approval_that_finds_the_lease_lost_never_runs() {
     let journal = Arc::new(Journal {
