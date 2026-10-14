@@ -162,6 +162,12 @@ export interface AssistantLocale {
    */
   clientNotices: Record<AssistantNoticeCode, string>;
   /**
+   * The server's refusals by error code, shown under a notice in place of the server's own
+   * (English) message. A code left out — one whose message carries the specifics, such as
+   * `invalid_request` — shows the server's message.
+   */
+  serverErrors: Partial<Record<string, string>>;
+  /**
    * Display names for the kit's built-in tools (ask_question, load_tool_group, remember,
    * forget_memory) — the fallback when the host's `tools` registry has no label for the name.
    */
@@ -325,6 +331,20 @@ export const en: AssistantLocale = {
     model_unavailable: "The model you chose is no longer offered; pick another and try again.",
     protocol_mismatch: "The server speaks a different protocol version; update the page or the app."
   },
+  serverErrors: {
+    not_configured: "The assistant is off, or no model is configured for it.",
+    model_unavailable: "The chosen model is no longer offered.",
+    session_busy: "A reply is still running in this conversation.",
+    stale_interaction: "This card was already answered, or its reply ended.",
+    shutting_down: "The server is shutting down; try again in a moment.",
+    storage_unavailable: "Storage is unavailable for the moment; try again shortly.",
+    storage_error: "Storage refused the request.",
+    unreadable_session: "This conversation's record cannot be read.",
+    memory_full: "Memory is full: retire some entries, or raise the cap.",
+    unauthenticated: "You are not signed in, or the sign-in expired.",
+    payload_too_large: "The request is too large.",
+    internal: "The server failed unexpectedly."
+  },
   builtinToolLabels: {
     ask_question: "Ask you",
     load_tool_group: "Load tool group",
@@ -483,6 +503,20 @@ export const zhCN: AssistantLocale = {
     delete_failed: "对话删除失败。",
     model_unavailable: "所选模型已不再提供，请重新选择后再试。",
     protocol_mismatch: "服务端的协议版本不同，请刷新页面或更新应用。"
+  },
+  serverErrors: {
+    not_configured: "助手尚未启用，或还没有配置可用的模型。",
+    model_unavailable: "所选模型已不再提供。",
+    session_busy: "这个对话里还有一条回复正在进行。",
+    stale_interaction: "这张卡片已经回答过，或它所在的回复已结束。",
+    shutting_down: "服务端正在关闭，请稍后再试。",
+    storage_unavailable: "存储暂时不可用，请稍后再试。",
+    storage_error: "存储拒绝了这次请求。",
+    unreadable_session: "这个对话的记录无法读取。",
+    memory_full: "记忆已满：请先停用或删除一些条目，或调高上限。",
+    unauthenticated: "尚未登录，或登录已过期。",
+    payload_too_large: "请求内容过大。",
+    internal: "服务端发生了意外错误。"
   },
   builtinToolLabels: {
     ask_question: "向你提问",

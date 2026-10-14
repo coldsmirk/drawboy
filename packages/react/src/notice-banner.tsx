@@ -1,5 +1,6 @@
 // The client's latest notice as a dismissible banner — a refused send, a failed load, an answer
-// that did not go through — with the server's own message beneath when it said more. The formed
+// that did not go through — with what the server said beneath when it said more (in the
+// locale's words for the refusals it names by a fixed code). The formed
 // panel renders it unless the host surfaces notices itself (the client's `notify`).
 
 import { TransportError } from "@coldsmirk/drawboy-core";
@@ -18,7 +19,11 @@ export function NoticeBanner() {
   }
 
   const text = (locale.clientNotices as Partial<Record<string, string>>)[notice.code] ?? notice.code;
-  const detail = notice.error instanceof TransportError && notice.error.message !== text ? notice.error.message : null;
+  // What the server said, in the locale's words where the code has fixed ones.
+  const said = notice.error instanceof TransportError
+    ? locale.serverErrors[notice.error.code] ?? notice.error.message
+    : null;
+  const detail = said === text ? null : said;
 
   return (
     <Alert

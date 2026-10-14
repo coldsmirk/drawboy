@@ -276,6 +276,20 @@ describe("AssistantPanel", () => {
     expect(screen.queryByText("The message was not sent.")).not.toBeInTheDocument();
   });
 
+  it("says a refusal it knows by code in the locale's words, not the server's", () => {
+    const client = fakeClient({
+      notice: {
+        code: "send_rejected",
+        error: new TransportError(503, "not_configured", "the assistant is not configured")
+      }
+    });
+
+    renderWithAssistant(<AssistantPanel />, client);
+
+    expect(screen.getByText("The assistant is off, or no model is configured for it.")).toBeInTheDocument();
+    expect(screen.queryByText("the assistant is not configured")).not.toBeInTheDocument();
+  });
+
   it("takes no input while the assistant is off", async () => {
     const client = fakeClient({}, {
       ...STATUS,
@@ -352,6 +366,7 @@ describe("the locales", () => {
 
       expect(texts.every(text => text.trim() !== "")).toBe(true);
       expect(Object.keys(locale.notices).toSorted()).toEqual(Object.keys(en.notices).toSorted());
+      expect(Object.keys(locale.serverErrors).toSorted()).toEqual(Object.keys(en.serverErrors).toSorted());
     }
   });
 });
