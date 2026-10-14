@@ -11,7 +11,7 @@ compaction, durable memory, the SSE protocol, and a Mantine chat UI).
 
 | artifact | what it is |
 | --- | --- |
-| [`drawboy`](crates/drawboy) | The core: the turn engine that owns the tool loop (rig-core is only the provider transport), `Tool` / `ToolSet`, interactions, the versioned transcript and provider-aware replay, compaction, memory, the model-knowledge stack, protocol frames. No web framework, no database. |
+| [`drawboy`](crates/drawboy) | The core: the turn engine that owns the tool loop (rig-core is only the provider transport), `Tool` / `ToolSet`, interactions, the versioned transcript and provider-aware replay, compaction, memory, the model-knowledge stack, protocol frames. No web framework, no database. Providers: DeepSeek, OpenAI, Anthropic, MiniMax, Z.ai, Ollama, and any OpenAI-compatible server at an endpoint the operator names (vLLM, SGLang, Xinference, a gateway, a vendor's compatible API). |
 | [`drawboy-host`](crates/drawboy-host) | The framework-agnostic runtime: storage ports, the `Host` seam, `Principal`, the fenced turn lifecycle, provider and memory services, the cross-replica relay — plus in-memory stores and a port conformance suite. |
 | [`drawboy-axum`](crates/drawboy-axum) | The HTTP adapter: `chat_router` (turns, sessions, cancels, cards, status) and `admin_router` (providers, memory). |
 | [`drawboy-postgres`](crates/drawboy-postgres) | sqlx implementations of every port, versioned migrations, and the LISTEN/NOTIFY relay. |

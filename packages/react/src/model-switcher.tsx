@@ -129,16 +129,22 @@ export function ModelSwitcher({
                   {entries.map(({ provider, stored }) => {
                     const isActive = provider.id === active;
                     const model = stored.model === "" ? provider.default_model : stored.model;
-                    // A key-requiring provider with no stored key can't be activated (the
+                    // A configuration still missing what it needs can't be activated (the
                     // server rejects it) — mark it instead of offering a failing switch.
-                    const needsKey = provider.requires_api_key && !stored.has_api_key;
+                    const gap = stored.missing === null
+                      ? null
+                      : {
+                          api_key: locale.modelSwitcherNeedsKey,
+                          endpoint: locale.modelSwitcherNeedsEndpoint,
+                          model: locale.modelSwitcherNeedsModel
+                        }[stored.missing];
 
                     return (
                       <UnstyledButton
                         key={provider.id}
                         aria-current={isActive}
                         className="drawboy-provider-row"
-                        disabled={switching || needsKey}
+                        disabled={switching || gap !== null}
                         onClick={() => pick(provider.id)}
                       >
                         <IconCpu className="drawboy-shrink0 drawboy-tone-muted" size={16} />
@@ -153,13 +159,13 @@ export function ModelSwitcher({
                           </Text>
                         </div>
 
-                        {needsKey
-                          ? (
+                        {gap === null
+                          ? null
+                          : (
                               <Badge color="yellow" size="sm" variant="light">
-                                {locale.modelSwitcherNeedsKey}
+                                {gap}
                               </Badge>
-                            )
-                          : null}
+                            )}
 
                         {isActive
                           ? (

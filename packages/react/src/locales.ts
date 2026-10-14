@@ -106,6 +106,8 @@ export interface AssistantLocale {
   modelSwitcherFailed: string;
   modelSwitcherActive: string;
   modelSwitcherNeedsKey: string;
+  modelSwitcherNeedsEndpoint: string;
+  modelSwitcherNeedsModel: string;
   copyMessage: string;
   copiedMessage: string;
   retryTurn: string;
@@ -259,6 +261,8 @@ export const en: AssistantLocale = {
   modelSwitcherFailed: "The configuration could not be loaded or changed.",
   modelSwitcherActive: "Active",
   modelSwitcherNeedsKey: "Needs API key",
+  modelSwitcherNeedsEndpoint: "Needs endpoint",
+  modelSwitcherNeedsModel: "Needs model",
   copyMessage: "Copy",
   copiedMessage: "Copied",
   retryTurn: "Retry",
@@ -418,6 +422,8 @@ export const zhCN: AssistantLocale = {
   modelSwitcherFailed: "配置读取或切换失败。",
   modelSwitcherActive: "当前",
   modelSwitcherNeedsKey: "需配置 Key",
+  modelSwitcherNeedsEndpoint: "需配置地址",
+  modelSwitcherNeedsModel: "需配置模型",
   copyMessage: "复制",
   copiedMessage: "已复制",
   retryTurn: "重试",

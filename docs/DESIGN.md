@@ -418,6 +418,17 @@ hands back exactly what the provider issued. The engine's tests script rounds in
 terms (`transport::scripted`); the over-the-wire suite drives rig's real wires against the mock
 provider.
 
+**Any OpenAI-compatible server is a provider.** `openai_compatible` speaks OpenAI's Chat
+Completions API at an endpoint the operator names — a self-hosted model (vLLM, SGLang,
+Xinference, LM Studio, llama.cpp's server), a gateway, or a vendor's compatible API (Qwen on
+DashScope, Kimi, Doubao on Ark). It has no endpoint, model, or catalog of its own, so a
+configuration names both, the key is optional (sent only when there is one), the model list is
+the server's own (uncurated), and the window is the one the server reports serving
+(`max_model_len`, `context_length`) — Replace semantics, as for Ollama. What a configuration still
+lacks before it can run (`Missing`: its key, its endpoint, its model) is one rule in the core that
+the host's activation check, the env bootstrap, the connection test, and the admin config
+(`ProviderConfig.missing`) all read.
+
 **Env adoption, not env override.** An env-configured provider is adopted into the store the first
 time any provider operation runs, and never overwrites a stored row.
 

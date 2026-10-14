@@ -18,6 +18,7 @@ const CONFIG: ConfigResponse = {
       label: "DeepSeek",
       default_model: "deepseek-v4-pro",
       requires_api_key: true,
+      requires_endpoint: false,
       default_context_window: 131_072,
       local: false,
       probes: false
@@ -27,8 +28,19 @@ const CONFIG: ConfigResponse = {
       label: "Anthropic",
       default_model: "claude-fable-5-1",
       requires_api_key: true,
+      requires_endpoint: false,
       default_context_window: 1_000_000,
       local: false,
+      probes: true
+    },
+    {
+      id: "openai_compatible",
+      label: "OpenAI-compatible",
+      default_model: "",
+      requires_api_key: false,
+      requires_endpoint: true,
+      default_context_window: 32_768,
+      local: true,
       probes: true
     }
   ],
@@ -42,6 +54,7 @@ const CONFIG: ConfigResponse = {
       vision: false,
       reasoning_effort: null,
       has_api_key: true,
+      missing: null,
       profile: {
         window: 131_072,
         supports_vision: false,
@@ -56,11 +69,27 @@ const CONFIG: ConfigResponse = {
       vision: true,
       reasoning_effort: null,
       has_api_key: true,
+      missing: null,
       profile: {
         window: 1_000_000,
         supports_vision: true,
         reasoning: true,
         source: "probed"
+      }
+    },
+    openai_compatible: {
+      model: "qwen3-32b",
+      base_url: "",
+      context_window: null,
+      vision: false,
+      reasoning_effort: null,
+      has_api_key: false,
+      missing: "endpoint",
+      profile: {
+        window: 32_768,
+        supports_vision: false,
+        reasoning: false,
+        source: "default"
       }
     }
   },
@@ -118,6 +147,16 @@ describe("AssistantPanel", () => {
 
     await vi.waitFor(() => expect(admin.switched).toEqual(["anthropic"]));
     await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+  });
+
+  it("marks a configuration that cannot run with what it lacks, and offers no switch to it", async () => {
+    const admin = adminClient();
+
+    renderWithAssistant(<AssistantPanel admin={admin} />, fakeClient(), { locale: zhCN });
+    fireEvent.click(await screen.findByRole("button", { name: /默认模型/ }));
+    expect(await screen.findByText("需配置地址")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("OpenAI-compatible"));
+    expect(admin.switched).toEqual([]);
   });
 
   it("lets the user pick among the models on offer", async () => {

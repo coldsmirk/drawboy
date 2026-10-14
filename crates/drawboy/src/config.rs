@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{ModelFacts, ModelProfile, ModelSettings, resolve_model};
-use crate::provider::ProviderKind;
+use crate::provider::{Missing, ProviderKind};
 
 /// How hard a reasoning model thinks: the operator's setting, sent where the provider takes one
 /// (OpenAI `reasoning.effort`, Anthropic `output_config.effort`). Unset leaves the provider's
@@ -155,10 +155,17 @@ impl AssistantConfig {
         };
 
         let api_key = var("API_KEY").unwrap_or_default();
-        if api_key.is_empty() && kind.requires_api_key() {
+        let base_url = var("BASE_URL");
+        let model = var("MODEL").unwrap_or_else(|| kind.default_model());
+        if let Some(missing) = kind.missing(&api_key, base_url.as_deref(), &model) {
+            let variable = match missing {
+                Missing::ApiKey => "API_KEY",
+                Missing::Endpoint => "BASE_URL",
+                Missing::Model => "MODEL",
+            };
             tracing::warn!(
                 provider = kind.id(),
-                "{prefix}_PROVIDER is set but {prefix}_API_KEY is missing; the assistant stays disabled"
+                "{prefix}_PROVIDER is set but {prefix}_{variable} is missing; the assistant stays disabled"
             );
             return None;
         }
@@ -187,8 +194,8 @@ impl AssistantConfig {
         Some(Self::resolve(
             kind,
             api_key,
-            var("MODEL").unwrap_or_else(|| kind.default_model()),
-            var("BASE_URL"),
+            model,
+            base_url,
             ModelSettings {
                 context_window,
                 vision: var("VISION")

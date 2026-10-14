@@ -16,6 +16,41 @@ pub enum ProviderKind {
     Minimax,
     Zai,
     Ollama,
+    /// Any server speaking OpenAI's Chat Completions API at an endpoint the operator names: a
+    /// self-hosted model (vLLM, SGLang, Xinference, LM Studio, llama.cpp's server), a gateway, or a
+    /// vendor's compatible API (Qwen on DashScope, Kimi, Doubao on Ark, SiliconFlow).
+    OpenaiCompatible,
+}
+
+/// What a provider configuration still lacks before it can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// The provider requires a key and none is stored.
+    ApiKey,
+    /// The provider has no endpoint of its own and none is configured.
+    Endpoint,
+    /// The provider has no model of its own and none is configured.
+    Model,
+}
+
+impl Missing {
+    /// The machine-readable code (PROTOCOL.md §7.5 `ProviderConfig.missing`).
+    pub fn code(self) -> &'static str {
+        match self {
+            Missing::ApiKey => "api_key",
+            Missing::Endpoint => "endpoint",
+            Missing::Model => "model",
+        }
+    }
+
+    /// What is missing, as an operator-facing noun.
+    pub fn noun(self) -> &'static str {
+        match self {
+            Missing::ApiKey => "API key",
+            Missing::Endpoint => "endpoint",
+            Missing::Model => "model",
+        }
+    }
 }
 
 /// Semantics of the stored manual window relative to the window resolved from model data
@@ -39,6 +74,9 @@ pub enum ModelProbe {
     AnthropicModels,
     /// `POST {base}/api/show` on the daemon — trained context and capabilities.
     OllamaShow,
+    /// `GET {base}/models` on an OpenAI-compatible server — the window it serves the model
+    /// with, where it says (vLLM and SGLang `max_model_len`; `context_length` elsewhere).
+    OpenAiCompatModels,
 }
 
 /// How this provider's live model list is fetched (see [`crate::list_chat_models`]). The list is
@@ -66,6 +104,7 @@ pub struct ProviderProfile {
     /// The flagship anchor: the default model is the newest model of this id's family the
     /// catalog lists ([`ProviderKind::default_model`]), so the default follows releases; this id
     /// itself when the catalog knows no newer one (for Ollama, a commonly pulled local model).
+    /// Empty where the provider has no models of its own: the operator names one.
     pub default_model: &'static str,
     /// Whether an API key is mandatory (false for the local Ollama daemon — rig still accepts an
     /// empty key there, so a client can always be assembled).
@@ -100,8 +139,11 @@ pub struct ProviderProfile {
     /// How the provider reports a model's facts ([`crate::probe_model`]).
     pub model_probe: ModelProbe,
     /// The chat client's default endpoint (rig's per-provider default), so the models fetch
-    /// composes on the same base a stored `base_url` override applies to.
+    /// composes on the same base a stored `base_url` override applies to. Empty for a provider
+    /// with no endpoint of its own ([`Self::requires_endpoint`]).
     pub default_base_url: &'static str,
+    /// Whether the operator must name the endpoint: the provider has no default one.
+    pub requires_endpoint: bool,
     /// How the live model list is fetched.
     pub models_endpoint: ModelsEndpoint,
     /// This provider's key in the models.dev catalog ([`crate::refresh_model_catalog`]) — the
@@ -126,6 +168,7 @@ const DEEPSEEK: ProviderProfile = ProviderProfile {
     window_override: WindowOverride::Cap,
     model_probe: ModelProbe::None,
     default_base_url: "https://api.deepseek.com",
+    requires_endpoint: false,
     models_endpoint: ModelsEndpoint::OpenAiCompat,
     catalog_id: Some("deepseek"),
 };
@@ -145,6 +188,7 @@ const OPENAI: ProviderProfile = ProviderProfile {
     window_override: WindowOverride::Cap,
     model_probe: ModelProbe::None,
     default_base_url: "https://api.openai.com/v1",
+    requires_endpoint: false,
     models_endpoint: ModelsEndpoint::OpenAiCompat,
     catalog_id: Some("openai"),
 };
@@ -166,6 +210,7 @@ const ANTHROPIC: ProviderProfile = ProviderProfile {
     window_override: WindowOverride::Cap,
     model_probe: ModelProbe::AnthropicModels,
     default_base_url: "https://api.anthropic.com",
+    requires_endpoint: false,
     models_endpoint: ModelsEndpoint::Anthropic,
     catalog_id: Some("anthropic"),
 };
@@ -185,6 +230,7 @@ const MINIMAX: ProviderProfile = ProviderProfile {
     window_override: WindowOverride::Cap,
     model_probe: ModelProbe::None,
     default_base_url: "https://api.minimax.io/v1",
+    requires_endpoint: false,
     models_endpoint: ModelsEndpoint::OpenAiCompat,
     catalog_id: Some("minimax"),
 };
@@ -204,6 +250,7 @@ const ZAI: ProviderProfile = ProviderProfile {
     window_override: WindowOverride::Cap,
     model_probe: ModelProbe::None,
     default_base_url: "https://api.z.ai/api/paas/v4",
+    requires_endpoint: false,
     models_endpoint: ModelsEndpoint::OpenAiCompat,
     catalog_id: Some("zai"),
 };
@@ -227,18 +274,45 @@ const OLLAMA: ProviderProfile = ProviderProfile {
     window_override: WindowOverride::Replace,
     model_probe: ModelProbe::OllamaShow,
     default_base_url: "http://localhost:11434",
+    requires_endpoint: false,
     models_endpoint: ModelsEndpoint::LocalTags,
     catalog_id: None,
 };
 
+const OPENAI_COMPATIBLE: ProviderProfile = ProviderProfile {
+    id: "openai_compatible",
+    label: "OpenAI-compatible",
+    default_model: "",
+    // A self-hosted server usually takes none; a gateway or a vendor takes a bearer key.
+    requires_api_key: false,
+    sends_temperature: true,
+    needs_explicit_num_ctx: false,
+    requires_max_tokens: false,
+    fallback_max_output: None,
+    // Open-weight reasoning models served without a reasoning parser write `<think>` inline.
+    inline_think: true,
+    table_prefixes: &["", "openai/", "hosted_vllm/", "openrouter/"],
+    // Unknown models get a small window until the server's report (or the operator) says more:
+    // compacting early is harmless, overflowing is not.
+    default_context_window: 32_768,
+    // The server's measured window is the truth of this deployment, as for Ollama.
+    window_override: WindowOverride::Replace,
+    model_probe: ModelProbe::OpenAiCompatModels,
+    default_base_url: "",
+    requires_endpoint: true,
+    models_endpoint: ModelsEndpoint::OpenAiCompat,
+    catalog_id: None,
+};
+
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 6] = [
+    pub const ALL: [ProviderKind; 7] = [
         ProviderKind::Deepseek,
         ProviderKind::Openai,
         ProviderKind::Anthropic,
         ProviderKind::Minimax,
         ProviderKind::Zai,
         ProviderKind::Ollama,
+        ProviderKind::OpenaiCompatible,
     ];
 
     pub const fn profile(self) -> &'static ProviderProfile {
@@ -249,6 +323,7 @@ impl ProviderKind {
             ProviderKind::Minimax => &MINIMAX,
             ProviderKind::Zai => &ZAI,
             ProviderKind::Ollama => &OLLAMA,
+            ProviderKind::OpenaiCompatible => &OPENAI_COMPATIBLE,
         }
     }
 
@@ -267,9 +342,27 @@ impl ProviderKind {
     }
 
     /// The model a configuration without one uses: the newest catalog model of the flagship
-    /// anchor's family.
+    /// anchor's family — empty for a provider whose operator must name the model.
     pub fn default_model(self) -> String {
-        crate::models::latest_of_family(self, self.profile().default_model)
+        match self.profile().default_model {
+            "" => String::new(),
+            anchor => crate::models::latest_of_family(self, anchor),
+        }
+    }
+
+    /// What a configuration of this provider still lacks before it can run — `model` being the
+    /// model it would run (its own, or the provider's default). `None` when it can run.
+    pub fn missing(self, api_key: &str, base_url: Option<&str>, model: &str) -> Option<Missing> {
+        let profile = self.profile();
+        if api_key.trim().is_empty() && profile.requires_api_key {
+            Some(Missing::ApiKey)
+        } else if base_url.is_none_or(|url| url.trim().is_empty()) && profile.requires_endpoint {
+            Some(Missing::Endpoint)
+        } else if model.trim().is_empty() {
+            Some(Missing::Model)
+        } else {
+            None
+        }
     }
 
     /// The base URL this provider's APIs compose on: the operator's override (trimmed, without
@@ -311,7 +404,17 @@ mod tests {
                 ProviderKind::from_id(&profile.id.to_uppercase()),
                 Some(kind)
             );
-            assert!(!profile.default_model.is_empty());
+            // A provider without a model of its own has no endpoint of its own either.
+            assert_eq!(
+                profile.default_model.is_empty(),
+                profile.requires_endpoint,
+                "{}",
+                profile.id
+            );
+            assert_eq!(
+                profile.default_base_url.is_empty(),
+                profile.requires_endpoint
+            );
             // The bare-name prefix must be present, else a raw table key typed as the model
             // would never match.
             assert!(
@@ -346,13 +449,43 @@ mod tests {
             ProviderKind::Ollama.api_base(Some("  ")),
             "http://localhost:11434"
         );
+        assert_eq!(
+            ProviderKind::OpenaiCompatible.api_base(Some("http://10.0.0.5:8000/v1/")),
+            "http://10.0.0.5:8000/v1"
+        );
+    }
+
+    #[test]
+    fn a_configuration_names_what_it_still_lacks() {
+        let compatible = ProviderKind::OpenaiCompatible;
+        assert_eq!(
+            compatible.missing("", None, "qwen3"),
+            Some(Missing::Endpoint)
+        );
+        assert_eq!(
+            compatible.missing("", Some("http://vllm:8000/v1"), " "),
+            Some(Missing::Model)
+        );
+        assert_eq!(
+            compatible.missing("", Some("http://vllm:8000/v1"), "qwen3"),
+            None
+        );
+        assert_eq!(
+            ProviderKind::Deepseek.missing("", None, "deepseek-v4-pro"),
+            Some(Missing::ApiKey)
+        );
+        assert_eq!(ProviderKind::Ollama.missing("", None, "gpt-oss:20b"), None);
+        assert_eq!(Missing::Endpoint.code(), "endpoint");
     }
 
     #[test]
     fn default_models_follow_the_catalog_within_the_flagship_family() {
         for kind in ProviderKind::ALL {
             let model = kind.default_model();
-            assert!(!model.is_empty());
+            if kind.profile().default_model.is_empty() {
+                assert!(model.is_empty(), "{} names no model of its own", kind.id());
+                continue;
+            }
             if kind.profile().catalog_id.is_some() {
                 assert!(
                     crate::catalog::catalog_lookup(kind, &model.to_ascii_lowercase()).is_some(),
@@ -388,5 +521,9 @@ mod tests {
             ProviderKind::Deepseek.profile().window_override,
             WindowOverride::Cap
         );
+        let compatible = ProviderKind::OpenaiCompatible.profile();
+        assert!(compatible.requires_endpoint && !compatible.requires_api_key);
+        assert_eq!(compatible.model_probe, ModelProbe::OpenAiCompatModels);
+        assert_eq!(compatible.window_override, WindowOverride::Replace);
     }
 }

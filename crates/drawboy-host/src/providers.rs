@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use drawboy::{
-    AssistantConfig, ManagementError, ModelFacts, ModelListing, ModelOption, ModelProbe,
+    AssistantConfig, ManagementError, Missing, ModelFacts, ModelListing, ModelOption, ModelProbe,
     ModelProfile, ModelSettings, ModelsEndpoint, ProviderKind, ReasoningEffort, Transport,
     list_chat_models, list_ollama_models, probe_model, refresh_model_catalog, resolve_model,
 };
@@ -33,7 +33,7 @@ pub struct ProviderInfo {
     pub kind: ProviderKind,
     /// The model a configuration without one uses.
     pub default_model: String,
-    /// Models are listed from the operator's own instance, not a cloud catalog.
+    /// Models are listed from the operator's own server, not a cloud catalog.
     pub local: bool,
     /// The provider reports model facts when a configuration is saved.
     pub probes: bool,
@@ -47,6 +47,8 @@ pub struct ProviderView {
     pub base_url: String,
     pub settings: ModelSettings,
     pub has_api_key: bool,
+    /// What the configuration still lacks before it can run; `None` when it can.
+    pub missing: Option<Missing>,
     /// What the configuration resolves to now.
     pub profile: ModelProfile,
 }
@@ -222,7 +224,10 @@ impl ProviderService {
                 let Some(record) = records
                     .iter()
                     .find(|record| record.provider == offered.provider)
-                    .filter(|record| !lacks_key(kind, record))
+                    .filter(|record| {
+                        kind.missing(&record.api_key, Some(&record.base_url), &offered.model)
+                            .is_none()
+                    })
                 else {
                     continue;
                 };
@@ -262,10 +267,11 @@ impl ProviderService {
                 .ok_or_else(|| {
                     ProviderError::Invalid(format!("provider '{}' is not configured", kind.id()))
                 })?;
-            if lacks_key(kind, record) {
+            if let Some(missing) = kind.missing(&record.api_key, Some(&record.base_url), &model) {
                 return Err(ProviderError::Invalid(format!(
-                    "provider '{}' has no API key configured",
-                    kind.id()
+                    "provider '{}' has no {} configured",
+                    kind.id(),
+                    missing.noun()
                 )));
             }
             let id = choice_id(kind.id(), &model);
@@ -316,7 +322,8 @@ impl ProviderService {
                 .map(|kind| ProviderInfo {
                     kind,
                     default_model: kind.default_model(),
-                    local: kind.profile().models_endpoint == ModelsEndpoint::LocalTags,
+                    local: kind.profile().models_endpoint == ModelsEndpoint::LocalTags
+                        || kind.profile().requires_endpoint,
                     probes: kind.profile().model_probe != ModelProbe::None,
                 })
                 .collect(),
@@ -459,10 +466,11 @@ impl ProviderService {
             let record = self.store.get(kind.id()).await?.ok_or_else(|| {
                 ProviderError::Invalid(format!("provider '{}' is not configured", kind.id()))
             })?;
-            if lacks_key(kind, &record) {
+            if let Some(missing) = missing(kind, &record) {
                 return Err(ProviderError::Invalid(format!(
-                    "provider '{}' has no API key configured",
-                    kind.id()
+                    "provider '{}' has no {} configured",
+                    kind.id(),
+                    missing.noun()
                 )));
             }
             state.active_provider = Some(kind.id().to_owned());
@@ -484,13 +492,18 @@ impl ProviderService {
     /// One minimal completion against the draft, end to end.
     pub async fn test(&self, draft: &ProviderDraft) -> Result<ConnectionTest, StoreError> {
         let key = self.draft_key(draft).await?;
-        if key.is_empty() && draft.kind.requires_api_key() {
+        if let Some(missing) = draft.kind.missing(&key, draft.base_url(), &draft.model()) {
             return Ok(ConnectionTest {
                 ok: false,
                 latency_ms: None,
                 error: Some(format!(
-                    "provider '{}' needs an API key for this endpoint",
-                    draft.kind.id()
+                    "provider '{}' needs {} for this endpoint",
+                    draft.kind.id(),
+                    match missing {
+                        Missing::ApiKey => "an API key",
+                        Missing::Endpoint => "an endpoint",
+                        Missing::Model => "a model",
+                    }
                 )),
             });
         }
@@ -651,16 +664,17 @@ fn same_endpoint(kind: ProviderKind, a: &str, b: &str) -> bool {
 }
 
 /// A stored configuration as it would run, or `None` when it cannot (an unknown provider id, a
-/// missing required key) — logged.
+/// configuration still missing what it needs) — logged.
 fn usable_config(record: &ProviderRecord) -> Option<AssistantConfig> {
     let Some(kind) = ProviderKind::from_id(&record.provider) else {
         tracing::warn!(provider = %record.provider, "the stored provider is unknown to this build; the assistant stays off");
         return None;
     };
-    if lacks_key(kind, record) {
+    if let Some(missing) = missing(kind, record) {
         tracing::warn!(
             provider = kind.id(),
-            "the active provider has no API key; the assistant stays off"
+            "the active provider has no {} configured; the assistant stays off",
+            missing.noun()
         );
         return None;
     }
@@ -685,9 +699,13 @@ fn configured_model(kind: ProviderKind, record: &ProviderRecord) -> String {
     }
 }
 
-/// A stored configuration without the key its provider needs cannot be used.
-fn lacks_key(kind: ProviderKind, record: &ProviderRecord) -> bool {
-    record.api_key.trim().is_empty() && kind.requires_api_key()
+/// What a stored configuration still lacks before it can run.
+fn missing(kind: ProviderKind, record: &ProviderRecord) -> Option<Missing> {
+    kind.missing(
+        &record.api_key,
+        Some(&record.base_url),
+        &configured_model(kind, record),
+    )
 }
 
 fn view(record: &ProviderRecord) -> Option<ProviderView> {
@@ -699,6 +717,7 @@ fn view(record: &ProviderRecord) -> Option<ProviderView> {
         base_url: record.base_url.clone(),
         settings: record.settings.clone(),
         has_api_key: !record.api_key.trim().is_empty(),
+        missing: missing(kind, record),
         profile: config.profile,
     })
 }

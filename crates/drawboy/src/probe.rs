@@ -2,16 +2,17 @@
 //! only one for what the data layers cannot know — a local daemon's models, a model's thinking
 //! form.
 //!
-//! Two providers answer ([`crate::ModelProbe`]): Anthropic's Models API (`GET /v1/models/{id}`:
-//! limits, image input, thinking forms, effort levels) and an Ollama daemon (`POST /api/show`:
-//! trained context and capabilities; `GET /api/tags`: its ready models). A host measures the
+//! Three answer ([`crate::ModelProbe`]): Anthropic's Models API (`GET /v1/models/{id}`: limits,
+//! image input, thinking forms, effort levels), an Ollama daemon (`POST /api/show`: trained
+//! context and capabilities; `GET /api/tags`: its ready models), and an OpenAI-compatible server
+//! (`GET /models`: the window it serves a model with, where it says). A host measures the
 //! facts when a configuration is saved or adopted and stores them with it
 //! ([`crate::ModelSettings::facts`]); [`crate::resolve_model`] ranks them above every data layer.
 
 use serde_json::{Value, json};
 
 use crate::config::ReasoningEffort;
-use crate::management::{ManagementError, fetch_json};
+use crate::management::{ManagementError, fetch_json, optional_bearer};
 use crate::model::{ModelFacts, ThinkingControl};
 use crate::provider::{ModelProbe, ProviderKind};
 
@@ -43,12 +44,19 @@ pub async fn probe_model(
             Ok(parse_anthropic_model(&fetch_json(request).await?))
         }
         ModelProbe::OllamaShow => {
-            let request = ollama_auth(
+            let request = optional_bearer(
                 http.post(format!("{base}/api/show"))
                     .json(&json!({ "model": model.trim() })),
                 api_key,
             );
             Ok(parse_ollama_show(&fetch_json(request).await?))
+        }
+        ModelProbe::OpenAiCompatModels => {
+            let request = optional_bearer(http.get(format!("{base}/models")), api_key);
+            Ok(parse_compatible_models(
+                &fetch_json(request).await?,
+                model.trim(),
+            ))
         }
     }
 }
@@ -62,17 +70,12 @@ pub async fn list_ollama_models(
     api_key: &str,
 ) -> Result<Vec<String>, ManagementError> {
     let base = ProviderKind::Ollama.api_base(base_url);
-    let value = fetch_json(ollama_auth(http.get(format!("{base}/api/tags")), api_key)).await?;
+    let value = fetch_json(optional_bearer(
+        http.get(format!("{base}/api/tags")),
+        api_key,
+    ))
+    .await?;
     Ok(parse_tags(&value))
-}
-
-/// An Ollama daemon behind authentication (a remote one, or a proxy) takes the key as a bearer
-/// token — on its management routes as on chat.
-fn ollama_auth(request: reqwest::RequestBuilder, api_key: &str) -> reqwest::RequestBuilder {
-    match api_key.trim() {
-        "" => request,
-        key => request.bearer_auth(key),
-    }
 }
 
 /// The Models API record: `max_input_tokens`, `max_tokens`, and the capability tree, whose every
@@ -145,6 +148,32 @@ fn parse_ollama_show(value: &Value) -> ModelFacts {
         vision: has("vision"),
         tool_call: has("tools"),
         reasoning: has("thinking"),
+        ..ModelFacts::default()
+    }
+}
+
+/// A compatible server's model list (`{"data": [{"id", …}]}`): the window of the entry named
+/// `model`, under whichever key the server reports it — vLLM and SGLang `max_model_len`,
+/// OpenRouter and others `context_length`, LM Studio `max_context_length`. Nothing else is
+/// reported consistently enough to read.
+fn parse_compatible_models(value: &Value, model: &str) -> ModelFacts {
+    let window = value
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(model))
+        })
+        .and_then(|entry| {
+            ["max_model_len", "context_length", "max_context_length"]
+                .into_iter()
+                .find_map(|key| entry.get(key).and_then(Value::as_u64))
+        })
+        .filter(|tokens| *tokens > 0)
+        .map(|tokens| u32::try_from(tokens).unwrap_or(u32::MAX));
+    ModelFacts {
+        window,
         ..ModelFacts::default()
     }
 }
@@ -229,6 +258,31 @@ mod tests {
         assert_eq!(bare.max_output, None);
         assert_eq!(bare.thinking, None);
         assert_eq!(bare.effort_levels, None);
+    }
+
+    #[test]
+    fn compatible_servers_report_the_window_they_serve() {
+        let vllm = json!({"object": "list", "data": [
+            {"id": "other", "max_model_len": 4_096},
+            {"id": "Qwen/Qwen3-32B", "object": "model", "max_model_len": 40_960},
+        ]});
+        assert_eq!(
+            parse_compatible_models(&vllm, "Qwen/Qwen3-32B").window,
+            Some(40_960)
+        );
+        let router = json!({"data": [{"id": "kimi-k2", "context_length": 262_144}]});
+        assert_eq!(
+            parse_compatible_models(&router, "kimi-k2").window,
+            Some(262_144)
+        );
+        assert_eq!(
+            parse_compatible_models(&json!({"data": [{"id": "plain"}]}), "plain"),
+            ModelFacts::default()
+        );
+        assert_eq!(
+            parse_compatible_models(&vllm, "absent"),
+            ModelFacts::default()
+        );
     }
 
     #[test]

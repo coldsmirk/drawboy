@@ -4,6 +4,10 @@
 //! catalog ([`crate::catalog`]) is the metadata and admission oracle, and the keyless / native-
 //! failure fallback — the picker always has data, a key only calibrates it to the account.
 //!
+//! A server at an endpoint the operator names ([`crate::ProviderKind::OpenaiCompatible`]) is the
+//! exception: it serves exactly the models its operator deployed, under names no catalog knows,
+//! so its own list is the answer, uncurated, with the window it reports for each.
+//!
 //! Either source's raw ids go through the same three curation passes:
 //! 1. **chat filter** — the catalog's modality verdict when it knows the id (text-out models
 //!    only — image/audio/realtime lines drop wholesale); otherwise a hit in the embedded
@@ -24,7 +28,7 @@ use std::sync::LazyLock;
 use serde_json::Value;
 
 use crate::catalog::{CatalogModel, catalog_lookup, catalog_models};
-use crate::management::{ManagementError, fetch_json};
+use crate::management::{ManagementError, fetch_json, optional_bearer};
 use crate::model::{MODEL_WINDOWS, table_lookup};
 use crate::provider::{ModelsEndpoint, ProviderKind};
 
@@ -74,6 +78,15 @@ pub async fn list_chat_models(
     api_key: &str,
 ) -> Result<ModelListing, ManagementError> {
     let profile = kind.profile();
+    if profile.requires_endpoint {
+        let base = kind.api_base(base_url);
+        let value =
+            fetch_json(optional_bearer(http.get(format!("{base}/models")), api_key)).await?;
+        return Ok(ModelListing {
+            models: served_models(&value),
+            source: "provider",
+        });
+    }
     if profile.models_endpoint == ModelsEndpoint::LocalTags {
         return Err(ManagementError::Unsupported(format!(
             "provider '{}' lists models from its local instance (see list_ollama_models)",
@@ -182,6 +195,37 @@ async fn fetch_anthropic(
         }
     }
     Ok(ids)
+}
+
+/// What a compatible server lists, as it lists it: every id, sorted, with the window it reports
+/// (vLLM and SGLang `max_model_len`, others `context_length`).
+fn served_models(value: &Value) -> Vec<ModelOption> {
+    let mut models: Vec<ModelOption> = value
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let id = entry.get("id").and_then(Value::as_str)?.to_owned();
+                    let context = ["max_model_len", "context_length", "max_context_length"]
+                        .into_iter()
+                        .find_map(|key| entry.get(key).and_then(Value::as_u64))
+                        .filter(|tokens| *tokens > 0)
+                        .map(|tokens| u32::try_from(tokens).unwrap_or(u32::MAX));
+                    Some(ModelOption {
+                        id,
+                        name: None,
+                        context,
+                        release_date: None,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    models.sort_by_key(|model| model.id.to_ascii_lowercase());
+    models.dedup_by(|a, b| a.id == b.id);
+    models
 }
 
 fn parse_ids(value: &Value) -> Vec<String> {
@@ -369,6 +413,22 @@ fn shape_of(id: &str) -> (String, Vec<Vec<u64>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_compatible_server_lists_what_it_serves_uncurated() {
+        let listed = served_models(&serde_json::json!({"data": [
+            {"id": "my-finetune", "object": "model"},
+            {"id": "Qwen/Qwen3-32B", "max_model_len": 40_960},
+            {"id": "qwen3-8b", "context_length": 32_768},
+            {"id": "my-finetune"},
+            {"object": "model"},
+        ]}));
+        let ids: Vec<&str> = listed.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["my-finetune", "Qwen/Qwen3-32B", "qwen3-8b"]);
+        assert_eq!(listed[1].context, Some(40_960));
+        assert_eq!(listed[2].context, Some(32_768));
+        assert_eq!(listed[0].context, None);
+    }
 
     fn curated(kind: ProviderKind, ids: &[&str]) -> Vec<String> {
         curate(kind, ids.iter().map(|id| (*id).to_owned()).collect())

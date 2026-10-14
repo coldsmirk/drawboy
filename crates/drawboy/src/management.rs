@@ -31,6 +31,19 @@ pub enum ManagementError {
     Unsupported(String),
 }
 
+/// A server that may sit behind authentication (a remote Ollama daemon, a proxy, a gateway, a
+/// self-hosted model server) takes the key as a bearer token when there is one — on its
+/// management routes as on chat.
+pub(crate) fn optional_bearer(
+    request: reqwest::RequestBuilder,
+    api_key: &str,
+) -> reqwest::RequestBuilder {
+    match api_key.trim() {
+        "" => request,
+        key => request.bearer_auth(key),
+    }
+}
+
 /// Send `request` under the management budget and read its JSON body.
 pub(crate) async fn fetch_json(request: reqwest::RequestBuilder) -> Result<Value, ManagementError> {
     serde_json::from_str(&fetch_text(request.timeout(REQUEST_TIMEOUT)).await?)

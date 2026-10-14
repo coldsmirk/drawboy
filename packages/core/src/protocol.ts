@@ -414,11 +414,18 @@ export interface ModelProfile {
 export interface ProviderInfo {
   id: string;
   label: string;
+  /**
+   * Empty for a provider whose operator names the model (an OpenAI-compatible server).
+   */
   default_model: string;
   requires_api_key: boolean;
+  /**
+   * The provider has no endpoint of its own: a configuration names one.
+   */
+  requires_endpoint: boolean;
   default_context_window: number;
   /**
-   * Models are listed from the operator's own instance (Ollama).
+   * Models are listed from the operator's own server (Ollama, an OpenAI-compatible server).
    */
   local: boolean;
   /**
@@ -437,8 +444,17 @@ export interface ProviderConfig {
   vision: boolean;
   reasoning_effort: ReasoningEffort | null;
   has_api_key: boolean;
+  /**
+   * What the configuration still lacks before it can run; `null` when it can.
+   */
+  missing: ConfigurationGap | null;
   profile: ModelProfile;
 }
+
+/**
+ * What a stored provider configuration still lacks: its key, its endpoint, or its model.
+ */
+export type ConfigurationGap = "api_key" | "endpoint" | "model";
 
 /**
  * `GET /config` (admin) — and every configuration change's answer.

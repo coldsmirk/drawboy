@@ -5,6 +5,7 @@
       "base_url": "http://127.0.0.1:8930",
       "context_window": null,
       "has_api_key": true,
+      "missing": null,
       "model": "deepseek-v4-pro",
       "profile": {
         "accepts_temperature": true,
@@ -65,7 +66,8 @@
       "label": "DeepSeek",
       "local": false,
       "probes": false,
-      "requires_api_key": true
+      "requires_api_key": true,
+      "requires_endpoint": false
     },
     {
       "default_context_window": 400000,
@@ -74,7 +76,8 @@
       "label": "OpenAI",
       "local": false,
       "probes": false,
-      "requires_api_key": true
+      "requires_api_key": true,
+      "requires_endpoint": false
     },
     {
       "default_context_window": 200000,
@@ -83,7 +86,8 @@
       "label": "Anthropic",
       "local": false,
       "probes": true,
-      "requires_api_key": true
+      "requires_api_key": true,
+      "requires_endpoint": false
     },
     {
       "default_context_window": 200000,
@@ -92,7 +96,8 @@
       "label": "MiniMax",
       "local": false,
       "probes": false,
-      "requires_api_key": true
+      "requires_api_key": true,
+      "requires_endpoint": false
     },
     {
       "default_context_window": 200000,
@@ -101,7 +106,8 @@
       "label": "Z.ai",
       "local": false,
       "probes": false,
-      "requires_api_key": true
+      "requires_api_key": true,
+      "requires_endpoint": false
     },
     {
       "default_context_window": 8192,
@@ -110,7 +116,18 @@
       "label": "Ollama",
       "local": true,
       "probes": true,
-      "requires_api_key": false
+      "requires_api_key": false,
+      "requires_endpoint": false
+    },
+    {
+      "default_context_window": 32768,
+      "default_model": "",
+      "id": "openai_compatible",
+      "label": "OpenAI-compatible",
+      "local": true,
+      "probes": true,
+      "requires_api_key": false,
+      "requires_endpoint": true
     }
   ]
 }

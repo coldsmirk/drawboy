@@ -19,7 +19,7 @@ use rig::providers::anthropic::AnthropicConfig;
 use rig::providers::ollama::OllamaConfig;
 use rig::providers::ollama::extension::OllamaOptions;
 use rig::providers::openai::OpenAIConfig;
-use rig::providers::openai::wire::{self as openai_wire, Dialect};
+use rig::providers::openai::wire::{self as openai_wire, Auth, Dialect, Quirks};
 use rig::streaming::{CompletionStream, Item, PartKind, StreamEvent};
 use rig_reqwest::ReqwestClient;
 use serde_json::{Map, Value, json};
@@ -50,6 +50,17 @@ const MIN_THINKING_BUDGET: u64 = 1_024;
 
 /// Tokens budgeted thinking always leaves the answer (the budget must stay below the cap).
 const MIN_ANSWER_TOKENS: u64 = 1_024;
+
+/// The dialect of a server at an endpoint the operator names
+/// ([`ProviderKind::OpenaiCompatible`]): OpenAI's own Chat Completions conventions, with the key
+/// sent only when there is one — a self-hosted server usually takes none.
+const COMPATIBLE: Dialect = Dialect::gateway("openai_compatible", "", "").with_quirks(compatible());
+
+const fn compatible() -> Quirks {
+    let mut quirks = Quirks::openai();
+    quirks.auth = Auth::OptionalBearer;
+    quirks
+}
 
 /// One configured model, ready to serve requests. Built once per configuration and cheap to
 /// clone: every clone shares the provider's model and its connection pool.
@@ -100,6 +111,7 @@ impl Transport {
             ProviderKind::Deepseek => openai(&openai_wire::DEEPSEEK).chat(model).erase(),
             ProviderKind::Minimax => openai(&openai_wire::MINIMAX).chat(model).erase(),
             ProviderKind::Zai => openai(&openai_wire::ZAI).chat(model).erase(),
+            ProviderKind::OpenaiCompatible => openai(&COMPATIBLE).chat(model).erase(),
             ProviderKind::Anthropic => {
                 let mut provider = AnthropicConfig::new(key);
                 if let Some(base) = base {
@@ -215,7 +227,8 @@ impl Transport {
             ProviderKind::Deepseek
             | ProviderKind::Minimax
             | ProviderKind::Zai
-            | ProviderKind::Ollama => {}
+            | ProviderKind::Ollama
+            | ProviderKind::OpenaiCompatible => {}
         }
         RoundRequest {
             messages,

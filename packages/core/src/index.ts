@@ -33,6 +33,7 @@ export type {
   CompactRequest,
   CompactResponse,
   ConfigResponse,
+  ConfigurationGap,
   ConnectionTest,
   ContextUsage,
   ErrorBody,

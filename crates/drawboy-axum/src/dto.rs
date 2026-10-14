@@ -7,7 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use drawboy::{
-    CompactionMode, MemoryKind, MemoryScope, ModelOption, ModelProfile, ProviderKind,
+    CompactionMode, MemoryKind, MemoryScope, Missing, ModelOption, ModelProfile, ProviderKind,
     ReasoningEffort, UiMessage, UsageSource,
 };
 use drawboy_host::store::MemoryRecord;
@@ -297,6 +297,7 @@ impl ConfigBody {
                     label: info.kind.label(),
                     default_model: info.default_model,
                     requires_api_key: info.kind.requires_api_key(),
+                    requires_endpoint: info.kind.profile().requires_endpoint,
                     default_context_window: info.kind.profile().default_context_window,
                     local: info.local,
                     probes: info.probes,
@@ -317,6 +318,7 @@ impl ConfigBody {
                             vision: view.settings.vision,
                             reasoning_effort: view.settings.reasoning_effort,
                             has_api_key: view.has_api_key,
+                            missing: view.missing.map(Missing::code),
                             profile: view.profile,
                         },
                     )
@@ -354,8 +356,10 @@ struct ProviderInfoBody {
     label: &'static str,
     default_model: String,
     requires_api_key: bool,
+    /// The provider has no endpoint of its own: a configuration names one.
+    requires_endpoint: bool,
     default_context_window: u32,
-    /// Models are listed from the operator's own instance.
+    /// Models are listed from the operator's own server.
     local: bool,
     /// Saving measures the model's facts at the provider.
     probes: bool,
@@ -370,6 +374,9 @@ struct ProviderConfigBody {
     reasoning_effort: Option<ReasoningEffort>,
     /// The key itself never leaves the server.
     has_api_key: bool,
+    /// What the configuration still lacks before it can run (`api_key`, `endpoint`, `model`);
+    /// absent when it can.
+    missing: Option<&'static str>,
     /// What the configuration resolves to.
     profile: ModelProfile,
 }
