@@ -186,10 +186,35 @@
   margin: 0.45em 0;
 }
 
+/* Lists state their own markers: hosts commonly reset them (Tailwind's preflight leaves every
+   list unmarked), and prose without markers reads as indented paragraphs. */
 .drawboy-markdown ul,
 .drawboy-markdown ol {
   padding-inline-start: 1.5em;
   margin: 0.45em 0;
+}
+
+.drawboy-markdown ul {
+  list-style-type: disc;
+}
+
+.drawboy-markdown ul ul {
+  list-style-type: circle;
+}
+
+.drawboy-markdown ol {
+  list-style-type: decimal;
+}
+
+/* A GFM task list: the checkbox is its marker. */
+.drawboy-markdown .contains-task-list {
+  padding-inline-start: 0.25em;
+  list-style-type: none;
+}
+
+.drawboy-markdown .task-list-item input[type="checkbox"] {
+  margin-inline-end: 0.4em;
+  vertical-align: middle;
 }
 
 .drawboy-markdown li {
