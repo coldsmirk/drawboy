@@ -607,8 +607,27 @@
 
 /* ---- gauge / model chip / sessions --------------------------------------------------------- */
 
+.drawboy-gauge {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 4px;
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
+  border-radius: var(--mantine-radius-sm);
+  transition: background-color 120ms ease;
+}
+
+.drawboy-gauge:not([aria-disabled="true"]):hover {
+  background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
+}
+
 .drawboy-gauge[aria-disabled="true"] {
   cursor: default;
+}
+
+.drawboy-gauge-figure {
+  font-size: var(--mantine-font-size-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .drawboy-gauge-track {

@@ -1,11 +1,13 @@
-// The context gauge: an SVG ring showing window occupancy, opening a compact-confirm popover.
-// The window is the picked model's — what the next turn runs on — so picking a smaller model
-// shows how full the conversation would be there. Quiet under 60%, warm between 60–85%, alarmed
-// above. The ring must stay a gauge even when compaction is unavailable (mid-turn): `disabled`
-// would repaint it as a gray box, so the button merely goes inert instead.
+// The context gauge: an SVG ring with its figure beside it showing window occupancy, opening a
+// compact-confirm popover. The window is the picked model's — what the next turn runs on — so
+// picking a smaller model shows how full the conversation would be there. Quiet under 60%, warm
+// between 60–85%, alarmed above. The figure is what keeps a nearly empty ring from reading as a
+// spinner (a compaction's own loader takes its place). The gauge must stay a gauge even when
+// compaction is unavailable (mid-turn): `disabled` would repaint it, so the chip merely goes
+// inert instead.
 
 import { currentModel } from "@coldsmirk/drawboy-core";
-import { ActionIcon, Button, Group, Loader, Popover, Stack, Text, Tooltip } from "@mantine/core";
+import { Button, Group, Loader, Popover, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
 import { useState } from "react";
 
 import { useAssistant, useAssistantLocale, useAssistantSelector } from "./context";
@@ -64,12 +66,10 @@ export function ContextGauge() {
     <Popover opened={confirmOpen} position="top" shadow="md" width={240} onChange={setConfirmOpen}>
       <Popover.Target>
         <Tooltip label={label}>
-          <ActionIcon
+          <UnstyledButton
             aria-disabled={interactive ? undefined : true}
             aria-label={label}
             className="drawboy-gauge"
-            size="sm"
-            variant={interactive ? "subtle" : "transparent"}
             onClick={() => {
               if (interactive) {
                 setConfirmOpen(open => !open);
@@ -98,7 +98,12 @@ export function ContextGauge() {
                 transform="rotate(-90 9 9)"
               />
             </svg>
-          </ActionIcon>
+
+            <span aria-hidden className="drawboy-gauge-figure">
+              {percent}
+              %
+            </span>
+          </UnstyledButton>
         </Tooltip>
       </Popover.Target>
 
