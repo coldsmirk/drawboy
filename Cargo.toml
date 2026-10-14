@@ -45,7 +45,9 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "que
 jsonschema = { version = "0.58", default-features = false }
 base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `preserve_order`: an object keeps the key order it was written in, so a tool's output reads (and
+# is recorded) as the tool wrote it — deliberately, not by whichever dependency happens to ask.
+serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }

@@ -11,6 +11,7 @@
 //!   response — an offline dev provider for example hosts and the playground.
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -25,6 +26,50 @@ use tokio::sync::Mutex;
 use crate::config::AssistantConfig;
 use crate::model::ModelSettings;
 use crate::provider::ProviderKind;
+
+/// Verify `value` against the golden protocol fixture at `path` — or, with
+/// `UPDATE_PROTOCOL_FIXTURES` set, record it there. A recording sorts every object's keys, so the
+/// file is byte-stable whichever map serde_json was built with: a dependency that turns on its
+/// `preserve_order` feature would otherwise reorder every fixture by field declaration.
+pub fn check_fixture(path: &Path, value: &Value) {
+    let name = path.display();
+    if std::env::var_os("UPDATE_PROTOCOL_FIXTURES").is_some() {
+        let rendered = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&sorted(value)).unwrap()
+        );
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, rendered).unwrap();
+        return;
+    }
+    let stored = std::fs::read_to_string(path).unwrap_or_else(|error| {
+        panic!("fixture {name} missing ({error}); run with UPDATE_PROTOCOL_FIXTURES=1 to create it")
+    });
+    let stored: Value = serde_json::from_str(&stored).expect("fixture parses");
+    assert_eq!(
+        &stored, value,
+        "fixture {name} drifted from the implementation; if the protocol change is deliberate, \
+         rerun with UPDATE_PROTOCOL_FIXTURES=1 and update PROTOCOL.md"
+    );
+}
+
+/// `value` with every object's keys in sorted order.
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by(|left, right| left.0.cmp(right.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key.clone(), sorted(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
+}
 
 /// The model id the mock serves (a real catalog id, so its profile resolves like production).
 pub const MOCK_MODEL: &str = "deepseek-v4-pro";

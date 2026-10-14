@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use drawboy::mock::{
-    ScriptedResponse, completion, finish_chunk_with_usage, reasoning_chunk, sse, start_mock,
-    text_chunk, tool_call_parts,
+    ScriptedResponse, check_fixture, completion, finish_chunk_with_usage, reasoning_chunk, sse,
+    start_mock, text_chunk, tool_call_parts,
 };
 use drawboy::{
     AbortReason, AssistantContent, AssistantEntry, CompactionMode, Entry, FailureClass,
@@ -37,22 +37,7 @@ fn fixtures_dir() -> PathBuf {
 }
 
 fn check_or_update(name: &str, value: &Value) {
-    let path = fixtures_dir().join(name);
-    let rendered = format!("{}\n", serde_json::to_string_pretty(value).unwrap());
-    if std::env::var_os("UPDATE_PROTOCOL_FIXTURES").is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, rendered).unwrap();
-        return;
-    }
-    let stored = std::fs::read_to_string(&path).unwrap_or_else(|error| {
-        panic!("fixture {name} missing ({error}); run with UPDATE_PROTOCOL_FIXTURES=1 to create it")
-    });
-    let stored: Value = serde_json::from_str(&stored).expect("fixture parses");
-    assert_eq!(
-        &stored, value,
-        "fixture {name} drifted from the implementation; if the protocol change is deliberate, \
-         rerun with UPDATE_PROTOCOL_FIXTURES=1 and update PROTOCOL.md"
-    );
+    check_fixture(&fixtures_dir().join(name), value);
 }
 
 /// One exemplar of every frame kind, in PROTOCOL.md §3 order.

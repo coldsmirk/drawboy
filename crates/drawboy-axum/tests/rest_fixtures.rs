@@ -9,7 +9,8 @@ use std::path::PathBuf;
 
 use axum::Router;
 use drawboy::mock::{
-    completion, finish_chunk_with_usage, sse, start_mock, text_chunk, tool_call_parts,
+    check_fixture, completion, finish_chunk_with_usage, sse, start_mock, text_chunk,
+    tool_call_parts,
 };
 use drawboy::{CompactionPolicy, Tool, ToolContext, ToolEffect, ToolSet, TurnPolicy, async_trait};
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
@@ -22,22 +23,7 @@ fn fixtures_dir() -> PathBuf {
 }
 
 fn check_or_update(name: &str, value: &Value) {
-    let path = fixtures_dir().join(name);
-    let rendered = format!("{}\n", serde_json::to_string_pretty(value).unwrap());
-    if std::env::var_os("UPDATE_PROTOCOL_FIXTURES").is_some() {
-        std::fs::create_dir_all(fixtures_dir()).unwrap();
-        std::fs::write(&path, rendered).unwrap();
-        return;
-    }
-    let stored = std::fs::read_to_string(&path).unwrap_or_else(|error| {
-        panic!("fixture {name} missing ({error}); run with UPDATE_PROTOCOL_FIXTURES=1 to create it")
-    });
-    let stored: Value = serde_json::from_str(&stored).expect("fixture parses");
-    assert_eq!(
-        &stored, value,
-        "fixture {name} drifted from the implementation; if the change is deliberate, rerun \
-         with UPDATE_PROTOCOL_FIXTURES=1 and update PROTOCOL.md"
-    );
+    check_fixture(&fixtures_dir().join(name), value);
 }
 
 /// Replace what differs between runs — minted ids, clock readings, latencies — with stable
