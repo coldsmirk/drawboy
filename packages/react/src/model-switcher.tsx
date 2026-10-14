@@ -13,6 +13,7 @@ import { Badge, Group, Loader, Modal, ScrollArea, Stack, Text, UnstyledButton } 
 import { useEffect, useState } from "react";
 
 import { useAssistantLocale } from "./context";
+import { dialogEscape } from "./escape";
 import { IconCpu } from "./icons";
 
 export interface ModelSwitcherProps {
@@ -107,7 +108,14 @@ export function ModelSwitcher({
   }
 
   return (
-    <Modal centered opened={opened} size="md" title={locale.modelSwitcherTitle} onClose={onClose}>
+    <Modal
+      centered
+      opened={opened}
+      size="md"
+      title={locale.modelSwitcherTitle}
+      onClose={onClose}
+      {...dialogEscape(onClose)}
+    >
       <Stack gap="sm">
         {failed
           ? (

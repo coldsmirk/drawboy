@@ -14,6 +14,7 @@ import { Composer } from "./composer";
 import { useAssistant, useAssistantLocale, useAssistantSelector } from "./context";
 import { ContextGauge } from "./context-gauge";
 import { Conversation } from "./conversation";
+import { keepEscape } from "./escape";
 import { IconPlus, IconSparkles } from "./icons";
 import { InteractionCard } from "./interaction-cards";
 import { ModelPicker } from "./model-picker";
@@ -83,7 +84,7 @@ export function AssistantPanel({
   const [switcherOpen, setSwitcherOpen] = useState(false);
 
   return (
-    <div className="drawboy-panel">
+    <div className="drawboy-panel" onFocus={keepEscape}>
       <Group className="drawboy-panel-header" gap="xs" justify="space-between" wrap="nowrap">
         <Group className="drawboy-panel-title" gap="xs" wrap="nowrap">
           <IconSparkles className="drawboy-brand drawboy-shrink0" size={18} />

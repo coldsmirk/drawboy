@@ -9,6 +9,7 @@ import { ActionIcon, Modal, Text, Tooltip } from "@mantine/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useAssistantLocale } from "./context";
+import { dialogEscape } from "./escape";
 import { IconFitView, IconX, IconZoomIn, IconZoomOut } from "./icons";
 
 const SCALE_MIN = 0.15;
@@ -148,6 +149,7 @@ export function MermaidPreview({
       size="92%"
       withCloseButton={false}
       onClose={onClose}
+      {...dialogEscape(onClose)}
     >
       <div
         ref={canvasRef}

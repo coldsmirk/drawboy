@@ -1,7 +1,8 @@
 import type { AdminClient, ConfigResponse } from "@coldsmirk/drawboy-core";
 
 import { currentModel, TransportError } from "@coldsmirk/drawboy-core";
-import { fireEvent, screen } from "@testing-library/react";
+import { Modal } from "@mantine/core";
+import { act, fireEvent, screen } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
 
@@ -157,6 +158,43 @@ describe("AssistantPanel", () => {
     expect(await screen.findByText("需配置地址")).toBeInTheDocument();
     fireEvent.click(screen.getByText("OpenAI-compatible"));
     expect(admin.switched).toEqual([]);
+  });
+
+  it("keeps an Escape pressed in it, or in a dialog it opened, from the host's dialog beneath", async () => {
+    const hostClosed = vi.fn();
+
+    renderWithAssistant(
+      <>
+        <Modal opened title="Host editor" onClose={hostClosed}>
+          <input aria-label="Host field" />
+        </Modal>
+
+        <AssistantPanel admin={adminClient()} />
+      </>,
+      fakeClient()
+    );
+
+    const composer = screen.getByPlaceholderText(en.composerPlaceholder);
+
+    act(() => composer.focus());
+    fireEvent.keyDown(composer, { key: "Escape" });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Default model/ }));
+
+    const switcher = await screen.findByRole("dialog", { name: en.modelSwitcherTitle });
+
+    act(() => switcher.focus());
+    fireEvent.keyDown(switcher, { key: "Escape" });
+
+    await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: en.modelSwitcherTitle })).not.toBeInTheDocument());
+    expect(hostClosed).not.toHaveBeenCalled();
+
+    // The host's own Escape still closes its dialog.
+    const field = screen.getByLabelText("Host field");
+
+    act(() => field.focus());
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(hostClosed).toHaveBeenCalledOnce();
   });
 
   it("lets the user pick among the models on offer", async () => {

@@ -62,6 +62,11 @@ import "@coldsmirk/drawboy-react/styles.css";
   model to that control.
 - The panel's slots: `headerActions`, `toolbar`, `messageActions`, `emptyState`, `settingsLink`,
   and `notices={false}` when the host surfaces the client's notices itself (`notify`).
+- **Beside the host's dialogs**: a panel is not modal, so a host may keep its own dialogs open
+  while the user talks to the assistant. An Escape pressed anywhere in the kit — the panel, a
+  dropdown it opened, one of its dialogs — never closes a host dialog: what takes focus there
+  carries Mantine's handled mark (`data-mantine-stop-propagation`), and the kit's dialogs close
+  on their own Escape.
 
 Code blocks render through Mantine's [`CodeHighlight`](https://mantine.dev/x/code-highlight/);
 which highlighter runs is the host's choice. Wrap your app in `CodeHighlightAdapterProvider` with
