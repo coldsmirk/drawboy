@@ -197,6 +197,14 @@ describe("AssistantPanel", () => {
     expect(hostClosed).toHaveBeenCalledOnce();
   });
 
+  it("closes the switcher as the host's settings link is followed", async () => {
+    renderWithAssistant(<AssistantPanel admin={adminClient()} settingsLink={<a href="#settings">Providers</a>} />, fakeClient());
+    fireEvent.click(await screen.findByRole("button", { name: /Default model/ }));
+    fireEvent.click(await screen.findByRole("link", { name: "Providers" }));
+
+    await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: en.modelSwitcherTitle })).not.toBeInTheDocument());
+  });
+
   it("lets the user pick among the models on offer", async () => {
     const client = fakeClient({}, { ...STATUS, models: [PRO, FLASH] });
 

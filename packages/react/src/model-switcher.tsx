@@ -28,7 +28,8 @@ export interface ModelSwitcherProps {
    */
   onSwitched?: () => void;
   /**
-   * A slot linking to the host's settings surface (drawboy ships no admin panels).
+   * A slot linking to the host's settings surface (drawboy ships no admin panels); following it
+   * closes the switcher.
    */
   settingsLink?: ReactNode;
 }
@@ -189,7 +190,15 @@ export function ModelSwitcher({
               </ScrollArea.Autosize>
             )}
 
-        {settingsLink}
+        {settingsLink
+          ? (
+              // Following the link leaves the switcher: a host routing in-page would otherwise
+              // open its settings under a dialog still standing over them.
+              <div onClickCapture={onClose}>
+                {settingsLink}
+              </div>
+            )
+          : null}
 
         {switching
           ? (
