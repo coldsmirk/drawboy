@@ -36,7 +36,7 @@ export function App() {
       tools={{
         list_notes: { label: "查询笔记" },
         save_note: { label: "保存笔记" },
-        ask_question: { label: "向你提问" }
+        ask_question: { label: "向您提问" }
       }}
     >
       <div className="demo-shell">

@@ -100,13 +100,13 @@ impl Lexicon {
                 permission_denied: text("当前凭据无权使用该模型。"),
                 quota_exceeded: text("模型服务账户的额度或余额已用尽。"),
                 invalid_request: text("模型服务拒绝了本次请求。"),
-                content_filtered: text("模型服务的内容审核拦截了这条回复。"),
-                empty_response: text("模型没有返回任何内容，请重试。"),
+                content_filtered: text("模型服务的内容审核拦截了该回复。"),
+                empty_response: text("模型未返回任何内容，请重试。"),
                 truncated: text("模型的回复因连接中断而不完整，请重试。"),
                 other: text("模型调用失败。"),
             },
-            commit_pending: text("本轮暂未保存（存储不可用），服务器会在后台持续重试。"),
-            commit_failed: text("本轮末尾的内容未能保存；此前已记录的内容均保留在对话中。"),
+            commit_pending: text("本轮对话暂未保存（存储不可用），服务端将在后台持续重试。"),
+            commit_failed: text("本轮对话的最后部分未能保存，此前已记录的内容均已保留。"),
         }
     }
 

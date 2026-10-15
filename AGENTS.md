@@ -92,7 +92,9 @@ names survive wherever the general concept is unchanged.
   chars, no body/footer).
 - **Language**: code/comments/commits English. The core's model-facing strings are always
   English; user-facing strings flow through `Lexicon` (Rust) / `AssistantLocale` (React) with
-  English defaults and a shipped zh-CN pack.
+  English defaults and a shipped zh-CN pack. The zh-CN pack is formal written Chinese: 您 where
+  the reader is addressed, full-width punctuation, no dash (——) joining clauses, and no
+  separator a component spells itself — what a locale would punctuate lives in the locale.
 - **Styling**: plain CSS on `--drawboy-*` custom properties with Mantine-token fallbacks; no
   Tailwind in the packages. All scrolling through Mantine `ScrollArea` (the panel foot's
   last-resort overflow is the one documented exception). A scheme-dependent fallback is a second

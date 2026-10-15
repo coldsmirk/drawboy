@@ -91,7 +91,7 @@ const TOOLS: Record<LocaleId, Record<string, ToolFace>> = {
     sync_remote: { label: "远端同步" },
     web_search: { label: "网页搜索" },
     stall: { label: "挂起演示" },
-    ask_question: { label: "向你提问" }
+    ask_question: { label: "向您提问" }
   }
 };
 
