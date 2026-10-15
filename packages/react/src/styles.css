@@ -306,7 +306,15 @@
 }
 
 .drawboy-markdown thead th {
-  background: var(--drawboy-table-header, light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6)));
+  background: var(--drawboy-table-header, var(--mantine-color-gray-0));
+}
+
+/* The dark tone by Mantine's scheme attribute, never `light-dark()`: a host that bundles this
+   sheet with Lightning CSS (Vite 8's default) gets `light-dark()` lowered into variables only a
+   literal `color-scheme` declaration defines, and Mantine declares it through a variable — the
+   value then resolves to nothing. `:where()` keeps the rule at the base rule's specificity. */
+:where([data-mantine-color-scheme="dark"]) .drawboy-markdown thead th {
+  background: var(--drawboy-table-header, var(--mantine-color-dark-6));
 }
 
 .drawboy-markdown[data-live="true"] > :last-child::after {
@@ -586,10 +594,14 @@
 }
 
 .drawboy-composer-frame {
-  background: var(--drawboy-surface-raised, light-dark(var(--mantine-color-body), var(--mantine-color-dark-6)));
+  background: var(--drawboy-surface-raised, var(--mantine-color-body));
   border: 1px solid var(--drawboy-line-input, var(--mantine-color-default-border));
   border-radius: var(--drawboy-radius-input, var(--mantine-radius-lg));
   transition: border-color 120ms ease;
+}
+
+:where([data-mantine-color-scheme="dark"]) .drawboy-composer-frame {
+  background: var(--drawboy-surface-raised, var(--mantine-color-dark-6));
 }
 
 .drawboy-composer-frame:focus-within {

@@ -95,7 +95,9 @@ names survive wherever the general concept is unchanged.
   English defaults and a shipped zh-CN pack.
 - **Styling**: plain CSS on `--drawboy-*` custom properties with Mantine-token fallbacks; no
   Tailwind in the packages. All scrolling through Mantine `ScrollArea` (the panel foot's
-  last-resort overflow is the one documented exception).
+  last-resort overflow is the one documented exception). A scheme-dependent fallback is a second
+  rule under `:where([data-mantine-color-scheme="dark"])`, never `light-dark()`: Lightning CSS
+  (Vite 8's default) lowers it into variables Mantine never defines, and the value vanishes.
 
 ## Gotchas
 
