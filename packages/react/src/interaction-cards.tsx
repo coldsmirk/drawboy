@@ -336,26 +336,29 @@ export function ApprovalCard({
         </Badge>
       </Group>
 
-      <Text size="sm">
-        <Text component="span" fw={600}>
+      {/* The action on its own line and the explanation under it: no separator to spell in a
+          locale's punctuation. */}
+      <div>
+        <Text fw={600} size="sm">
           {tools[pending.name]?.label ?? locale.builtinToolLabels[pending.name] ?? pending.name}
+
+          {Subject
+            ? (
+                <Text inherit component="span">
+                  {" "}
+
+                  <RenderBoundary fallback={null} resetKey={pending.payload}>
+                    <Subject input={pending.payload} />
+                  </RenderBoundary>
+                </Text>
+              )
+            : null}
         </Text>
 
-        {Subject
-          ? (
-              <Text component="span" fw={600}>
-                {" "}
-
-                <RenderBoundary fallback={null} resetKey={pending.payload}>
-                  <Subject input={pending.payload} />
-                </RenderBoundary>
-              </Text>
-            )
-          : null}
-
-        {" — "}
-        {locale.approvalExplanation}
-      </Text>
+        <Text c="dimmed" mt={2} size="sm">
+          {locale.approvalExplanation}
+        </Text>
+      </div>
 
       <ScrollArea className={clsx("drawboy-card-arguments", argumentLines(pending.payload) > 4 && "drawboy-card-arguments-tall")}>
         <JsonBlock maxHeight={240} value={pending.payload} />
