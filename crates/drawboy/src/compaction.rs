@@ -156,8 +156,8 @@ pub struct CompactionPolicy {
     /// Tokens kept free for the reply and the next request's growth: a fold triggers once the
     /// context crosses `window − reserve` (the reserve never exceeds a quarter of the window).
     pub reserve_tokens: u64,
-    /// Recent context a fold keeps verbatim at most (a small window keeps less:
-    /// [`CompactionPolicy::budget`]).
+    /// Recent context a fold keeps verbatim at most (a small window keeps less: never more than
+    /// half of the room [`CompactionPolicy::threshold`] leaves the conversation).
     pub keep_recent_tokens: u64,
     /// Ceiling on the assembled request body, independent of the window — it bounds the request
     /// even for models whose window a token threshold would never reach.

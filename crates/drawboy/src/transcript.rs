@@ -471,7 +471,7 @@ pub fn decode_entries(
 /// The longest session title, in characters.
 const TITLE_CHARS: usize = 30;
 
-/// A session title from a first user message: its first line, at most [`TITLE_CHARS`] characters
+/// A session title from a first user message: its first line where it is short enough for a list
 /// — a longer one cut short with an ellipsis, so a list never shows a clipped line as whole — or
 /// the lexicon's default when there is nothing to take (blank, or image-only).
 pub fn derive_title(text: &str, lexicon: &crate::lexicon::Lexicon) -> String {
