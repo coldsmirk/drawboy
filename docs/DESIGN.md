@@ -554,6 +554,7 @@ Scenario selection rides `context.scenario`, so the director stays stateless.
   one conversation between two DeepSeek models included; Anthropic (thinking signatures), OpenAI
   Responses (reasoning and `fc_` item replay), Ollama, and switching a conversation between
   providers are exercised by recorded fixtures only.
-- **First release**: rehearsed end to end on 2026-09-30 (version bump, tag check, build, packed
-  contents, release notes); a real one needs the `NPM_TOKEN` secret (or npm Trusted Publishing)
-  and a tag.
+- **First release**: prepared for public release (`v0.1.0`) to both crates.io and npm (with
+  provenance); requires making the repository public, configuring `NPM_TOKEN` and
+  `CARGO_REGISTRY_TOKEN` (with OIDC Trusted Publishing documented as the post-`v0.1.0` follow-up
+  in `RELEASING.md`), and pushing tag `v0.1.0`.

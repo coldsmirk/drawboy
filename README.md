@@ -1,7 +1,7 @@
 # drawboy
 
 The weaver's assistant, extracted: an embeddable AI-assistant framework — the production
-assistant core of the [heddle](https://github.com/coldsmirk/heddle) integration platform,
+assistant core of the heddle integration platform,
 generalized so any host can mount it. The host owns the domain (tools, prompt, storage,
 authentication); drawboy owns the conversation (the multi-provider tool loop, the
 record-before-execute audit invariant, fenced turn leases, approval and question cards, context
@@ -36,6 +36,27 @@ pnpm --filter drawboy-minimal-host-app dev       # UI on http://localhost:5330
 
 Try: 「现在有哪些笔记？」 (a read tool), 「保存一条笔记：买牛奶」 (an approval card — deny it
 too), 「帮我决定笔记的整理方式」 (a question card).
+
+## Installing
+
+Rust crates on [crates.io](https://crates.io):
+
+```toml
+[dependencies]
+drawboy = "0.1"
+drawboy-host = "0.1"
+drawboy-axum = "0.1"
+drawboy-postgres = "0.1"
+```
+
+Pick only the layers your host needs — `drawboy` alone for the engine, `drawboy-host` for a custom
+web framework or store, or all four for an `axum` + PostgreSQL host.
+
+TypeScript packages on [npm](https://www.npmjs.com):
+
+```bash
+pnpm add @coldsmirk/drawboy-core @coldsmirk/drawboy-react
+```
 
 ## Embedding
 
