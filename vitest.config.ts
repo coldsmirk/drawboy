@@ -14,10 +14,27 @@ export default defineConfig({
     }
   },
   test: {
-    globals: true,
-    environment: "jsdom",
-    setupFiles: ["./vitest.setup.ts"],
-    include: ["packages/*/src/**/*.test.{ts,tsx}"],
-    clearMocks: true
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "packages",
+          globals: true,
+          environment: "jsdom",
+          setupFiles: ["./vitest.setup.ts"],
+          include: ["packages/*/src/**/*.test.{ts,tsx}"],
+          clearMocks: true
+        }
+      },
+      {
+        test: {
+          name: "scripts",
+          globals: true,
+          environment: "node",
+          include: ["scripts/**/*.test.ts"],
+          clearMocks: true
+        }
+      }
+    ]
   }
 });
