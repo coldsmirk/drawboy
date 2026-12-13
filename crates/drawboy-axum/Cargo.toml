@@ -6,6 +6,10 @@ version.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["ai", "assistant", "axum", "sse", "http"]
+categories = ["web-programming::http-server", "asynchronous"]
+exclude.workspace = true
 
 [dependencies]
 axum = { workspace = true }

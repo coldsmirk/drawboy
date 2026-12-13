@@ -6,6 +6,10 @@ version.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["ai", "assistant", "postgres", "sqlx", "database"]
+categories = ["database", "asynchronous"]
+exclude.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }

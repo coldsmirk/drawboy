@@ -6,6 +6,13 @@ version.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["ai", "assistant", "llm", "agent", "tool-calling"]
+categories = ["asynchronous", "api-bindings"]
+exclude.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 # The scripted OpenAI-compatible mock provider (an in-process axum server): the crate's own e2e
