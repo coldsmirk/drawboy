@@ -53,6 +53,9 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Verify npm packaging
+        run: pnpm exec jiti scripts/release.ts verify-npm-packs
+
   rust:
     runs-on: ubuntu-latest
     services:
@@ -92,3 +95,6 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --all-features
+
+      - name: Verify crate packaging (dry run)
+        run: cargo publish --workspace --dry-run --locked
