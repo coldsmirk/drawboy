@@ -48,6 +48,8 @@ function nominalBox(this: HTMLElement): number {
 }
 
 Object.defineProperties(HTMLElement.prototype, {
+  clientHeight: { configurable: true, get: nominalBox },
+  clientWidth: { configurable: true, get: nominalBox },
   offsetHeight: { configurable: true, get: nominalBox },
   offsetWidth: { configurable: true, get: nominalBox }
 });
