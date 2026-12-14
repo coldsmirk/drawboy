@@ -11,30 +11,49 @@ Releases are **tag-driven**. Pushing an annotated `v*` tag runs the [`Release`](
 
 All six published artifacts (two npm packages and four Rust crates) release together under one version. `drawboy-evals`, `drawboy-minimal-host`, and `drawboy-playground-host` stay `publish = false`.
 
-## One-time setup (first release)
+## How a release authenticates
 
-Both registries require a package or crate to exist before Trusted Publishing (OIDC) can be configured, so the initial release (`v0.1.0`) authenticates with repository secrets set by the repository owner. Never commit a token value to any file.
+Both registries reach this repository by **Trusted Publishing** (OIDC): the Release job presents its GitHub OIDC token (`permissions: id-token: write`), the registry exchanges it for a short-lived publish token, and the repository stores no registry secret. `GITHUB_TOKEN`, which cuts the GitHub Release, is provided by GitHub Actions.
 
-1. **Public repository** — npm provenance requires a public GitHub repository and public packages. Make `coldsmirk/drawboy` public before pushing `v0.1.0`.
-2. **npm scope and `NPM_TOKEN`** — the packages publish under `@coldsmirk`. Create an npm granular access token with **Read and write** access on `@coldsmirk/*` (bypassing 2FA for CI) — or reuse an existing `@coldsmirk/*` publish token — and store it as a repository secret:
+Each published artifact names the same trusted publisher on its registry:
 
-   ```bash
-   gh secret set NPM_TOKEN -R coldsmirk/drawboy
-   ```
+| | npm (each package) | crates.io (each crate) |
+|---|---|---|
+| Where | **Packages → `<package>` → Settings → Trusted publishing** | **`<crate>` → Settings → Trusted Publishing** |
+| Publisher | GitHub Actions | GitHub |
+| Owner | `coldsmirk` | `coldsmirk` |
+| Repository | `drawboy` | `drawboy` |
+| Workflow filename | `release.yml` | `release.yml` |
+| Environment | none | none |
 
-3. **crates.io account and `CARGO_REGISTRY_TOKEN`** — create an API token at `https://crates.io/settings/tokens` with `publish-new` and `publish-update` scopes (scoped to all crates for the initial publish; you can tighten it or replace it with Trusted Publishing once the four crates exist) and store it as a repository secret:
+- **npm** ([Trusted publishing with OIDC](https://docs.npmjs.com/trusted-publishers/)) — `pnpm publish` performs the exchange itself, once per package, and npm attaches provenance, which requires this repository and the packages to be public. Each trusted publisher allows **direct publishing** (`npm publish`); a configuration allows staged publishing alone unless that is enabled. Both packages are set to **Settings → Publishing access → Require two-factor authentication and disallow tokens**, so no access token can publish them. npm requires a GitHub-hosted runner, Node ≥ 22.14.0 and npm CLI ≥ 11.5.1; the workflow's Node 24 and pnpm 11 satisfy both.
+- **crates.io** ([Trusted Publishing](https://crates.io/docs/trusted-publishing)) — the **Authenticate with crates.io** step ([`rust-lang/crates-io-auth-action`](https://github.com/rust-lang/crates-io-auth-action)) exchanges the OIDC token for a 30-minute token that publishes only the crates naming this workflow, hands it to `cargo publish` as `CARGO_REGISTRY_TOKEN`, and revokes it in its `post` step. All four crates are set to **Require trusted publishing for all new versions**, so no API token can publish a new version of them.
 
-   ```bash
-   gh secret set CARGO_REGISTRY_TOKEN -R coldsmirk/drawboy
-   ```
+A trusted publisher matches the repository, the workflow's filename and the job's environment exactly. Renaming `release.yml`, moving the repository, or adding an `environment:` to the `release` job is a change to every trusted publisher above, made on both registries before the next tag.
 
-`GITHUB_TOKEN` is provided automatically by GitHub Actions. `actions/setup-node` runs with `package-manager-cache: false` in the release job so no cached store runs beside publishing credentials.
+`actions/setup-node` runs with `package-manager-cache: false` in the release job, so no cached store runs in a job that can publish.
 
-> crates.io rate-limits brand-new crates to a burst of 5 per account (then 1 every 10 minutes), and new versions of existing crates to a burst of 30 (then 1 per minute). All four crates fit in one initial burst unless the account published another brand-new crate within the previous 10 minutes; if a rate limit interrupts the run, re-run the workflow after the cooldown printed by crates.io.
+### Adding a package or crate
 
-### Local rehearsal before tagging
+Both registries name a trusted publisher only for a package or crate that already exists, so the workflow cannot publish the first version of a new one: the Release run publishes what it can and stops at the new name. Then:
 
-Rehearse both registries locally without burning a version or needing tokens:
+1. From a clean checkout of the tagged commit, publish the new name alone under the owner's own sign-in — npm: `pnpm build`, then `pnpm --filter <package> publish --access public --no-git-checks`; crates.io: `cargo publish --locked -p <crate>`, with an API token scoped to `publish-new` and to that crate's name, revoked once it has published. Never commit a token value to any file.
+2. Name its trusted publisher as in the table above; on npm, enable direct publishing and set the package to disallow tokens; on crates.io, set the crate to require trusted publishing. npm expires a trusted publisher that no publish has used within 2 days, so add it when a release is at hand.
+3. Re-run the failed Release workflow: it skips everything already published, publishes what remained, and cuts the GitHub Release.
+
+The first version of an npm package published this way carries no provenance; every later one does.
+
+## Cutting a release
+
+### Before you tag
+
+- Be on `main` with a **clean, up-to-date** working tree (the publish runs from the tagged commit).
+- Confirm the commits since the last tag are **Conventional** — they drive the auto-generated notes, and the notes cannot be regenerated automatically after the Release is cut.
+- Preview the notes locally if [git-cliff](https://git-cliff.org) is installed: `git cliff --unreleased`.
+
+### Local rehearsal
+
+Rehearse both registries locally without burning a version:
 
 ```bash
 pnpm build
@@ -50,17 +69,9 @@ To inspect the exact files bundled into each `.crate` archive:
 cargo package --workspace --exclude drawboy-evals --exclude drawboy-minimal-host --exclude drawboy-playground-host --list
 ```
 
-## Cutting a release
-
-### Before you tag
-
-- Be on `main` with a **clean, up-to-date** working tree (the publish runs from the tagged commit).
-- Confirm the commits since the last tag are **Conventional** — they drive the auto-generated notes, and the notes cannot be regenerated automatically after the Release is cut.
-- Preview the notes locally if [git-cliff](https://git-cliff.org) is installed: `git cliff --unreleased`.
-
 ### Bump, commit, tag, push
 
-The first release is `v0.1.0`, which the manifests already carry (no bump needed — tag `v0.1.0` directly on `main`). For subsequent releases, bump every npm manifest, `[workspace.package] version`, the internal `[workspace.dependencies]` versions, and `Cargo.lock` in one step:
+Bump every npm manifest, `[workspace.package] version`, the internal `[workspace.dependencies]` versions, and `Cargo.lock` in one step:
 
 ```bash
 pnpm version:patch      # or version:minor / version:major / an explicit x.y.z
@@ -86,8 +97,10 @@ Always bump with `pnpm version:*`. Both `scripts/version.ts` and the release wor
 Everything provable without publishing runs first, so how you recover depends on where the job stopped:
 
 - **Before publish** (tag check, TypeScript/Rust gates, crates dry run, or npm pack check failed) — nothing was published to either registry. Fix the cause: if the tree needs no change, re-run the workflow from the **Actions** tab; if a commit is needed, delete the tag locally and remotely (`git tag -d v<ver>` and `git push origin :refs/tags/v<ver>`), fix on `main`, and re-tag.
-- **Part-way through publish** (for example, npm succeeded and crates.io hit a transient error or rate limit, or two of the four crates uploaded before a failure) — **do not bump the version** if the tagged commit itself is sound. Resolve the external issue (refresh a secret, wait out a rate limit or registry outage) and **re-run the failed Release workflow** from the Actions tab. `scripts/release.ts` checks each registry before uploading, skips every package or crate already published at that version (printing `skip`), publishes only what is missing in dependency order (printing `publish`), and skips the GitHub Release if it already exists.
+- **Part-way through publish** (for example, npm succeeded and crates.io hit a transient error or rate limit, or two of the four crates uploaded before a failure) — **do not bump the version** if the tagged commit itself is sound. Resolve the external issue (mend a trusted publisher that no longer matches, wait out a rate limit or registry outage) and **re-run the failed Release workflow** from the Actions tab. `scripts/release.ts` checks each registry before uploading, skips every package or crate already published at that version (printing `skip`), publishes only what is missing in dependency order (printing `publish`), and skips the GitHub Release if it already exists.
 - **A published artifact itself is defective** — neither npm nor crates.io permits overwriting a published version. Mark the bad version (`cargo yank --version <ver> <crate>` on crates.io, `npm deprecate <pkg>@<ver> "<reason>"` on npm), fix on `main`, bump to a **new** version with `pnpm version:patch`, and push a new tag.
+
+> crates.io rate-limits new versions of existing crates to a burst of 30 per account (then 1 per minute), and brand-new crates to a burst of 5 (then 1 every 10 minutes). If a rate limit interrupts the run, re-run the workflow after the cooldown printed by crates.io.
 
 ## After the workflow
 
@@ -100,48 +113,6 @@ cargo info drawboy drawboy-host drawboy-axum drawboy-postgres
 ```
 
 Check `https://docs.rs/drawboy` (and the other three crates) once docs.rs finishes building; `drawboy` and `drawboy-host` declare `[package.metadata.docs.rs] all-features = true` so their optional public modules (`mock`, `in_memory`, `conformance`) are built and indexed.
-
-## Follow-up: migrating to Trusted Publishing (OIDC)
-
-Once `v0.1.0` exists on both registries, the owner can replace both long-lived secrets (`NPM_TOKEN` and `CARGO_REGISTRY_TOKEN`) with OIDC Trusted Publishing. Both registries support running tokens and OIDC side by side during transition, and the workflow already runs on `ubuntu-latest` with `permissions: id-token: write`.
-
-### npm Trusted Publishing
-
-Reference: [npm Trusted publishing with OIDC](https://docs.npmjs.com/trusted-publishers/).
-
-1. On npmjs.com, open **Packages → `<package>` → Settings → Trusted publishing → GitHub Actions** for **both** `@coldsmirk/drawboy-core` and `@coldsmirk/drawboy-react`:
-   - **Organization or user**: `coldsmirk`
-   - **Repository**: `drawboy`
-   - **Workflow filename**: `release.yml` (filename only, exact case)
-   - **Environment name**: leave blank unless you add a matching `environment:` to the `release` job
-   - **Allowed actions**: enable direct publishing (`npm publish`), since configurations created after September 3, 2026 default to staged publishing (`npm stage publish`) alone.
-2. Complete a release within **2 days** of adding each trusted publisher (npm expires unvalidated configurations after 2 days; expired or mistyped connections must be deleted and recreated). Requirements: GitHub-hosted runner, Node ≥ 22.14.0 (the workflow uses Node 24), and npm CLI ≥ 11.5.1 (already satisfied by Node 24's bundled npm and pnpm 11). Under Trusted Publishing from a public repo, npm attaches provenance automatically.
-3. In `.github/workflows/release.yml`, remove the `env: NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}` block from the **Publish to npm** step.
-4. After a release succeeds over OIDC, set **Settings → Publishing access → Require two-factor authentication and disallow tokens** on both packages, remove `NPM_TOKEN` (`gh secret delete NPM_TOKEN -R coldsmirk/drawboy`), and revoke the token on npmjs.com.
-
-### crates.io Trusted Publishing
-
-Reference: [crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing) and [`rust-lang/crates-io-auth-action`](https://github.com/rust-lang/crates-io-auth-action).
-
-1. On crates.io, open **Settings → Trusted Publishing → Add → GitHub** for **all four crates** (`drawboy`, `drawboy-host`, `drawboy-axum`, `drawboy-postgres`):
-   - **Repository owner**: `coldsmirk`
-   - **Repository name**: `drawboy`
-   - **Workflow filename**: `release.yml`
-   - **Environment**: leave blank unless you add a matching `environment:` to the `release` job.
-2. In `.github/workflows/release.yml`, add the OIDC token exchange step immediately before **Publish crates to crates.io** and point `CARGO_REGISTRY_TOKEN` at its output (the action mints a 30-minute token and revokes it in its `post` step):
-
-   ```yaml
-   - name: Authenticate with crates.io
-     id: crates-auth
-     uses: rust-lang/crates-io-auth-action@v1
-
-   - name: Publish crates to crates.io
-     run: pnpm exec jiti scripts/release.ts publish-crates
-     env:
-       CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
-   ```
-
-3. After a release succeeds over OIDC, remove `CARGO_REGISTRY_TOKEN` (`gh secret delete CARGO_REGISTRY_TOKEN -R coldsmirk/drawboy`) and revoke the classic token at `https://crates.io/settings/tokens`.
 
 ## CI
 
