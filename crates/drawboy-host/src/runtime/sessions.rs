@@ -9,6 +9,7 @@ use drawboy::{
 };
 use uuid::Uuid;
 
+use crate::host::HostContext;
 use crate::principal::Principal;
 use crate::providers::{Unchosen, choice_id};
 use crate::runtime::Inner;
@@ -73,6 +74,7 @@ pub enum SessionError {
 pub(crate) async fn read(
     inner: &Arc<Inner>,
     principal: &Principal,
+    host_context: &HostContext,
     session_id: &str,
     since: u32,
 ) -> Result<SessionView, SessionError> {
@@ -118,7 +120,7 @@ pub(crate) async fn read(
     let meta = read.meta;
     Ok(SessionView {
         model,
-        messages: derive_ui_messages(&entries, since, &folds, &inner.lexicon),
+        messages: derive_ui_messages(&entries, since, &folds, &inner.host.lexicon(host_context)),
         context: ContextGauge {
             occupancy: meta.occupancy,
             window,

@@ -33,7 +33,7 @@ pub mod in_memory;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 
-pub use host::{Host, TurnContext};
+pub use host::{Host, HostContext, TurnContext};
 pub use memory::{ForgetMemory, MemoryDraft, MemoryError, MemoryService, MemoryTools, Remember};
 pub use principal::Principal;
 pub use providers::{

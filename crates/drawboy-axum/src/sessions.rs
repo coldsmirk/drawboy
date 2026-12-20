@@ -23,10 +23,15 @@ use crate::error::{ApiError, Body, Params};
 /// `POST /chat`: one turn as a stream of data-only SSE frames.
 pub(crate) async fn chat(
     State(assistant): State<Assistant>,
-    Caller(principal): Caller,
+    Caller {
+        principal,
+        host_context,
+    }: Caller,
     Body(body): Body<ChatBody>,
 ) -> Result<Response, ApiError> {
-    let turn = assistant.start_turn(&principal, body.into()).await?;
+    let turn = assistant
+        .start_turn(&principal, body.into_request(host_context))
+        .await?;
     let events = turn.map(|frame| {
         Ok::<_, Infallible>(Event::default().json_data(&frame).unwrap_or_else(|error| {
             tracing::error!(%error, "a frame did not serialize");
@@ -41,7 +46,7 @@ pub(crate) async fn chat(
 /// `GET /sessions?limit&cursor`.
 pub(crate) async fn list(
     State(assistant): State<Assistant>,
-    Caller(principal): Caller,
+    Caller { principal, .. }: Caller,
     Params(params): Params<ListParams>,
 ) -> Result<Json<SessionList>, ApiError> {
     let cursor = params.cursor.as_deref().map(decode_cursor).transpose()?;
@@ -61,11 +66,16 @@ pub(crate) async fn list(
 /// `GET /sessions/{id}?since`.
 pub(crate) async fn detail(
     State(assistant): State<Assistant>,
-    Caller(principal): Caller,
+    Caller {
+        principal,
+        host_context,
+    }: Caller,
     Path(id): Path<String>,
     Params(params): Params<DetailParams>,
 ) -> Result<Json<SessionDetail>, ApiError> {
-    let view = assistant.session(&principal, &id, params.since).await?;
+    let view = assistant
+        .session(&principal, &host_context, &id, params.since)
+        .await?;
     Ok(Json(view.into()))
 }
 
@@ -73,7 +83,7 @@ pub(crate) async fn detail(
 /// whose send got no answer learns whether it landed.
 pub(crate) async fn message(
     State(assistant): State<Assistant>,
-    Caller(principal): Caller,
+    Caller { principal, .. }: Caller,
     Path((session_id, message_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
     match assistant
@@ -88,7 +98,7 @@ pub(crate) async fn message(
 /// `DELETE /sessions/{id}`.
 pub(crate) async fn delete(
     State(assistant): State<Assistant>,
-    Caller(principal): Caller,
+    Caller { principal, .. }: Caller,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     match assistant.delete_session(&principal, &id).await? {
@@ -105,7 +115,7 @@ pub(crate) async fn delete(
 /// `POST /sessions/{id}/compact`, with an optional `{"model": …}`: the model the fold is for.
 pub(crate) async fn compact(
     State(assistant): State<Assistant>,
-    Caller(principal): Caller,
+    Caller { principal, .. }: Caller,
     Path(id): Path<String>,
     body: Option<Body<CompactBody>>,
 ) -> Result<Json<CompactionBody>, ApiError> {
@@ -121,7 +131,7 @@ pub(crate) async fn compact(
 /// `POST /sessions/{id}/cancel`: stop the turn `{"message_id": …}` started, wherever it runs.
 pub(crate) async fn cancel(
     State(assistant): State<Assistant>,
-    Caller(principal): Caller,
+    Caller { principal, .. }: Caller,
     Path(id): Path<String>,
     Body(body): Body<CancelBody>,
 ) -> Result<Json<Value>, ApiError> {
@@ -136,7 +146,7 @@ pub(crate) async fn cancel(
 /// exactly `{"approved": bool}` or `{"answers": [...]}`.
 pub(crate) async fn answer(
     State(assistant): State<Assistant>,
-    Caller(principal): Caller,
+    Caller { principal, .. }: Caller,
     Path((session_id, interaction_id)): Path<(String, String)>,
     Body(body): Body<Value>,
 ) -> Result<Json<Value>, ApiError> {
@@ -155,7 +165,7 @@ pub(crate) async fn answer(
 /// behind the principal like every chat route: a missing authentication middleware fails closed.
 pub(crate) async fn status(
     State(assistant): State<Assistant>,
-    Caller(_): Caller,
+    _: Caller,
 ) -> Result<Json<StatusBody>, ApiError> {
     let status = assistant.status().await?;
     Ok(Json(StatusBody::new(status, assistant.limits())))

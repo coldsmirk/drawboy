@@ -7,7 +7,8 @@ AI-assistant framework.
 as two routers that a host mounts behind its own authentication and authorization middleware:
 
 - `chat_router` — SSE turns, sessions, cancels, interaction answers, and status for the
-  `Principal` attached to each request.
+  `Principal` attached to each request, with the `HostContext` the host attached beside it
+  handed to its hooks and its lexicon.
 - `admin_router` — provider configuration, offered models, and durable memory management for
   operators.
 

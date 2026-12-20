@@ -19,7 +19,8 @@ use drawboy_host::store::{
     KeyUpdate, OfferedModel, ProviderStore, ProviderUpdate, StoreError, UsageRecord, UsageRecorder,
 };
 use drawboy_host::{
-    AnswerOutcome, Assistant, ChatRequest, Host, MemoryTools, Principal, TurnContext, conformance,
+    AnswerOutcome, Assistant, ChatRequest, Host, HostContext, MemoryTools, Principal, TurnContext,
+    conformance,
 };
 use drawboy_postgres::{
     PgPool, PostgresMemoryStore, PostgresProviderStore, PostgresRelay, PostgresSessionStore,
@@ -352,7 +353,10 @@ async fn an_answer_reaches_a_card_parked_on_another_replica() {
         })
     );
     assert_eq!(saves.load(Ordering::SeqCst), 1);
-    let view = other.session(&alice, &session_id, 0).await.unwrap();
+    let view = other
+        .session(&alice, &HostContext::default(), &session_id, 0)
+        .await
+        .unwrap();
     assert!(!view.turn_active);
     assert_eq!(view.length, 4);
     let (recorded,): (i64,) = sqlx::query_as("SELECT count(*) FROM drawboy_usage")

@@ -72,8 +72,9 @@ let assistant = Assistant::builder(MyHost)              // impl drawboy_host::Ho
     .usage(PostgresUsage::new(pool))
     .build();
 
-// Your user middleware puts a drawboy_host::Principal on each chat request; your operator
-// check guards the admin router.
+// Your user middleware puts a drawboy_host::Principal on each chat request — and, where your
+// hooks need more of what it established (the sign-in, the language), a
+// drawboy_host::HostContext beside it; your operator check guards the admin router.
 let app = Router::new()
     .nest("/assistant", drawboy_axum::chat_router(assistant.clone()).layer(user_auth))
     .nest("/assistant/admin", drawboy_axum::admin_router(assistant.clone()).layer(operator_auth));

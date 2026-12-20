@@ -218,14 +218,15 @@ pub trait Host: Send + Sync + 'static {
     fn memory_scope_key(&self, turn: &TurnContext) -> Option<String> { None }
     async fn validate_scope_key(&self, scope_key: &str) -> Result<(), String> { Ok(()) }
     fn summary_directives(&self) -> SummaryDirectives { SummaryDirectives::default() }
-    fn lexicon(&self) -> Lexicon { Lexicon::default() }
+    /// The words a request is answered in, chosen per request from what the host established.
+    fn lexicon(&self, context: &HostContext) -> Lexicon { Lexicon::default() }
     fn turn_policy(&self) -> TurnPolicy { TurnPolicy::default() }
 }
 ```
 
-`TurnContext` gives the hooks the **trusted** principal, the session id, and the **untrusted**
-client context (whatever the client sent). Tools implement `drawboy::Tool` — `name`,
-`description`, `input_schema`, `effect` (required: `ReadOnly` or `Mutating`), an optional
+`TurnContext` gives the hooks the **trusted** principal and host context, the session id, and
+the **untrusted** client context (whatever the client sent). Tools implement `drawboy::Tool` —
+`name`, `description`, `input_schema`, `effect` (required: `ReadOnly` or `Mutating`), an optional
 `prepare_arguments`, an optional `check_arguments` (a refusal over the arguments' content, decided
 before any approval card is shown), and `call(input, &ToolContext)` — and gather into a `ToolSet`
 (`tool`, `tool_requiring_approval`, deferred `group`s behind the stable `load_tool_group` meta
@@ -252,7 +253,11 @@ axum::serve(listener, app)
 ```
 
 The host's user middleware puts a `Principal` on each chat request as an extension; a request
-without one is refused (`401`) — a missing middleware fails closed.
+without one is refused (`401`) — a missing middleware fails closed. Where the middleware
+establishes more of the request — the sign-in it rode, the language it is answered in — it puts a
+`HostContext` beside the principal, which drawboy never reads itself: it hands it back to the
+turn's hooks (`TurnContext::host_context`) and to `Host::lexicon`, which chooses the words that
+request is answered in, its stream's and its session read's alike.
 
 ## 6. Invariants (do not weaken)
 
@@ -323,7 +328,9 @@ heddle**.
 | **drawboy** | — | The weaver's assistant who pulled the cords the weaver called for. Heddle is the loom; drawboy its assistant — "the assistant that works any loom". |
 | `drawboy-host` (crate) | keeping the runtime in `drawboy-axum`; `drawboy-runtime`, `drawboy-kit` | The runtime is what a *host* embeds, whatever its web framework; putting ports in the axum crate made `drawboy-postgres` depend on axum. `-runtime` collides with async-runtime vocabulary; `-kit` says nothing. |
 | `Principal` | `UserId`, `Owner`, `Actor` | Security vocabulary for "who a request acts for", established by the host's authentication — not necessarily a user (a service account, a tenant). Stores call the same value `owner`. |
-| `TurnContext` | `TurnHandle` (v1), `TurnInfo` | What a turn's hooks read: the trusted principal and the untrusted client context. v1's `TurnHandle` wired tools to rig; tools now take a `ToolContext` per call, so the turn-level value is plain context. |
+| `TurnContext` | `TurnHandle` (v1), `TurnInfo` | What a turn's hooks read: the trusted principal and host context, and the untrusted client context. v1's `TurnHandle` wired tools to rig; tools now take a `ToolContext` per call, so the turn-level value is plain context. |
+| `HostContext` | facts carried in the client context; a field per fact on `Principal`; a type parameter of the `Host` | What the host's middleware established of a request beside who it acts for — trusted, opaque to drawboy, read back by type. The client context is untrusted, so a host must never take such a fact from it; `Principal` is an identity stores compare, and a fact of one request is no part of it; a type parameter would infect every handler (the reason ports are `dyn`). |
+| `Host::lexicon(&HostContext)` | one `Lexicon` read when the assistant is built | A host may answer each person in their own language: the words follow the request, as the principal does. |
 | `Tool::effect` / `ToolEffect` | `mutating() -> bool` defaulting to false (v1) | Required, two-valued, and named for what matters (does calling it change the world?): a default of "read-only" silently opted a tool out of record-before-execute. |
 | `ToolContext` | positional call args, `CallHandle` | A call's capabilities in one value: its id, its data sink, its interactions. |
 | `TurnJournal` | `TurnCheckpoint` + `LeaseProbe` closures (v1) | One seam for the turn's durable moments (checkpoint, re-arm) whose answers are one go/no-go vocabulary (`Recorded` / `Superseded` / `Unavailable`). |

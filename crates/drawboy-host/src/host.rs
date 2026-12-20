@@ -1,5 +1,9 @@
 //! What a deployment teaches the assistant about its domain.
 
+use std::any::Any;
+use std::fmt;
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use drawboy::{Lexicon, SummaryDirectives, ToolSet, TurnPolicy};
 use serde_json::Value;
@@ -7,11 +11,43 @@ use serde_json::Value;
 use crate::memory::MemoryTools;
 use crate::principal::Principal;
 
-/// One turn's inputs, as the host's hooks see them. The principal is trusted (the host's own
-/// middleware established it); the client context is not (it is whatever the client sent).
+/// What the host's own middleware established about a request beside its principal — the
+/// sign-in it rode, the language it is answered in: trusted as the principal is, opaque to
+/// drawboy, and handed back to the host's hooks. A request the host said nothing more of carries
+/// the empty context.
+#[derive(Clone, Default)]
+pub struct HostContext(Option<Arc<dyn Any + Send + Sync>>);
+
+impl HostContext {
+    /// A context holding `value`, which the host's hooks read back by its type.
+    pub fn new<T: Any + Send + Sync>(value: T) -> Self {
+        Self(Some(Arc::new(value)))
+    }
+
+    /// The value the host put, as the type it put it as; `None` when the context is empty or
+    /// holds another type.
+    pub fn get<T: Any>(&self) -> Option<&T> {
+        self.0.as_deref()?.downcast_ref()
+    }
+}
+
+impl fmt::Debug for HostContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "HostContext(..)"
+        } else {
+            "HostContext(empty)"
+        })
+    }
+}
+
+/// One turn's inputs, as the host's hooks see them. The principal and the host context are
+/// trusted (the host's own middleware established them); the client context is not (it is
+/// whatever the client sent).
 #[derive(Clone, Debug)]
 pub struct TurnContext {
     pub(crate) principal: Principal,
+    pub(crate) host_context: HostContext,
     pub(crate) session_id: String,
     pub(crate) client_context: Option<Value>,
 }
@@ -20,6 +56,11 @@ impl TurnContext {
     /// Who the turn acts for.
     pub fn principal(&self) -> &Principal {
         &self.principal
+    }
+
+    /// What the host established about the request that started the turn.
+    pub fn host_context(&self) -> &HostContext {
+        &self.host_context
     }
 
     pub fn session_id(&self) -> &str {
@@ -33,8 +74,8 @@ impl TurnContext {
     }
 }
 
-/// A deployment's domain. One implementation per deployment; the lexicon, the directives, and
-/// the turn policy are read once when the assistant is built, the rest per turn.
+/// A deployment's domain. One implementation per deployment; the directives and the turn policy
+/// are read once when the assistant is built, the lexicon per request, the rest per turn.
 #[async_trait]
 pub trait Host: Send + Sync + 'static {
     /// The system prompt. Byte-stable across requests — providers cache the request prefix —
@@ -73,8 +114,11 @@ pub trait Host: Send + Sync + 'static {
         SummaryDirectives::default()
     }
 
-    /// The deployment's user-facing strings.
-    fn lexicon(&self) -> Lexicon {
+    /// The user-facing strings a request is answered in — a failed turn's message, a commit's
+    /// notice, a blank session's title — chosen per request from what the host established of
+    /// it, so a host answers each person in their own language.
+    fn lexicon(&self, context: &HostContext) -> Lexicon {
+        let _ = context;
         Lexicon::default()
     }
 

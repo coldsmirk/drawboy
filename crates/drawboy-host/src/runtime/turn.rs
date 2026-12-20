@@ -16,16 +16,16 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::Utc;
 use drawboy::{
     AbortReason, AssistantConfig, AssistantEntry, Entry, FinishReason, FoldRecord, Frame,
-    FrameSink, History, ImageType, InterruptReason, Occupancy, Origin, RequestUsage, RoundEnd,
-    StoredEntry, Transport, TurnCancel, TurnChannels, TurnEnd, TurnRequest, UserContent, UserEntry,
-    decode_entries, derive_title, encode_entries, run_turn,
+    FrameSink, History, ImageType, InterruptReason, Lexicon, Occupancy, Origin, RequestUsage,
+    RoundEnd, StoredEntry, Transport, TurnCancel, TurnChannels, TurnEnd, TurnRequest, UserContent,
+    UserEntry, decode_entries, derive_title, encode_entries, run_turn,
 };
 use futures::FutureExt;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::host::TurnContext;
+use crate::host::{HostContext, TurnContext};
 use crate::memory::MemoryTools;
 use crate::principal::Principal;
 use crate::providers::Unchosen;
@@ -68,6 +68,9 @@ pub struct ChatRequest {
     pub message_id: Option<String>,
     /// The model to answer with — a [`crate::ModelChoice`] id; `None`: the default.
     pub model: Option<String>,
+    /// What the host established about the request ([`HostContext`]): the adapter's to set
+    /// from the host's middleware, never from the request's body.
+    pub host_context: HostContext,
 }
 
 /// One inline image.
@@ -126,6 +129,9 @@ struct Prepared {
     user: UserEntry,
     text: String,
     context: Option<Value>,
+    host_context: HostContext,
+    /// The words the turn is answered in, as the host chose them for its request.
+    lexicon: Lexicon,
 }
 
 pub(crate) async fn start(
@@ -146,7 +152,8 @@ pub(crate) async fn start(
             Unchosen::Off => TurnRefusal::NotConfigured,
             Unchosen::NotOffered(id) => TurnRefusal::ModelUnavailable(id),
         })?;
-    let prepared = prepare(request, &config, &inner.limits)?;
+    let lexicon = inner.host.lexicon(&request.host_context);
+    let prepared = prepare(request, &config, &inner.limits, lexicon)?;
     let transport = Transport::connect(&config, &inner.http);
     let (sender, receiver) = mpsc::channel(FRAME_BUFFER);
     let (ready, handshake) = oneshot::channel();
@@ -169,6 +176,7 @@ fn prepare(
     request: ChatRequest,
     config: &AssistantConfig,
     limits: &Limits,
+    lexicon: Lexicon,
 ) -> Result<Prepared, TurnRefusal> {
     let invalid = |message: String| TurnRefusal::Invalid(message);
     let text = request.message.trim().to_owned();
@@ -258,6 +266,8 @@ fn prepare(
         message_id,
         text,
         context: request.context,
+        host_context: request.host_context,
+        lexicon,
     })
 }
 
@@ -516,6 +526,7 @@ impl TurnTask {
         // The host's part: memory, context, tools.
         let turn = TurnContext {
             principal: principal.clone(),
+            host_context: prepared.host_context,
             session_id: session_id.clone(),
             client_context: prepared.context,
         };
@@ -578,7 +589,7 @@ impl TurnTask {
                 active_groups: start.meta.active_groups.clone(),
                 policy: inner.policy,
                 directives: inner.directives.clone(),
-                lexicon: inner.lexicon.clone(),
+                lexicon: prepared.lexicon.clone(),
             },
             TurnChannels {
                 frames: frames.clone(),
@@ -611,7 +622,7 @@ impl TurnTask {
                 let _ = frames
                     .send(Frame::Error {
                         code: "commit_pending".to_owned(),
-                        message: inner.lexicon.commit_pending.clone(),
+                        message: prepared.lexicon.commit_pending.clone(),
                     })
                     .await;
             }
@@ -619,7 +630,7 @@ impl TurnTask {
                 let _ = frames
                     .send(Frame::Error {
                         code: "commit_failed".to_owned(),
-                        message: inner.lexicon.commit_failed.clone(),
+                        message: prepared.lexicon.commit_failed.clone(),
                     })
                     .await;
                 reason = FinishReason::Error;
@@ -671,7 +682,7 @@ async fn claim_or_create(
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string()),
         owner: principal.clone(),
-        title: derive_title(&prepared.text, &inner.lexicon),
+        title: derive_title(&prepared.text, &prepared.lexicon),
         token,
         lease: inner.lease.duration,
         message_id: prepared.message_id.clone(),

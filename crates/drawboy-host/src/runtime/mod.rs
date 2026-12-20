@@ -9,11 +9,11 @@ mod turn;
 use std::sync::Arc;
 use std::time::Duration;
 
-use drawboy::{AssistantConfig, InteractionBroker, Lexicon, SummaryDirectives, TurnPolicy};
+use drawboy::{AssistantConfig, InteractionBroker, SummaryDirectives, TurnPolicy};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::host::Host;
+use crate::host::{Host, HostContext};
 use crate::memory::MemoryService;
 use crate::principal::Principal;
 use crate::providers::{ModelChoice, ProviderService};
@@ -120,7 +120,6 @@ pub(crate) struct Inner {
     pub(crate) limits: Limits,
     pub(crate) lease: LeaseConfig,
     pub(crate) http: reqwest::Client,
-    pub(crate) lexicon: Lexicon,
     pub(crate) directives: SummaryDirectives,
     pub(crate) policy: TurnPolicy,
 }
@@ -153,14 +152,16 @@ impl Assistant {
     }
 
     /// A session as the client renders it: everything, or — `since` being a `turn_start`
-    /// position — one turn back.
+    /// position — one turn back; its words in the lexicon the host chooses by
+    /// `host_context`.
     pub async fn session(
         &self,
         principal: &Principal,
+        host_context: &HostContext,
         session_id: &str,
         since: u32,
     ) -> Result<SessionView, SessionError> {
-        sessions::read(&self.inner, principal, session_id, since).await
+        sessions::read(&self.inner, principal, host_context, session_id, since).await
     }
 
     /// Where the user message `message_id` was recorded in the session — `None` when its
@@ -374,7 +375,6 @@ impl AssistantBuilder {
         let broker = Arc::new(InteractionBroker::new());
         let turns = Arc::new(TurnRegistry::default());
         let inner = Arc::new(Inner {
-            lexicon: self.host.lexicon(),
             directives: self.host.summary_directives(),
             policy: self.host.turn_policy(),
             memory: MemoryService::new(memories, self.host.clone()),

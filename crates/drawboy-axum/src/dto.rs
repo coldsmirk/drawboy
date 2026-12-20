@@ -12,8 +12,9 @@ use drawboy::{
 };
 use drawboy_host::store::MemoryRecord;
 use drawboy_host::{
-    Attachment, ChatRequest, Compaction, ConnectionTest, ContextGauge, Limits, OfferDraft,
-    ProviderDraft, ProviderOverview, SessionCursor, SessionSummary, SessionView, Status,
+    Attachment, ChatRequest, Compaction, ConnectionTest, ContextGauge, HostContext, Limits,
+    OfferDraft, ProviderDraft, ProviderOverview, SessionCursor, SessionSummary, SessionView,
+    Status,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,12 +44,13 @@ struct AttachmentBody {
     data: String,
 }
 
-impl From<ChatBody> for ChatRequest {
-    fn from(body: ChatBody) -> Self {
+impl ChatBody {
+    /// The turn this body asks for, under what the host established of its request.
+    pub(crate) fn into_request(self, host_context: HostContext) -> ChatRequest {
         ChatRequest {
-            session_id: body.session_id,
-            message: body.message,
-            attachments: body
+            session_id: self.session_id,
+            message: self.message,
+            attachments: self
                 .attachments
                 .into_iter()
                 .map(|attachment| Attachment {
@@ -56,9 +58,10 @@ impl From<ChatBody> for ChatRequest {
                     data: attachment.data,
                 })
                 .collect(),
-            context: body.context,
-            message_id: body.message_id,
-            model: body.model,
+            context: self.context,
+            message_id: self.message_id,
+            model: self.model,
+            host_context,
         }
     }
 }
