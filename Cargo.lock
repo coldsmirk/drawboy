@@ -470,7 +470,7 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "drawboy"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "drawboy-axum"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "drawboy-evals"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "drawboy",
  "reqwest",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "drawboy-host"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "drawboy-minimal-host"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "drawboy",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "drawboy-playground-host"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "drawboy",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "drawboy-postgres"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
