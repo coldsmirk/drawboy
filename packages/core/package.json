@@ -1,6 +1,6 @@
 {
   "name": "@coldsmirk/drawboy-core",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Framework-free client core for the drawboy assistant protocol: frame types, SSE parsing, the UiMessage reducer, a subscription-based assistant client with send reconciliation, and an admin client.",
   "keywords": [
     "drawboy",

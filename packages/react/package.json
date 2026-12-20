@@ -1,6 +1,6 @@
 {
   "name": "@coldsmirk/drawboy-react",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Mantine 9 chat UI for the drawboy assistant protocol: compound components (conversation, composer, tool cards, interaction cards) and a formed panel/drawer over @coldsmirk/drawboy-core.",
   "keywords": [
     "drawboy",
