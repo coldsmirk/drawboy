@@ -221,6 +221,9 @@ pub trait Host: Send + Sync + 'static {
     /// The words a request is answered in, chosen per request from what the host established.
     fn lexicon(&self, context: &HostContext) -> Lexicon { Lexicon::default() }
     fn turn_policy(&self) -> TurnPolicy { TurnPolicy::default() }
+    /// Each frame the turn sends, from `turn_start` to `finish`, whether or not the client still
+    /// reads — what a host's metrics of its turns and their tool calls are read from. Must not block.
+    fn observe(&self, turn: &TurnContext, frame: &Frame) {}
 }
 ```
 

@@ -71,7 +71,7 @@ pub use probe::{list_ollama_models, probe_model};
 pub use provider::{
     Missing, ModelProbe, ModelsEndpoint, ProviderKind, ProviderProfile, WindowOverride,
 };
-pub use sink::{CancelReason, ClientGone, FrameSink, TurnCancel};
+pub use sink::{CancelReason, ClientGone, FrameObserver, FrameSink, TurnCancel};
 pub use tool::{
     DEFAULT_MAX_TOOL_RUNTIME, LOAD_TOOL_GROUP, Tool, ToolContext, ToolEffect, ToolGroup, ToolSet,
 };

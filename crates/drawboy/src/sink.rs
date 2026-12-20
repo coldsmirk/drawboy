@@ -1,6 +1,7 @@
 //! The turn's two out-of-band channels: the frame sink toward the client, and the cancellation
 //! signal from the host.
 
+use std::fmt;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -16,16 +17,35 @@ use crate::transcript::InterruptReason;
 #[error("the client's stream went away")]
 pub struct ClientGone;
 
+/// What sees every frame a turn sends, as it is sent, whether or not its client still reads it:
+/// what a host tells of its turns — how each ended, the tools each called — is read here. It runs
+/// on the turn's own task, so it must not block.
+pub trait FrameObserver: Send + Sync {
+    fn observe(&self, frame: &Frame);
+}
+
 /// The frame channel toward one client stream. A send that cannot complete within the sink's
 /// timeout counts as the client being gone — for good, on every clone of the sink: a stalled
 /// reader must not hold a turn (and with it the session lease) open indefinitely, and a turn that
 /// learned its client left takes no further step, even while the reader's end still exists.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct FrameSink {
     sender: mpsc::Sender<Frame>,
     send_timeout: Duration,
     /// Fired by the first send that timed out.
     departed: CancellationToken,
+    /// Who sees each frame from the moment it is set, on every clone of the sink.
+    observer: Arc<OnceLock<Arc<dyn FrameObserver>>>,
+}
+
+impl fmt::Debug for FrameSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FrameSink")
+            .field("send_timeout", &self.send_timeout)
+            .field("departed", &self.departed.is_cancelled())
+            .field("observed", &self.observer.get().is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl FrameSink {
@@ -34,10 +54,20 @@ impl FrameSink {
             sender,
             send_timeout,
             departed: CancellationToken::new(),
+            observer: Arc::default(),
         }
     }
 
+    /// Shows every frame sent from now on — by this sink or any clone of it, whether or not the
+    /// client still reads — to `observer`. The first observer set stays; a later one is dropped.
+    pub fn observe_with(&self, observer: Arc<dyn FrameObserver>) {
+        let _ = self.observer.set(observer);
+    }
+
     pub async fn send(&self, frame: Frame) -> Result<(), ClientGone> {
+        if let Some(observer) = self.observer.get() {
+            observer.observe(&frame);
+        }
         if self.departed.is_cancelled() {
             return Err(ClientGone);
         }
@@ -152,6 +182,38 @@ mod tests {
         // A reader that comes back finds the stream over: the turn already moved on without it.
         receiver.recv().await.unwrap();
         assert_eq!(clone.send(Frame::StepEnd).await, Err(ClientGone));
+    }
+
+    /// An observer that keeps the kind of each frame it sees.
+    #[derive(Default)]
+    struct Kinds(std::sync::Mutex<Vec<&'static str>>);
+
+    impl FrameObserver for Kinds {
+        fn observe(&self, frame: &Frame) {
+            let kind = match frame {
+                Frame::StepStart => "step_start",
+                Frame::StepEnd => "step_end",
+                _ => "other",
+            };
+            self.0.lock().unwrap().push(kind);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_observer_sees_every_frame_sent_from_when_it_is_set_even_with_its_client_gone() {
+        let (sender, receiver) = mpsc::channel(4);
+        let sink = FrameSink::new(sender, Duration::from_secs(5));
+        let clone = sink.clone();
+        sink.send(Frame::StepStart).await.unwrap();
+        let kinds = Arc::new(Kinds::default());
+        clone.observe_with(kinds.clone());
+        clone.observe_with(Arc::new(Kinds::default()));
+
+        sink.send(Frame::StepEnd).await.unwrap();
+        drop(receiver);
+        assert_eq!(clone.send(Frame::StepStart).await, Err(ClientGone));
+
+        assert_eq!(*kinds.0.lock().unwrap(), ["step_end", "step_start"]);
     }
 
     #[tokio::test]

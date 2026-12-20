@@ -25,7 +25,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::host::{HostContext, TurnContext};
+use crate::host::{HostContext, HostObserver, TurnContext};
 use crate::memory::MemoryTools;
 use crate::principal::Principal;
 use crate::providers::Unchosen;
@@ -530,6 +530,10 @@ impl TurnTask {
             session_id: session_id.clone(),
             client_context: prepared.context,
         };
+        frames.observe_with(Arc::new(HostObserver::new(
+            inner.host.clone(),
+            turn.clone(),
+        )));
         let scope_key = inner.host.memory_scope_key(&turn);
         let (memory_policy, memory_block) = inner.memory.for_turn(scope_key.as_deref()).await;
         let memory_tools = MemoryTools::new(

@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use drawboy::{Lexicon, SummaryDirectives, ToolSet, TurnPolicy};
+use drawboy::{Frame, FrameObserver, Lexicon, SummaryDirectives, ToolSet, TurnPolicy};
 use serde_json::Value;
 
 use crate::memory::MemoryTools;
@@ -125,5 +125,31 @@ pub trait Host: Send + Sync + 'static {
     /// A turn's limits.
     fn turn_policy(&self) -> TurnPolicy {
         TurnPolicy::default()
+    }
+
+    /// Sees each frame `turn` sends, from its `turn_start` to its `finish`, as it is sent, whether
+    /// or not the client still reads it: what a host tells of its turns — a metric of how they
+    /// end, of the tools they call — is read here. It runs on the turn's own task, so it must not
+    /// block.
+    fn observe(&self, turn: &TurnContext, frame: &Frame) {
+        let _ = (turn, frame);
+    }
+}
+
+/// A turn's frames shown to its host's [`Host::observe`].
+pub(crate) struct HostObserver {
+    host: Arc<dyn Host>,
+    turn: TurnContext,
+}
+
+impl HostObserver {
+    pub(crate) fn new(host: Arc<dyn Host>, turn: TurnContext) -> Self {
+        Self { host, turn }
+    }
+}
+
+impl FrameObserver for HostObserver {
+    fn observe(&self, frame: &Frame) {
+        self.host.observe(&self.turn, frame);
     }
 }
