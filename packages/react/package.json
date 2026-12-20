@@ -31,6 +31,25 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./html": {
+      "source": "./src/html.tsx",
+      "types": "./dist/html.d.ts",
+      "default": "./dist/html.js"
+    },
+    "./math": {
+      "source": "./src/math.ts",
+      "types": "./dist/math.d.ts",
+      "default": "./dist/math.js"
+    },
+    "./math.css": {
+      "source": "./src/math.css",
+      "default": "./dist/math.css"
+    },
+    "./mermaid": {
+      "source": "./src/mermaid.tsx",
+      "types": "./dist/mermaid.d.ts",
+      "default": "./dist/mermaid.js"
+    },
     "./package.json": "./package.json",
     "./styles.css": {
       "source": "./src/styles.css",
@@ -86,6 +105,19 @@
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./html": {
+        "types": "./dist/html.d.ts",
+        "default": "./dist/html.js"
+      },
+      "./math": {
+        "types": "./dist/math.d.ts",
+        "default": "./dist/math.js"
+      },
+      "./math.css": "./dist/math.css",
+      "./mermaid": {
+        "types": "./dist/mermaid.d.ts",
+        "default": "./dist/mermaid.js"
       },
       "./package.json": "./package.json",
       "./styles.css": "./dist/styles.css"

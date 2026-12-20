@@ -123,8 +123,9 @@ export interface FenceProps {
 }
 
 /**
- * A per-language renderer for fenced code in assistant prose (`mermaid` and `html` ship by
- * default).
+ * A per-language renderer for fenced code in assistant prose. A fence no renderer takes is a code
+ * block; `@coldsmirk/drawboy-react/mermaid` and `@coldsmirk/drawboy-react/html` give the renderers
+ * a host opts into for diagrams and sandboxed previews.
  */
 export type FenceRenderer = (fence: FenceProps) => ReactNode;
 
@@ -132,6 +133,26 @@ export type FenceRenderer = (fence: FenceProps) => ReactNode;
  * react-markdown's own plugin-list type, re-derived so this package adds no unified dep.
  */
 export type PluggableList = NonNullable<Options["remarkPlugins"]>;
+
+/**
+ * Math in assistant prose, as `@coldsmirk/drawboy-react/math` gives it: the plugins that read a
+ * formula out of the prose, and those that render it, loaded on the first formula — prose
+ * without math never pays for them.
+ */
+export interface MarkdownMath {
+  /**
+   * The remark plugins that read formulas out of the prose.
+   */
+  remarkPlugins: PluggableList;
+  /**
+   * The rehype plugins that render formulas, once loaded; `null` before.
+   */
+  loaded: () => PluggableList | null;
+  /**
+   * Loads the rehype plugins that render formulas; a failed load may be asked again.
+   */
+  load: () => Promise<PluggableList>;
+}
 
 /**
  * How assistant prose renders.
@@ -143,6 +164,12 @@ export interface MarkdownOptions {
    * data), so each renders as a link the user may choose to open.
    */
   allowImage?: (url: string) => boolean;
+  /**
+   * Math between `$$` delimiters (`@coldsmirk/drawboy-react/math`, with its stylesheet
+   * `@coldsmirk/drawboy-react/math.css`). Left out, a formula stays its source: nothing renders
+   * it, and nothing of a renderer or its fonts is loaded.
+   */
+  math?: MarkdownMath;
   remarkPlugins?: PluggableList;
   rehypePlugins?: PluggableList;
   /**
@@ -163,7 +190,8 @@ export interface AssistantUiConfig {
   interactionRenderers: Partial<Record<InteractionKind, InteractionRenderer>>;
   dataRenderers: Record<string, DataRenderer>;
   /**
-   * Fence renderers by language, over the defaults; `null` turns a default off.
+   * Fence renderers by language, over the default (a formula's source, with math on); `null`
+   * turns a default off.
    */
   fenceRenderers: Record<string, FenceRenderer | null>;
   markdown: MarkdownOptions;

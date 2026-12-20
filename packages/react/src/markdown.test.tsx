@@ -7,7 +7,11 @@ import "@testing-library/jest-dom/vitest";
 import { describe, expect, it } from "vitest";
 
 import { Markdown } from "./markdown";
+import { math } from "./math";
 import { fakeClient, renderWithAssistant } from "./testing";
+
+// The host opts into math, as a host of this kit does.
+const WITH_MATH = { markdown: { math } };
 
 describe("streaming markdown", () => {
   it("renders block-split prose completely", () => {
@@ -24,7 +28,8 @@ describe("streaming markdown", () => {
   it("renders display math split by a blank line as one formula", async () => {
     const { container } = renderWithAssistant(
       <Markdown text={"$$\na = 1\n\nb = 2\n$$"} />,
-      fakeClient()
+      fakeClient(),
+      WITH_MATH
     );
 
     // KaTeX loads with the first formula.
@@ -38,7 +43,8 @@ describe("streaming markdown", () => {
   it("reads single dollars as currency, not math", () => {
     const { container } = renderWithAssistant(
       <Markdown text="The fee is between $5 and $10." />,
-      fakeClient()
+      fakeClient(),
+      WITH_MATH
     );
 
     expect(container.textContent).toContain("between $5 and $10");
@@ -48,11 +54,35 @@ describe("streaming markdown", () => {
   it("renders inline $$ math through KaTeX", async () => {
     const { container } = renderWithAssistant(
       <Markdown text="能量守恒：$$E = mc^2$$。" />,
-      fakeClient()
+      fakeClient(),
+      WITH_MATH
     );
 
     expect(await screen.findByText((_content, element) => element?.classList.contains("katex") ?? false)).toBeInTheDocument();
     expect(container.textContent).toContain("能量守恒");
+  });
+
+  it("keeps a formula as its source where the host offers no math", () => {
+    const { container } = renderWithAssistant(
+      <Markdown text={"能量守恒：$$E = mc^2$$。\n\n```math\na = 1\n```"} />,
+      fakeClient()
+    );
+
+    expect(container.textContent).toContain("$$E = mc^2$$");
+    expect(container.querySelector(".katex")).toBeNull();
+    expect(container.querySelector(".drawboy-math-source")).not.toBeNull();
+  });
+
+  it("keeps diagrams and previews as code where the host opts into neither", () => {
+    const { container } = renderWithAssistant(
+      <Markdown text={"```mermaid\ngraph TD; A-->B;\n```\n\n```html\n<p>hello</p>\n```"} />,
+      fakeClient()
+    );
+
+    expect(screen.queryByText("Rendering diagram…")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Preview (sandboxed)" })).toBeNull();
+    expect(container.textContent).toContain("graph TD; A-->B;");
+    expect(container.textContent).toContain("<p>hello</p>");
   });
 
   it("hides a bare trailing opener but keeps closers and code content", () => {

@@ -322,7 +322,7 @@ themselves, inkstone (the newest library scaffolding) wins; deviations are logge
 | package.json shape | `exports` with `source` condition, ESM-only `types`/`default`, `files: ["dist"]`, `publishConfig` stripping `source`; styles shipped as `"./styles.css"` with `sideEffects: ["*.css"]` | inkstone + nodeloom-mantine |
 | example app | Vite `8.3.4` + `@vitejs/plugin-react` `6.1.2` | heddle console |
 | list virtualization | `@tanstack/react-virtual` `^3.14.18` (the transcript) | heddle console, ledger (mantine), vef-framework-react |
-| math | `katex` on the line `rehype-katex` renders with (`^0.16`): the stylesheet the panel imports must be the renderer's own, so the two move together | — |
+| math | `katex` on the line `rehype-katex` renders with (`^0.16`): the stylesheet `math.css` imports must be the renderer's own, so the two move together | — |
 
 ## 8. Naming ledger
 
@@ -361,7 +361,8 @@ heddle**.
 | `createAssistantClient` / `createAdminClient` | one client with admin methods (v1) | The admin client talks to the operator mount; a chat client never holds operator capability. |
 | client `status: "observing"` | a `turn_still_running` notice (v1) | A turn the server runs without this view's stream is a state the view is in (sends queue, stop works), not a message. |
 | `useAssistantSelector` | only `useAssistantState` | A component subscribes to the slice it reads; whole-state subscription re-rendered every component per token. |
-| `fenceRenderers` | hard-wired mermaid/math | Fenced code renders through a registry (mermaid, sandboxed html, math source by default; a host adds or turns off languages). |
+| `fenceRenderers` | hard-wired mermaid/math | Fenced code renders through a registry (a formula's source by default; a host adds or turns off languages). |
+| entries `/mermaid`, `/html`, `/math` (`mermaid`, `html`, `math`) | renderers shipped on by default, a host turning each off with `null`; packages of their own (`@streamdown/mermaid`, `@streamdown/math`) | What executes or fetches as it renders is opted into, as Streamdown's plugins are: a renderer a host reaches from the main entry is bundled whether or not it is turned off, and math's stylesheet brings its fonts, which a host under a strict Content-Security-Policy refuses. Entries of one package keep one version and one release; a new package's first publish waits on its owner's own sign-in. |
 | `Conversation` (the virtualized transcript) | `Conversation` (scroll container) + `MessageList` (content) | Virtualization makes the scroll container and the list one concern: the virtualizer needs the scroll element, owns the follow-to-bottom, and measures every message — split across two components, both followed the tail and fought over it. |
 | `AssistantDevtools` / `subscribeFrames` / `readSession` | `DevtoolsPanel`, `FrameInspector`; an `onFrame` adapter option | The devtools are one more compound over the same client: the frame log is a subscription (attached by whatever mounts it, no host wiring), and the parity check reads the server's record past the session cache, as reconciliation does. |
 | `handedBack` / `takeHandedBack` | `cancel()` resolving to the withdrawn queue; an `onHandBack` adapter callback | Messages come back to the user from four places (a stop's withdrawn queue, a direct or a queued send rolled back, a view left with a queue); one state field the composer drains covers all four, at once and in order — a promise covered one, late. |
@@ -517,7 +518,8 @@ demand, not in CI; their own tests script a mock and run offline.
 
 **Markdown is untrusted.** Model output can be prompt-injected: remote images never load unless
 the host allows them, links open in a new tab without the opener or the referrer, single-dollar
-math is off (currency), and HTML runs only on request, sandboxed (an opaque origin under a CSP
+math is off (currency) — math itself, diagrams and previews only where the host opts into them —
+and HTML runs only on request, sandboxed (an opaque origin under a CSP
 that forbids fetching). That CSP cannot forbid the preview's frame navigating itself, so the
 panel shows only the preview's own document: its first script, gone before the snippet runs,
 posts a per-preview nonce on load; the frame stays hidden until a load is matched by it, and a

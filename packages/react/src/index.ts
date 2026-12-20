@@ -17,6 +17,7 @@ export type {
   FenceRenderer,
   InteractionCardProps,
   InteractionRenderer,
+  MarkdownMath,
   MarkdownOptions,
   PluggableList,
   ToolFace,
@@ -35,7 +36,6 @@ export { ContextGauge } from "./context-gauge";
 export type { ConversationProps } from "./conversation";
 export { Conversation } from "./conversation";
 export { AssistantDevtools } from "./devtools";
-export { HtmlBlock } from "./html-block";
 export type { ImageAttachment } from "./image";
 export {
   dataUrlBytes,
@@ -53,7 +53,6 @@ export type { AssistantLocale } from "./locales";
 export { en, locales, zhCN } from "./locales";
 export type { MarkdownProps } from "./markdown";
 export { Markdown } from "./markdown";
-export { MermaidBlock } from "./mermaid-block";
 export type { MessagePartProps, MessageProps } from "./message";
 export { Message, MessagePart } from "./message";
 export type { ModelPickerProps } from "./model-picker";

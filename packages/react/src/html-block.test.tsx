@@ -4,8 +4,12 @@ import "@testing-library/jest-dom/vitest";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { html } from "./html";
 import { Markdown } from "./markdown";
 import { fakeClient, renderWithAssistant } from "./testing";
+
+// The host opts into the html renderer, as a host of this kit does.
+const WITH_PREVIEWS = { fenceRenderers: { html } };
 
 const NAVIGATED = "The preview tried to open another page and was closed.";
 
@@ -14,7 +18,7 @@ const NAVIGATED = "The preview tried to open another page and was closed.";
  * about:blank — it runs no srcdoc): that load stands for the preview document's own.
  */
 function openPreview() {
-  const view = renderWithAssistant(<Markdown text={"```html\n<p>hello</p>\n```"} />, fakeClient());
+  const view = renderWithAssistant(<Markdown text={"```html\n<p>hello</p>\n```"} />, fakeClient(), WITH_PREVIEWS);
 
   fireEvent.click(screen.getByRole("button", { name: "Preview (sandboxed)" }));
 
@@ -52,7 +56,8 @@ describe("the HTML preview", () => {
   it("runs only on request, sandboxed under a policy that refuses every fetch", () => {
     const { container } = renderWithAssistant(
       <Markdown text={"```html\n<p>hello</p>\n```"} />,
-      fakeClient()
+      fakeClient(),
+      WITH_PREVIEWS
     );
 
     expect(container.querySelector("iframe")).toBeNull();

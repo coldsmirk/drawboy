@@ -4,10 +4,13 @@
 // recording; the switch only shows them).
 
 import type { Transport } from "@coldsmirk/drawboy-core";
-import type { ToolFace } from "@coldsmirk/drawboy-react";
+import type { FenceRenderer, MarkdownOptions, ToolFace } from "@coldsmirk/drawboy-react";
 
 import { createAdminClient, createAssistantClient } from "@coldsmirk/drawboy-core";
 import { AssistantDevtools, AssistantPanel, AssistantProvider, locales } from "@coldsmirk/drawboy-react";
+import { html } from "@coldsmirk/drawboy-react/html";
+import { math } from "@coldsmirk/drawboy-react/math";
+import { mermaid } from "@coldsmirk/drawboy-react/mermaid";
 import {
   ActionIcon,
   Group,
@@ -22,6 +25,10 @@ import {
 import { useEffect, useState } from "react";
 
 import { metricsRenderer, noteStatsRenderer } from "./renderers";
+
+// The playground shows every renderer the kit offers: diagrams, sandboxed previews and math.
+const FENCE_RENDERERS: Record<string, FenceRenderer> = { mermaid, html };
+const MARKDOWN: MarkdownOptions = { math };
 
 // A transport owns its mount's base URL (the Vite proxy forwards /assistant to the playground
 // host) and would own auth headers in a real deployment. The playground's user is its operator:
@@ -134,7 +141,9 @@ export function App() {
     <AssistantProvider
       client={client}
       dataRenderers={DATA_RENDERERS}
+      fenceRenderers={FENCE_RENDERERS}
       locale={locales[localeId]}
+      markdown={MARKDOWN}
       tools={TOOLS[localeId]}
     >
       <div className="playground-shell">

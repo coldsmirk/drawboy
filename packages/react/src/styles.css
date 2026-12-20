@@ -4,11 +4,9 @@
  * looks native inside any Mantine theme out of the box; hosts retheme by setting the
  * `--drawboy-*` variables on a container, never by fighting selectors.
  *
- * KaTeX's stylesheet comes along (its version is the renderer's; its fonts load only when a
- * formula renders).
+ * Math brings a stylesheet of its own, `@coldsmirk/drawboy-react/math.css`, imported beside this
+ * one by a host that opts into math.
  */
-
-@import url("katex/dist/katex.min.css");
 
 .drawboy-panel {
   display: flex;
@@ -233,18 +231,7 @@
   color: var(--drawboy-muted, var(--mantine-color-dimmed));
 }
 
-/* KaTeX block formulas pan horizontally (in their ScrollArea) in narrow panels instead of
-   bursting the column. */
-.drawboy-markdown .drawboy-math-display {
-  margin: 0.5em 0;
-}
-
-.drawboy-markdown .katex-display {
-  padding: 0.2em 0;
-  margin: 0;
-}
-
-/* A formula's source, until KaTeX has loaded. */
+/* A formula's source, until its renderer has loaded. */
 .drawboy-math-source {
   margin: 0.5em 0;
   font-family: var(--mantine-font-family-monospace);

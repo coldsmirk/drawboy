@@ -10,6 +10,7 @@ import { App } from "./app";
 import "@mantine/core/styles.css";
 import "@mantine/code-highlight/styles.css";
 import "@coldsmirk/drawboy-react/styles.css";
+import "@coldsmirk/drawboy-react/math.css";
 import "./app.css";
 
 async function loadShiki() {

@@ -1,11 +1,10 @@
 // Assistant prose as rendered markdown: react-markdown + GFM, fenced code through the fence
-// registry (```mermaid diagrams and ```html previews by default, anything else through
-// CodeBlock), math between $$ delimiters through KaTeX — loaded on the first formula — and wide
-// tables panned inside a ScrollArea. Model output is untrusted, so the rendering carries a URL
-// policy: links open in a new tab without the opener or the referrer, and an image loads only
-// where the host allows it (a remote image in model prose is a zero-click exfiltration channel);
-// the rest render as links the user may choose to open. Single-dollar math is off: `$5 to $10`
-// is currency, not a formula.
+// registry (the renderers a host opts into — diagrams, previews — anything else through
+// CodeBlock), math where the host opts into it — its renderer loaded on the first formula — and
+// wide tables panned inside a ScrollArea. Model output is untrusted, so the rendering carries a
+// URL policy: links open in a new tab without the opener or the referrer, and an image loads
+// only where the host allows it (a remote image in model prose is a zero-click exfiltration
+// channel); the rest render as links the user may choose to open.
 //
 // Streaming is handled in two layers (streamdown's architecture, on react-markdown): the text
 // is self-healed with remend while live (no naked `**` mid-bold, no half-typed links), then
@@ -16,7 +15,8 @@ import type { ComponentProps, ReactNode } from "react";
 import type { Components, ExtraProps } from "react-markdown";
 import type { RemendHandler, RemendOptions } from "remend";
 
-import type { FenceProps, FenceRenderer, PluggableList } from "./context";
+import type { FenceProps, FenceRenderer, MarkdownMath, PluggableList } from "./context";
+import type { HastNode } from "./hast";
 
 import { Anchor, ScrollArea, Typography } from "@mantine/core";
 import {
@@ -31,19 +31,15 @@ import {
 } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
 import remend, { isWithinCodeBlock } from "remend";
 
 import { RenderBoundary } from "./boundary";
 import { CodeBlock } from "./code-block";
 import { useAssistantLocale, useAssistantUi } from "./context";
-import { HtmlBlock } from "./html-block";
 import { IconPhotoOff } from "./icons";
 import { splitMarkdownBlocks } from "./markdown-blocks";
-import { MermaidBlock } from "./mermaid-block";
+import { DISPLAY_MATH } from "./math-display";
 import { ViewStateScope } from "./view-state";
-
-type Pluggable = PluggableList[number];
 
 /**
  * Marks fences inside a still-streaming message — module-level so the component overrides map
@@ -53,13 +49,11 @@ const MarkdownLiveContext = createContext(false);
 MarkdownLiveContext.displayName = "MarkdownLiveContext";
 
 /**
- * The fences the kit renders itself; a host's `fenceRenderers` entry replaces one (`null`
- * turns it off).
+ * The fence the kit renders itself; a host's `fenceRenderers` entry replaces it (`null` turns it
+ * off).
  */
 const DEFAULT_FENCES: Record<string, FenceRenderer> = {
-  mermaid: fence => <MermaidBlock live={fence.live} source={fence.code} />,
-  html: fence => <HtmlBlock code={fence.code} live={fence.live} />,
-  // Display math before KaTeX has loaded (once it has, a formula never reaches a fence).
+  // Display math before its renderer has loaded (once it has, a formula never reaches a fence).
   math: fence => <pre className="drawboy-math-source">{fence.code}</pre>
 };
 
@@ -115,11 +109,6 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
     </ScrollArea>
   );
 }
-
-/**
- * The wrapper the display-math plugin puts around a formula.
- */
-const DISPLAY_MATH = "drawboy-math-display";
 
 function MarkdownDiv({
   node: _node,
@@ -178,16 +167,6 @@ function MarkdownImage({
   );
 }
 
-/**
- * The hast shape the link policy walks.
- */
-interface HastNode {
-  type: string;
-  tagName?: string;
-  properties?: Record<string, unknown>;
-  children?: HastNode[];
-}
-
 function openLinksOutside(node: HastNode): void {
   if (node.type === "element" && node.tagName === "a") {
     const href = node.properties?.href;
@@ -216,77 +195,24 @@ function rehypeLinksOutside() {
   return openLinksOutside;
 }
 
-function isDisplayMath(node: HastNode): boolean {
-  const className = node.properties?.className;
+const NO_PLUGINS: PluggableList = [];
 
-  return node.tagName === "span" && Array.isArray(className) && className.includes("katex-display");
-}
-
-function wrapDisplayMath(node: HastNode): void {
-  if (!node.children) {
-    return;
-  }
-
-  node.children = node.children.map(child => {
-    if (isDisplayMath(child)) {
-      return {
-        type: "element",
-        tagName: "div",
-        properties: { className: DISPLAY_MATH },
-        children: [child]
-      };
-    }
-
-    wrapDisplayMath(child);
-
-    return child;
-  });
-}
-
-/**
- * A rehype plugin, after KaTeX: each display formula in a wrapper the `div` override scrolls.
- */
-function rehypeScrollDisplayMath() {
-  return wrapDisplayMath;
-}
-
-// KaTeX (and its renderer) load on the first formula: prose without math never pays for them.
-let katexLoad: Promise<Pluggable> | null = null;
-let katexPlugin: Pluggable | null = null;
-
-function loadKatex(): Promise<Pluggable> {
-  katexLoad ??= import("rehype-katex").then(
-    module => {
-      katexPlugin = module.default;
-
-      return module.default;
-    },
-    (error: unknown) => {
-      // A failed download may succeed later: do not cache the failure.
-      katexLoad = null;
-      throw error;
-    }
-  );
-
-  return katexLoad;
-}
-
-function useKatex(needed: boolean): Pluggable | null {
-  // Both the initial value and the update wrap the plugin: it is a function, which React would
-  // otherwise call as an initializer or an updater.
-  const [plugin, setPlugin] = useState<Pluggable | null>(() => katexPlugin);
+// The rendering plugins of the host's math, once loaded: they load on the first formula, so prose
+// without math never pays for them; without the host's math, nothing renders a formula.
+function useMath(math: MarkdownMath | undefined, needed: boolean): PluggableList {
+  const [rendering, setRendering] = useState<PluggableList | null>(() => math?.loaded() ?? null);
 
   useEffect(() => {
-    if (!needed || plugin !== null) {
+    if (math === undefined || !needed || rendering !== null) {
       return;
     }
 
     let current = true;
 
-    loadKatex().then(
+    math.load().then(
       loaded => {
         if (current) {
-          setPlugin(() => loaded);
+          setRendering(loaded);
         }
       },
       () => {
@@ -297,9 +223,9 @@ function useKatex(needed: boolean): Pluggable | null {
     return () => {
       current = false;
     };
-  }, [needed, plugin]);
+  }, [math, needed, rendering]);
 
-  return plugin;
+  return math === undefined || rendering === null ? NO_PLUGINS : rendering;
 }
 
 /**
@@ -320,8 +246,6 @@ export interface MarkdownProps {
   rehypePlugins?: PluggableList;
   components?: Components;
 }
-
-const NO_PLUGINS: PluggableList = [];
 
 /**
  * remend completes `**bold` once content follows, but a bare trailing `**`/`~~` whose content
@@ -385,7 +309,7 @@ export const Markdown = memo(({
 }: MarkdownProps) => {
   const { markdown } = useAssistantUi();
   const deferredText = useDeferredValue(text);
-  const katex = useKatex(MATH.test(deferredText));
+  const mathRendering = useMath(markdown.math, markdown.math !== undefined && MATH.test(deferredText));
 
   // Self-heal the streaming tail: complete unterminated bold/italic/strikethrough/inline
   // code, hide half-typed links. Settled text is complete — remend would be a no-op tax.
@@ -399,21 +323,21 @@ export const Markdown = memo(({
   const remark = useMemo(
     () => [
       remarkGfm,
-      [remarkMath, { singleDollarTextMath: false }],
+      ...markdown.math?.remarkPlugins ?? NO_PLUGINS,
       ...markdown.remarkPlugins ?? NO_PLUGINS,
       ...remarkPlugins
     ] satisfies PluggableList,
-    [markdown.remarkPlugins, remarkPlugins]
+    [markdown.math, markdown.remarkPlugins, remarkPlugins]
   );
   const rehype = useMemo(
     () => [
-      ...katex === null ? [] : [katex, rehypeScrollDisplayMath],
+      ...mathRendering,
       ...markdown.rehypePlugins ?? NO_PLUGINS,
       ...rehypePlugins,
       // Last, so links other plugins produce leave the panel too.
       rehypeLinksOutside
     ] satisfies PluggableList,
-    [katex, markdown.rehypePlugins, rehypePlugins]
+    [mathRendering, markdown.rehypePlugins, rehypePlugins]
   );
   const merged = useMemo(() => {
     return {

@@ -1,0 +1,18 @@
+/*
+ * The stylesheet of @coldsmirk/drawboy-react's math, imported beside `styles.css` by a host that
+ * opts into math (`markdown={{ math }}`): KaTeX's own stylesheet, whose version is the renderer's
+ * and whose fonts load only when a formula renders, and the panel's rules for display formulas.
+ */
+
+@import url("katex/dist/katex.min.css");
+
+/* KaTeX block formulas pan horizontally (in their ScrollArea) in narrow panels instead of
+   bursting the column. */
+.drawboy-markdown .drawboy-math-display {
+  margin: 0.5em 0;
+}
+
+.drawboy-markdown .katex-display {
+  padding: 0.2em 0;
+  margin: 0;
+}

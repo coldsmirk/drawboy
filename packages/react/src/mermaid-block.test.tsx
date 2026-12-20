@@ -5,8 +5,12 @@ import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
 
 import { Markdown } from "./markdown";
+import { mermaid } from "./mermaid";
 import { fakeClient, renderWithAssistant } from "./testing";
 import { ViewStateRoot } from "./view-state";
+
+// The host opts into the mermaid renderer, as a host of this kit does.
+const WITH_DIAGRAMS = { fenceRenderers: { mermaid } };
 
 vi.mock("mermaid", () => {
   return {
@@ -21,7 +25,8 @@ describe("mermaid fences", () => {
   it("routes ```mermaid to the diagram block, source visible while unrendered", () => {
     renderWithAssistant(
       <Markdown text={"```mermaid\ngraph TD; A-->B;\n```"} />,
-      fakeClient()
+      fakeClient(),
+      WITH_DIAGRAMS
     );
 
     expect(screen.getByText(/graph TD/)).toBeInTheDocument();
@@ -31,7 +36,8 @@ describe("mermaid fences", () => {
   it("keeps other fences on the plain code block", () => {
     renderWithAssistant(
       <Markdown text={"```js\nconsole.log(1)\n```"} />,
-      fakeClient()
+      fakeClient(),
+      WITH_DIAGRAMS
     );
 
     expect(screen.getByText(/console\.log/)).toBeInTheDocument();
@@ -42,7 +48,7 @@ describe("mermaid fences", () => {
 describe("streaming code collapse", () => {
   it("keeps a streaming fence expanded, then folds it when the message settles", () => {
     const long = `\`\`\`js\n${Array.from({ length: 20 }, (_, at) => `console.log(${at});`).join("\n")}\n\`\`\``;
-    const { rerender } = renderWithAssistant(<Markdown live text={long} />, fakeClient());
+    const { rerender } = renderWithAssistant(<Markdown live text={long} />, fakeClient(), WITH_DIAGRAMS);
 
     // Live: expanded — the overlay expand button stays hidden.
     expect(screen.getByText("Show full code")).toHaveAttribute("data-hidden", "true");
@@ -58,7 +64,8 @@ describe("settled failures", () => {
     const render = vi.mocked(mermaid.default.render);
     const { rerender } = renderWithAssistant(
       <Markdown live text={"```mermaid\ngraph TD; A-->B;\n```"} />,
-      fakeClient()
+      fakeClient(),
+      WITH_DIAGRAMS
     );
 
     // Mid-stream, the diagram renders.
@@ -77,7 +84,8 @@ describe("diagram/source toggle", () => {
   it("switches the rendered diagram to the source view and back", async () => {
     renderWithAssistant(
       <Markdown text={"```mermaid\ngraph TD; A-->B;\n```"} />,
-      fakeClient()
+      fakeClient(),
+      WITH_DIAGRAMS
     );
 
     // A settled source renders at once; the mocked mermaid resolves with an svg.
@@ -95,7 +103,7 @@ describe("the configuration lockdown", () => {
   it("renders an ordinary diagram by itself, with mermaid's secure keys extended", async () => {
     const mermaid = await import("mermaid");
 
-    renderWithAssistant(<Markdown text={"```mermaid\ngraph TD; A-->B;\n```"} />, fakeClient());
+    renderWithAssistant(<Markdown text={"```mermaid\ngraph TD; A-->B;\n```"} />, fakeClient(), WITH_DIAGRAMS);
 
     await screen.findByLabelText("View source", undefined, { timeout: 2000 });
 
@@ -128,7 +136,7 @@ describe("diagrams that load external content", () => {
     const mermaid = await import("mermaid");
     const render = vi.mocked(mermaid.default.render);
 
-    renderWithAssistant(<Markdown text={external} />, fakeClient());
+    renderWithAssistant(<Markdown text={external} />, fakeClient(), WITH_DIAGRAMS);
 
     expect(screen.getByText(/beacon/)).toBeInTheDocument();
     expect(screen.getByText("This diagram loads external content, so it renders only on request.")).toBeInTheDocument();
@@ -150,7 +158,7 @@ describe("diagrams that load external content", () => {
   });
 
   it("offers the render only once the source is finished", () => {
-    const { rerender } = renderWithAssistant(<Markdown live text={external} />, fakeClient());
+    const { rerender } = renderWithAssistant(<Markdown live text={external} />, fakeClient(), WITH_DIAGRAMS);
 
     expect(screen.getByText("This diagram loads external content, so it renders only on request.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Render diagram" })).not.toBeInTheDocument();
@@ -164,7 +172,7 @@ describe("diagrams that load external content", () => {
     const mermaid = await import("mermaid");
     const render = vi.mocked(mermaid.default.render);
     const fence = <Markdown text={external} />;
-    const { rerender } = renderWithAssistant(<ViewStateRoot>{fence}</ViewStateRoot>, fakeClient());
+    const { rerender } = renderWithAssistant(<ViewStateRoot>{fence}</ViewStateRoot>, fakeClient(), WITH_DIAGRAMS);
 
     fireEvent.click(screen.getByRole("button", { name: "Render diagram" }));
     await screen.findByLabelText("View source", undefined, { timeout: 2000 });
@@ -183,7 +191,7 @@ describe("kept renders", () => {
     const mermaid = await import("mermaid");
     const render = vi.mocked(mermaid.default.render);
     const fence = <Markdown text={"```mermaid\ngraph LR; K-->R;\n```"} />;
-    const { rerender } = renderWithAssistant(<ViewStateRoot>{fence}</ViewStateRoot>, fakeClient());
+    const { rerender } = renderWithAssistant(<ViewStateRoot>{fence}</ViewStateRoot>, fakeClient(), WITH_DIAGRAMS);
 
     await screen.findByLabelText("View source", undefined, { timeout: 2000 });
 
@@ -205,7 +213,7 @@ describe("kept renders", () => {
 
     render.mockRejectedValueOnce(new Error("parse error"));
 
-    const { rerender } = renderWithAssistant(<ViewStateRoot>{fence}</ViewStateRoot>, fakeClient());
+    const { rerender } = renderWithAssistant(<ViewStateRoot>{fence}</ViewStateRoot>, fakeClient(), WITH_DIAGRAMS);
 
     expect(await screen.findByText(/could not be rendered/, undefined, { timeout: 2000 })).toBeInTheDocument();
 
