@@ -27,7 +27,9 @@ rig = { package = "rig-core", version = "0.44", default-features = false }
 rig-reqwest = { version = "0.44", default-features = false, features = ["rustls"] }
 
 # --- runtime / server ---
-axum = "0.8.9"
+# Default features off: each crate opts into what it uses, so a host that links drawboy takes on
+# no axum feature it did not ask for.
+axum = { version = "0.8.9", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "sync"] }
 # Cancellation tokens (turn cancel, server shutdown) and the task tracker that drains turns.
 tokio-util = { version = "0.7", features = ["rt"] }

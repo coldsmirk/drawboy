@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-axum = { workspace = true }
+axum = { workspace = true, features = ["http1", "json", "tokio"] }
 drawboy = { workspace = true, features = ["mock-provider"] }
 drawboy-axum = { workspace = true }
 drawboy-host = { workspace = true, features = ["in-memory"] }

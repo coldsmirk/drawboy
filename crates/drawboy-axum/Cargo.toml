@@ -12,7 +12,8 @@ categories = ["web-programming::http-server", "asynchronous"]
 exclude.workspace = true
 
 [dependencies]
-axum = { workspace = true }
+# `tokio`: the SSE stream's keep-alive comments.
+axum = { workspace = true, features = ["json", "query", "tokio"] }
 base64 = { workspace = true }
 chrono = { workspace = true }
 drawboy = { workspace = true }
