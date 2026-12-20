@@ -142,7 +142,8 @@ impl Assistant {
 
     /// Start a turn: the first frame of the returned stream is `turn_start`, the last `finish`.
     /// Dropping the stream is the client leaving — the turn stops at its next step and still
-    /// commits.
+    /// commits. The turn runs in the span this is called in, as does every task it starts, so
+    /// what its tools and the host's hooks trace stands beneath the caller's.
     pub async fn start_turn(
         &self,
         principal: &Principal,
@@ -216,7 +217,7 @@ impl Assistant {
     }
 
     /// Fold a session's context now, between turns, for the model its next turn runs on (the
-    /// one `model` names, or the default).
+    /// one `model` names, or the default), in the span this is called in.
     pub async fn compact(
         &self,
         principal: &Principal,

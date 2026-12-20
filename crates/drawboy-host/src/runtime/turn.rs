@@ -23,6 +23,7 @@ use drawboy::{
 use futures::FutureExt;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::host::{HostContext, HostObserver, TurnContext};
@@ -164,7 +165,7 @@ pub(crate) async fn start(
         config,
         transport,
     };
-    inner.tasks.spawn(task.run(sender, ready));
+    inner.tasks.spawn(task.run(sender, ready).in_current_span());
     match handshake.await {
         Ok(Ok(())) => Ok(TurnStream { receiver }),
         Ok(Err(refusal)) => Err(refusal),
@@ -380,7 +381,7 @@ fn replay(inner: &Arc<Inner>, lease: Lease, commit: TurnCommit) {
                 }
             }
         }
-    });
+    }.in_current_span());
 }
 
 /// Release a lease without writing.
@@ -563,12 +564,15 @@ impl TurnTask {
         if let Some(held) = recovery.lock().expect("recovery poisoned").held.as_mut() {
             held.journal = Some(journal.clone());
         }
-        let heartbeat = AbortOnDrop(tokio::spawn(heartbeat(
-            inner.sessions.clone(),
-            lease.clone(),
-            inner.lease,
-            cancel.clone(),
-        )));
+        let heartbeat = AbortOnDrop(tokio::spawn(
+            heartbeat(
+                inner.sessions.clone(),
+                lease.clone(),
+                inner.lease,
+                cancel.clone(),
+            )
+            .in_current_span(),
+        ));
 
         let _ = frames
             .send(Frame::TurnStart {

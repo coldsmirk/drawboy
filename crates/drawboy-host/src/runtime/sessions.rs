@@ -7,6 +7,7 @@ use drawboy::{
     CancelReason, CompactionMode, Entry, FoldRecord, InteractionAnswer, Occupancy, RequestPurpose,
     RequestUsage, Resolution, Transport, TurnCancel, UiMessage, decode_entries, derive_ui_messages,
 };
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::host::HostContext;
@@ -212,13 +213,16 @@ pub(crate) async fn compact(
             })?;
     let transport = Transport::connect(&config, &inner.http);
     // Detached from the caller: the claim, the fold, and the commit always run to their end.
-    let task = inner.tasks.spawn(fold_session(
-        inner.clone(),
-        principal.clone(),
-        session_id.to_owned(),
-        config,
-        transport,
-    ));
+    let task = inner.tasks.spawn(
+        fold_session(
+            inner.clone(),
+            principal.clone(),
+            session_id.to_owned(),
+            config,
+            transport,
+        )
+        .in_current_span(),
+    );
     task.await.unwrap_or(Err(CompactError::Internal))
 }
 
@@ -254,12 +258,15 @@ async fn fold_session(
         }
     };
     let window = Some(config.profile.window);
-    let beat = AbortOnDrop(tokio::spawn(heartbeat(
-        inner.sessions.clone(),
-        lease.clone(),
-        inner.lease,
-        TurnCancel::new(),
-    )));
+    let beat = AbortOnDrop(tokio::spawn(
+        heartbeat(
+            inner.sessions.clone(),
+            lease.clone(),
+            inner.lease,
+            TurnCancel::new(),
+        )
+        .in_current_span(),
+    ));
     let compacted = drawboy::compact(
         &transport,
         &inner.directives,

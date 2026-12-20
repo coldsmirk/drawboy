@@ -227,6 +227,10 @@ pub trait Host: Send + Sync + 'static {
 }
 ```
 
+A turn runs in the tracing span `start_turn` was called in, as does every task it starts — its
+lease's heartbeat, a commit replayed — so a host's request span holds what the turn, its tools
+and its hooks trace.
+
 `TurnContext` gives the hooks the **trusted** principal and host context, the session id, and
 the **untrusted** client context (whatever the client sent). Tools implement `drawboy::Tool` —
 `name`, `description`, `input_schema`, `effect` (required: `ReadOnly` or `Mutating`), an optional
