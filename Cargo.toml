@@ -4,7 +4,7 @@ members = ["crates/*", "evals", "examples/minimal-host", "playground/host"]
 
 [workspace.package]
 edition = "2024"
-version = "0.2.0"
+version = "0.2.1"
 rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/coldsmirk/drawboy"
@@ -14,10 +14,10 @@ exclude = ["/tests"]
 # whole workspace upgrades in one place and versions never drift between crates.
 [workspace.dependencies]
 # --- internal crates ---
-drawboy = { version = "0.2.0", path = "crates/drawboy" }
-drawboy-host = { version = "0.2.0", path = "crates/drawboy-host" }
-drawboy-axum = { version = "0.2.0", path = "crates/drawboy-axum" }
-drawboy-postgres = { version = "0.2.0", path = "crates/drawboy-postgres" }
+drawboy = { version = "0.2.1", path = "crates/drawboy" }
+drawboy-host = { version = "0.2.1", path = "crates/drawboy-host" }
+drawboy-axum = { version = "0.2.1", path = "crates/drawboy-axum" }
+drawboy-postgres = { version = "0.2.1", path = "crates/drawboy-postgres" }
 
 # --- the LLM transport: rig-core's provider wires and one streaming completion per round. drawboy
 #     owns the tool loop and the transcript model on top of it, so hosts never import rig and no
