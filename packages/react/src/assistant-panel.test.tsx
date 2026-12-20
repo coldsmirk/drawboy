@@ -241,12 +241,12 @@ describe("AssistantPanel", () => {
 
     renderWithAssistant(<AssistantPanel />, client);
 
-    expect(await screen.findByRole("button", { name: /Context 33k \/ 131k \(25%\)/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^25% of context used \(33k \/ 131k\)/ })).toBeInTheDocument();
 
     fireEvent.click(await screen.findByRole("button", { name: /Choose a model/ }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /V4 Flash/ }));
 
-    expect(await screen.findByRole("button", { name: /Context 33k \/ 66k \(50%\)/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^50% of context used \(33k \/ 66k\)/ })).toBeInTheDocument();
   });
 
   it("gives an operator's picker the way to the default-model switcher", async () => {

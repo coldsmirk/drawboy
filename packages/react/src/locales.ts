@@ -92,6 +92,10 @@ export interface AssistantLocale {
   compactionSeams: Record<CompactionMode, string>;
   showSummary: string;
   hideSummary: string;
+  /**
+   * The gauge's name. It begins with the figure the gauge draws, `${percent}%`, outside any
+   * parenthetical, which a check of a name against its visible label leaves out (WCAG 2.5.3).
+   */
   contextGauge: (used: string, max: string, percent: number, estimated: boolean) => string;
   contextGaugeCompactHint: string;
   compactNow: string;
@@ -263,7 +267,7 @@ export const en: AssistantLocale = {
   },
   showSummary: "Show summary",
   hideSummary: "Hide summary",
-  contextGauge: (used, max, percent, estimated) => `Context ${used} / ${max} (${percent}%${estimated ? ", estimated" : ""})`,
+  contextGauge: (used, max, percent, estimated) => `${percent}% of context used (${used} / ${max}${estimated ? ", estimated" : ""})`,
   contextGaugeCompactHint: " · click to compact",
   compactNow: "Compact now",
   compactExplanation:
@@ -441,7 +445,7 @@ export const zhCN: AssistantLocale = {
   },
   showSummary: "查看摘要",
   hideSummary: "收起摘要",
-  contextGauge: (used, max, percent, estimated) => `上下文 ${used} / ${max}（${percent}%${estimated ? "，估算" : ""}）`,
+  contextGauge: (used, max, percent, estimated) => `${percent}% 上下文已用（${used} / ${max}${estimated ? "，估算" : ""}）`,
   contextGaugeCompactHint: " · 点击压缩",
   compactNow: "立即压缩",
   compactExplanation: "将较早的对话压缩为摘要，以释放上下文空间。压缩后助手仍保留关键结论。",
