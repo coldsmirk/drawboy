@@ -99,10 +99,9 @@ export function ContextGauge() {
               />
             </svg>
 
-            <span aria-hidden className="drawboy-gauge-figure">
-              {percent}
-              %
-            </span>
+            {/* One word, as the name it stands in says it: a figure split across text nodes is read
+                apart, and its name would no longer hold what the eye reads (WCAG 2.5.3). */}
+            <span aria-hidden className="drawboy-gauge-figure">{`${percent}%`}</span>
           </UnstyledButton>
         </Tooltip>
       </Popover.Target>
