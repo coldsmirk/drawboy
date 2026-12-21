@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use drawboy::{
     AssistantConfig, AssistantContent, CompactionMode, Entry, FoldRecord, Frame, FrameSink,
     History, InteractionAnswer, InteractionBroker, InteractionKind, Lexicon, NoJournal,
-    SummaryDirectives, TokenUsage, ToolOutcome, ToolSet, Transport, TurnCancel, TurnChannels,
-    TurnEnd, TurnOutcome, TurnPolicy, TurnRequest, UserContent, UserEntry, compact, run_turn,
+    SharedHttpClient, SummaryDirectives, TokenUsage, ToolOutcome, ToolSet, Transport, TurnCancel,
+    TurnChannels, TurnEnd, TurnOutcome, TurnPolicy, TurnRequest, UserContent, UserEntry, compact,
+    run_turn,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -189,7 +190,7 @@ impl Report {
 pub struct Evaluator {
     subject: AssistantConfig,
     judge: AssistantConfig,
-    http: reqwest::Client,
+    http: SharedHttpClient,
 }
 
 impl Evaluator {
@@ -197,7 +198,7 @@ impl Evaluator {
         Self {
             subject,
             judge,
-            http: reqwest::Client::new(),
+            http: SharedHttpClient::reqwest(),
         }
     }
 

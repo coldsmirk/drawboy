@@ -12,7 +12,10 @@
 use serde_json::{Value, json};
 
 use crate::config::ReasoningEffort;
-use crate::management::{ManagementError, fetch_json, optional_bearer};
+use url::Url;
+
+use crate::http_client::SharedHttpClient;
+use crate::management::{ManagementError, ManagementRequest, fetch_json};
 use crate::model::{ModelFacts, ThinkingControl};
 use crate::provider::{ModelProbe, ProviderKind};
 
@@ -22,7 +25,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Ask the provider about `model`. Providers whose API reports nothing beyond ids answer empty
 /// facts.
 pub async fn probe_model(
-    http: &reqwest::Client,
+    http: &SharedHttpClient,
     kind: ProviderKind,
     base_url: Option<&str>,
     api_key: &str,
@@ -32,29 +35,28 @@ pub async fn probe_model(
     match kind.profile().model_probe {
         ModelProbe::None => Ok(ModelFacts::default()),
         ModelProbe::AnthropicModels => {
-            let mut url = reqwest::Url::parse(&base)
+            let mut url = Url::parse(&base)
                 .map_err(|error| ManagementError::Unreachable(format!("{base}: {error}")))?;
             url.path_segments_mut()
                 .map_err(|()| ManagementError::Unreachable(format!("{base}: not a base URL")))?
                 .extend(["v1", "models", model.trim()]);
-            let request = http
-                .get(url)
+            let request = ManagementRequest::get(url)
                 .header("x-api-key", api_key)
                 .header("anthropic-version", ANTHROPIC_VERSION);
-            Ok(parse_anthropic_model(&fetch_json(request).await?))
+            Ok(parse_anthropic_model(&fetch_json(http, request).await?))
         }
         ModelProbe::OllamaShow => {
-            let request = optional_bearer(
-                http.post(format!("{base}/api/show"))
-                    .json(&json!({ "model": model.trim() })),
-                api_key,
-            );
-            Ok(parse_ollama_show(&fetch_json(request).await?))
+            let request = ManagementRequest::post_json(
+                format!("{base}/api/show"),
+                &json!({ "model": model.trim() }),
+            )
+            .optional_bearer(api_key);
+            Ok(parse_ollama_show(&fetch_json(http, request).await?))
         }
         ModelProbe::OpenAiCompatModels => {
-            let request = optional_bearer(http.get(format!("{base}/models")), api_key);
+            let request = ManagementRequest::get(format!("{base}/models")).optional_bearer(api_key);
             Ok(parse_compatible_models(
-                &fetch_json(request).await?,
+                &fetch_json(http, request).await?,
                 model.trim(),
             ))
         }
@@ -65,16 +67,13 @@ pub async fn probe_model(
 /// registered `*-cloud` models), sorted. `api_key` is the daemon's (empty: none), sent the way
 /// the chat transport sends it.
 pub async fn list_ollama_models(
-    http: &reqwest::Client,
+    http: &SharedHttpClient,
     base_url: Option<&str>,
     api_key: &str,
 ) -> Result<Vec<String>, ManagementError> {
     let base = ProviderKind::Ollama.api_base(base_url);
-    let value = fetch_json(optional_bearer(
-        http.get(format!("{base}/api/tags")),
-        api_key,
-    ))
-    .await?;
+    let request = ManagementRequest::get(format!("{base}/api/tags")).optional_bearer(api_key);
+    let value = fetch_json(http, request).await?;
     Ok(parse_tags(&value))
 }
 
@@ -362,7 +361,7 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let http = reqwest::Client::new();
+        let http = SharedHttpClient::reqwest();
         let facts = probe_model(&http, ProviderKind::Ollama, Some(&base), "secret", "qwen3")
             .await
             .unwrap();
@@ -382,7 +381,7 @@ mod tests {
     #[tokio::test]
     async fn providers_without_a_probe_report_nothing() {
         let facts = probe_model(
-            &reqwest::Client::new(),
+            &SharedHttpClient::reqwest(),
             ProviderKind::Deepseek,
             None,
             "key",

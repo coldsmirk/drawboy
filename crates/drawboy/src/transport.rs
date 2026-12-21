@@ -21,11 +21,12 @@ use rig::providers::ollama::extension::OllamaOptions;
 use rig::providers::openai::OpenAIConfig;
 use rig::providers::openai::wire::{self as openai_wire, Auth, Dialect, Quirks};
 use rig::streaming::{CompletionStream, Item, PartKind, StreamEvent};
-use rig_reqwest::ReqwestClient;
 use serde_json::{Map, Value, json};
 
 use crate::config::{AssistantConfig, ReasoningEffort};
 use crate::failure::{FailureClass, ProviderFailure};
+use crate::http_client::rig::RigHttpClient;
+use crate::http_client::{HttpError, SharedHttpClient};
 use crate::model::{ModelProfile, ThinkingControl};
 use crate::provider::ProviderKind;
 use crate::think::strip_think;
@@ -91,11 +92,11 @@ impl std::fmt::Debug for Transport {
 }
 
 impl Transport {
-    /// The model `config` names, on the shared `http` client (its pool, timeouts, and proxy
+    /// The model `config` names, on the host's `http` client (its pool, timeouts, TLS and proxy
     /// settings serve every request). Nothing is sent until a request is made: an unreachable
     /// endpoint or a refused key is a request's failure.
-    pub fn connect(config: &AssistantConfig, http: &reqwest::Client) -> Self {
-        let http = ReqwestClient::from(http.clone());
+    pub fn connect(config: &AssistantConfig, http: &SharedHttpClient) -> Self {
+        let http = RigHttpClient::from(http.clone());
         let key = config.api_key.as_str();
         let base = config.base_url.as_deref();
         let model = config.model.as_str();
@@ -704,8 +705,8 @@ pub(crate) fn classify(error: &ProviderError) -> ProviderFailure {
         ProviderError::Http(failure) => match failure.as_ref() {
             rig::http_client::Error::Instance(inner)
                 if inner
-                    .downcast_ref::<reqwest::Error>()
-                    .is_some_and(reqwest::Error::is_timeout) =>
+                    .downcast_ref::<HttpError>()
+                    .is_some_and(HttpError::is_timeout) =>
             {
                 FailureClass::Timeout
             }
@@ -736,7 +737,7 @@ pub(crate) fn classify(error: &ProviderError) -> ProviderFailure {
 pub(crate) fn classify_response(
     status: Option<u16>,
     body: &str,
-    headers: Option<&reqwest::header::HeaderMap>,
+    headers: Option<&http::HeaderMap>,
 ) -> ProviderFailure {
     let parsed = serde_json::from_str::<Value>(body).ok();
     let fields = parsed.as_ref().map(error_fields).unwrap_or_default();
@@ -1023,7 +1024,7 @@ mod tests {
 
     fn configured(kind: ProviderKind, model: &str, settings: ModelSettings) -> Transport {
         let config = AssistantConfig::resolve(kind, "key", model, None, settings);
-        Transport::connect(&config, &reqwest::Client::new())
+        Transport::connect(&config, &SharedHttpClient::reqwest())
     }
 
     fn transport(kind: ProviderKind, model: &str) -> Transport {
@@ -1341,7 +1342,7 @@ mod tests {
             FailureClass::Truncated
         );
         let rejected = classify(&ProviderError::from_http_response(
-            reqwest::StatusCode::FORBIDDEN,
+            http::StatusCode::FORBIDDEN,
             r#"{"error":{"message":"no access to this model"}}"#,
         ));
         assert_eq!(rejected.class, FailureClass::PermissionDenied);

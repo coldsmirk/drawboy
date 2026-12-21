@@ -14,17 +14,18 @@ exclude = ["/tests"]
 # whole workspace upgrades in one place and versions never drift between crates.
 [workspace.dependencies]
 # --- internal crates ---
-drawboy = { version = "0.3.2", path = "crates/drawboy" }
-drawboy-host = { version = "0.3.2", path = "crates/drawboy-host" }
+# Default features off: a member that wants the reqwest client asks for it, so a host that brings
+# its own HTTP client links no second one through the adapters.
+drawboy = { version = "0.3.2", path = "crates/drawboy", default-features = false }
+drawboy-host = { version = "0.3.2", path = "crates/drawboy-host", default-features = false }
 drawboy-axum = { version = "0.3.2", path = "crates/drawboy-axum" }
 drawboy-postgres = { version = "0.3.2", path = "crates/drawboy-postgres" }
 
 # --- the LLM transport: rig-core's provider wires and one streaming completion per round. drawboy
 #     owns the tool loop and the transcript model on top of it, so hosts never import rig and no
-#     rig type is ever persisted. rig-core carries no HTTP client of its own: rig-reqwest puts the
-#     host's reqwest client (its pool, TLS, and proxy policy) under every wire. ---
+#     rig type is ever persisted. rig-core carries no HTTP client of its own: drawboy puts the
+#     host's (its pool, TLS, and proxy policy) under every wire. ---
 rig = { package = "rig-core", version = "0.44", default-features = false }
-rig-reqwest = { version = "0.44", default-features = false, features = ["rustls"] }
 
 # --- runtime / server ---
 # Default features off: each crate opts into what it uses, so a host that links drawboy takes on
@@ -41,8 +42,14 @@ futures = "0.3"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "macros"] }
 
 # --- shared plumbing ---
-# The same major rig uses, so one HTTP/TLS stack (rustls on aws-lc-rs) serves every call.
-reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
+# The host's HTTP client seam speaks the http crate's types: a request with its whole body, an
+# answer whose body streams as `Bytes`.
+bytes = "1"
+http = "1"
+# The default host HTTP client (drawboy's `reqwest` feature), on rustls with aws-lc-rs.
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "stream"] }
+# Composing management URLs: a model id as a path segment, a listing's query.
+url = "2"
 # Tool-argument validation against each tool's declared JSON Schema. Default features off: no
 # remote `$ref` resolution (and no second HTTP stack).
 jsonschema = { version = "0.58", default-features = false }

@@ -111,9 +111,13 @@ names survive wherever the general concept is unchanged.
   drives rig's real DeepSeek wire against it. The engine's own tests script rounds in drawboy's
   terms instead (`transport::scripted`), so they never depend on rig's test doubles.
 - A provider is one of rig's wires behind `Transport::connect` (rig-core 0.44: a wire on the
-  host's reqwest client through `rig-reqwest`); rig adapts each request's history to its target
-  wire itself, so drawboy decides only which rounds replay natively. Its pre-1.0 releases
-  restructure freely — read its changelog before moving the pin.
+  host's `SharedHttpClient`, handed to rig as its `HttpClientExt` by `http_client::rig`); rig
+  adapts each request's history to its target wire itself, so drawboy decides only which rounds
+  replay natively. Its pre-1.0 releases restructure freely — read its changelog before moving the
+  pin.
+- Every HTTP call drawboy makes rides the host's `SharedHttpClient`; reqwest is the `reqwest`
+  feature's default client alone. The workspace takes `drawboy` and `drawboy-host` with default
+  features off, so a member that wants reqwest names the feature and the adapters link none.
 - `drawboy-host`'s `in-memory` feature ships real fenced-lease semantics without durability —
   fine for demos/tests, never for multi-replica deployments.
 - Interaction answers and cancels may land on any replica: resolution is local-first, then the

@@ -9,7 +9,9 @@ mod turn;
 use std::sync::Arc;
 use std::time::Duration;
 
-use drawboy::{AssistantConfig, InteractionBroker, SummaryDirectives, TurnPolicy};
+use drawboy::{
+    AssistantConfig, InteractionBroker, SharedHttpClient, SummaryDirectives, TurnPolicy,
+};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -119,7 +121,7 @@ pub(crate) struct Inner {
     pub(crate) shutdown: CancellationToken,
     pub(crate) limits: Limits,
     pub(crate) lease: LeaseConfig,
-    pub(crate) http: reqwest::Client,
+    pub(crate) http: SharedHttpClient,
     pub(crate) directives: SummaryDirectives,
     pub(crate) policy: TurnPolicy,
 }
@@ -296,7 +298,7 @@ pub struct AssistantBuilder {
     limits: Limits,
     lease: LeaseConfig,
     env: Option<AssistantConfig>,
-    http: Option<reqwest::Client>,
+    http: Option<SharedHttpClient>,
 }
 
 impl AssistantBuilder {
@@ -344,10 +346,11 @@ impl AssistantBuilder {
         self
     }
 
-    /// The HTTP client every provider call rides (its pool, proxy, and TLS settings). The
-    /// default connects within ten seconds and sets no overall timeout — a streaming reply may
-    /// legitimately run for minutes; the turn policy bounds silences instead.
-    pub fn http_client(mut self, http: reqwest::Client) -> Self {
+    /// The HTTP client every provider call rides (its pool, proxy, and TLS settings). Without
+    /// one, the `reqwest` feature's default serves ([`SharedHttpClient::reqwest`]): it connects
+    /// within ten seconds and sets no overall timeout — a streaming reply may legitimately run
+    /// for minutes; the turn policy bounds silences instead.
+    pub fn http_client(mut self, http: SharedHttpClient) -> Self {
         self.http = Some(http);
         self
     }
@@ -357,15 +360,13 @@ impl AssistantBuilder {
     ///
     /// # Panics
     ///
-    /// When a store is missing: wiring is boot code, and a missing store is a programming
-    /// error.
+    /// When a store is missing, or the HTTP client where the `reqwest` feature gives no default:
+    /// wiring is boot code, and a missing part is a programming error.
     pub fn build(self) -> Assistant {
-        let http = self.http.unwrap_or_else(|| {
-            reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .build()
-                .expect("the default HTTP client builds")
-        });
+        let http = self
+            .http
+            .or_else(default_http_client)
+            .expect("AssistantBuilder needs an HTTP client");
         let sessions = self
             .sessions
             .expect("AssistantBuilder needs a SessionStore");
@@ -415,4 +416,12 @@ async fn resync_parked(sink: RelaySink, period: Duration, shutdown: Cancellation
             () = shutdown.cancelled() => return,
         }
     }
+}
+
+/// The HTTP client a host that names none takes: reqwest's, where the feature gives one.
+fn default_http_client() -> Option<SharedHttpClient> {
+    #[cfg(feature = "reqwest")]
+    return Some(SharedHttpClient::reqwest());
+    #[cfg(not(feature = "reqwest"))]
+    return None;
 }

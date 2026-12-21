@@ -18,8 +18,9 @@ use std::time::Instant;
 
 use drawboy::{
     AssistantConfig, ManagementError, Missing, ModelFacts, ModelListing, ModelOption, ModelProbe,
-    ModelProfile, ModelSettings, ModelsEndpoint, ProviderKind, ReasoningEffort, Transport,
-    list_chat_models, list_ollama_models, probe_model, refresh_model_catalog, resolve_model,
+    ModelProfile, ModelSettings, ModelsEndpoint, ProviderKind, ReasoningEffort, SharedHttpClient,
+    Transport, list_chat_models, list_ollama_models, probe_model, refresh_model_catalog,
+    resolve_model,
 };
 
 use crate::store::{
@@ -176,14 +177,14 @@ pub struct ProviderService {
     store: Arc<dyn ProviderStore>,
     /// The environment's configuration, adopted into the store while nothing was ever saved.
     env: Option<AssistantConfig>,
-    http: reqwest::Client,
+    http: SharedHttpClient,
 }
 
 impl ProviderService {
     pub(crate) fn new(
         store: Arc<dyn ProviderStore>,
         env: Option<AssistantConfig>,
-        http: reqwest::Client,
+        http: SharedHttpClient,
     ) -> Self {
         Self { store, env, http }
     }

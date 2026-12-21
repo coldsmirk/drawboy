@@ -345,6 +345,7 @@ heddle**.
 | `FoldRecord` / `FOLD_FORMAT` | `summary` + `summary_upto` columns (v1) | A fold is an event with a position: recording it is what lets the view show the seam after reload. |
 | `Occupancy` (`tokens` + `source`) | a bare token count | Whether a gauge is the provider's report or an estimate is part of its meaning — persisted with it. |
 | `ModelFacts` / `ModelSettings` | `supplement`, per-field overrides | Facts are what the provider reports about a model (measured on save); settings are the operator's choices. Resolution order: facts > models.dev > LiteLLM exact/fuzzy > default. |
+| `HttpClient` / `SharedHttpClient` | taking a `reqwest::Client` (v0.3); exposing rig's `HttpClientExt` | Every provider call — a round, a listing, a probe, the catalog — rides the host's own client, so a host with its own HTTP stack and trust roots links no second one. The seam speaks the `http` crate's types and a closed `HttpErrorKind`, never rig's (hosts never import rig); `HttpClient` is what a host implements, as `opentelemetry-http` names it, and `SharedHttpClient` the cheap-to-clone handle, as `aws-smithy` names its own. The `reqwest` feature, on by default, gives a host that brings none `SharedHttpClient::reqwest`. |
 | `ManagementError` | reusing provider-request failures | Management calls (listings, probes) fail differently from turns (`Unreachable`, `Refused`, `Malformed`, `Unsupported`) and are shown to operators, not models. |
 | `StoreError::{Transient, Permanent}` | `StoreError(String)` (v1) | The runtime must not retry a permanent failure (a rejected value) as if the database blinked. |
 | `Relay` / `LocalRelay` | `InteractionRelay` / `NullRelay` (v1) | It now carries cancels as well as answers; `LocalRelay` says "everything is local", which is exactly its semantics. |
@@ -433,8 +434,8 @@ reads it back.
 
 **A provider is one of rig's wires.** rig-core 0.44 binds a provider's wire (OpenAI Responses,
 Chat Completions and its dialects, Anthropic Messages, Ollama's native `/api/chat`) to the host's
-reqwest client through `rig-reqwest`, and adapts every request's history to its target wire
-itself: whether a round's provider items still match the target (same API, provider, model, and —
+own HTTP client (`SharedHttpClient`), which drawboy hands it behind rig's HTTP seam, and adapts
+every request's history to its target wire itself: whether a round's provider items still match the target (same API, provider, model, and —
 where the wire binds them — the same tools and system prompt), how call ids and media must be
 spelled there. drawboy keeps the policy of which rounds are offered natively at all (the replay
 module's: the current turn, from the last tool-set change on) and persists each round's

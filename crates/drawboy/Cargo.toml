@@ -19,26 +19,31 @@ all-features = true
 # harness, and an offline dev provider for example hosts. Off by default — it drags axum into
 # the dependency graph.
 mock-provider = ["dep:axum"]
+# reqwest as the host's HTTP client (`SharedHttpClient::reqwest`), for a host that brings none of
+# its own. On by default; a host with its own client turns it off and links no reqwest.
+default = ["reqwest"]
+reqwest = ["dep:reqwest"]
 
 [dependencies]
 async-trait = { workspace = true }
+bytes = { workspace = true }
 # Retry-After HTTP dates.
 chrono = { workspace = true }
 futures = { workspace = true }
+# The host's HTTP client seam (`SharedHttpClient`): requests and answers in the http crate's types.
+http = { workspace = true }
 jsonschema = { workspace = true }
 # The provider transport: per-provider wires and one streaming completion per round, sent through
 # the host's HTTP client.
 rig = { workspace = true }
-rig-reqwest = { workspace = true }
-# The host's HTTP client; the capability probes, model listings, and the models.dev catalog
-# refresh speak plain HTTP on it too.
-reqwest = { workspace = true }
+reqwest = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
 axum = { workspace = true, optional = true, features = ["http1", "json", "tokio"] }
 
@@ -47,5 +52,5 @@ axum = { workspace = true, optional = true, features = ["http1", "json", "tokio"
 # scripted HTTP mock provider (the mock-provider feature, self-enabled below) and drive rig's real
 # wires against it.
 axum = { workspace = true, features = ["http1", "json", "tokio"] }
-drawboy = { path = ".", features = ["mock-provider"] }
+drawboy = { path = ".", features = ["mock-provider", "reqwest"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }

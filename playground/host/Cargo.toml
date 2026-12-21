@@ -12,7 +12,7 @@ publish = false
 axum = { workspace = true, features = ["http1", "json", "tokio"] }
 drawboy = { workspace = true, features = ["mock-provider"] }
 drawboy-axum = { workspace = true }
-drawboy-host = { workspace = true, features = ["in-memory"] }
+drawboy-host = { workspace = true, features = ["in-memory", "reqwest"] }
 drawboy-postgres = { workspace = true }
 futures = { workspace = true }
 serde_json = { workspace = true }

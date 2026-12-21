@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::config::ReasoningEffort;
-use crate::management::{ManagementError, fetch_text};
+use crate::http_client::SharedHttpClient;
+use crate::management::{ManagementError, ManagementRequest, fetch_text};
 use crate::provider::ProviderKind;
 use crate::usage::{PriceTier, Pricing, Rates};
 
@@ -276,7 +277,7 @@ fn effort_levels(values: &[String]) -> Vec<ReasoningEffort> {
 /// host's HTTP client. Cheap no-op when fresh; a failure keeps the current data and backs off.
 /// Call this at the top of the settings endpoints (and anywhere else that wants day-fresh model
 /// data) — never required for correctness, the embedded snapshot always serves.
-pub async fn refresh_model_catalog(http: &reqwest::Client) {
+pub async fn refresh_model_catalog(http: &SharedHttpClient) {
     if !refresh_due() {
         return;
     }
@@ -335,8 +336,8 @@ fn refresh_due() -> bool {
     true
 }
 
-async fn fetch_catalog(http: &reqwest::Client) -> Result<Catalog, ManagementError> {
-    let raw = fetch_text(http.get(SOURCE_URL).timeout(FETCH_TIMEOUT)).await?;
+async fn fetch_catalog(http: &SharedHttpClient) -> Result<Catalog, ManagementError> {
+    let raw = fetch_text(http, ManagementRequest::get(SOURCE_URL), FETCH_TIMEOUT).await?;
     parse_catalog(&raw).ok_or_else(|| {
         ManagementError::Malformed("models.dev response did not parse as a catalog".to_owned())
     })

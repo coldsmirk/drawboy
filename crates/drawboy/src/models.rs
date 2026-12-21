@@ -26,9 +26,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use serde_json::Value;
+use url::Url;
 
 use crate::catalog::{CatalogModel, catalog_lookup, catalog_models};
-use crate::management::{ManagementError, fetch_json, optional_bearer};
+use crate::http_client::SharedHttpClient;
+use crate::management::{ManagementError, ManagementRequest, fetch_json};
 use crate::model::{MODEL_WINDOWS, table_lookup};
 use crate::provider::{ModelsEndpoint, ProviderKind};
 
@@ -72,7 +74,7 @@ pub struct ModelListing {
 /// endpoint is unreachable or yields nothing usable, the models.dev catalog serves instead —
 /// the picker degrades in provenance, never to empty.
 pub async fn list_chat_models(
-    http: &reqwest::Client,
+    http: &SharedHttpClient,
     kind: ProviderKind,
     base_url: Option<&str>,
     api_key: &str,
@@ -80,8 +82,8 @@ pub async fn list_chat_models(
     let profile = kind.profile();
     if profile.requires_endpoint {
         let base = kind.api_base(base_url);
-        let value =
-            fetch_json(optional_bearer(http.get(format!("{base}/models")), api_key)).await?;
+        let request = ManagementRequest::get(format!("{base}/models")).optional_bearer(api_key);
+        let value = fetch_json(http, request).await?;
         return Ok(ModelListing {
             models: served_models(&value),
             source: "provider",
@@ -141,12 +143,12 @@ pub async fn list_chat_models(
 /// OpenAI-compatible proxies serve chat on `{base}/…` but the listing only under `/v1`, so a
 /// failed first try retries at `{base}/v1/models` (reporting the first error if both fail).
 async fn fetch_openai_compat(
-    http: &reqwest::Client,
+    http: &SharedHttpClient,
     base: &str,
     api_key: &str,
 ) -> Result<Vec<String>, ManagementError> {
     let route = |url: String| async move {
-        fetch_json(http.get(url).bearer_auth(api_key))
+        fetch_json(http, ManagementRequest::get(url).bearer(api_key))
             .await
             .map(|value| parse_ids(&value))
     };
@@ -162,22 +164,23 @@ async fn fetch_openai_compat(
 /// `GET {base}/v1/models` with `x-api-key` + `anthropic-version`, `after_id`-paginated (the
 /// chat client's base URL carries no `/v1`, so it is appended here).
 async fn fetch_anthropic(
-    http: &reqwest::Client,
+    http: &SharedHttpClient,
     base: &str,
     api_key: &str,
 ) -> Result<Vec<String>, ManagementError> {
     let mut ids = Vec::new();
     let mut after_id: Option<String> = None;
     for _ in 0..MAX_PAGES {
-        let mut request = http
-            .get(format!("{base}/v1/models"))
-            .header("x-api-key", api_key)
-            .header("anthropic-version", "2023-06-01")
-            .query(&[("limit", "1000")]);
+        let mut query = vec![("limit", "1000")];
         if let Some(after) = &after_id {
-            request = request.query(&[("after_id", after.as_str())]);
+            query.push(("after_id", after.as_str()));
         }
-        let value = fetch_json(request).await?;
+        let url = Url::parse_with_params(&format!("{base}/v1/models"), &query)
+            .map_err(|error| ManagementError::Unreachable(format!("{base}: {error}")))?;
+        let request = ManagementRequest::get(url)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01");
+        let value = fetch_json(http, request).await?;
         ids.extend(parse_ids(&value));
         if !value
             .get("has_more")
@@ -541,7 +544,7 @@ mod tests {
     async fn keyless_listing_serves_the_catalog() {
         // No API key: the picker still has data — models.dev, curated the same way. This is
         // also the degrade path when the native endpoint is unreachable.
-        let listing = list_chat_models(&reqwest::Client::new(), ProviderKind::Zai, None, "")
+        let listing = list_chat_models(&SharedHttpClient::reqwest(), ProviderKind::Zai, None, "")
             .await
             .expect("catalog");
         assert_eq!(listing.source, "catalog");

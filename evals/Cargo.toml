@@ -9,8 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-drawboy = { workspace = true }
-reqwest = { workspace = true }
+drawboy = { workspace = true, features = ["reqwest"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tracing-subscriber = { workspace = true }

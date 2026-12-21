@@ -15,6 +15,10 @@ exclude.workspace = true
 all-features = true
 
 [features]
+# reqwest as the HTTP client a host that names none takes (drawboy's `reqwest` feature). On by
+# default; a host that brings its own client turns it off.
+default = ["reqwest"]
+reqwest = ["drawboy/reqwest"]
 # In-memory port implementations: honest single-process stores for demos, tests, and hosts that
 # want no persistence.
 in-memory = []
@@ -27,7 +31,6 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 drawboy = { workspace = true }
 futures = { workspace = true }
-reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

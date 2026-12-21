@@ -8,7 +8,9 @@
 //! model-knowledge stack, and the wire protocol's [`Frame`]s and [`UiMessage`]s.
 //!
 //! rig-core is the provider transport ([`Transport`]) — one streaming completion per round — and
-//! nothing more: no rig type crosses this crate's public API, and none is ever persisted.
+//! nothing more: no rig type crosses this crate's public API, and none is ever persisted. Every
+//! provider call rides the host's own HTTP client ([`SharedHttpClient`]); the `reqwest` feature,
+//! on by default, gives one to a host that brings none.
 //!
 //! Deliberately decoupled from any web framework and any database: the host (typically through
 //! `drawboy-axum`) supplies the tools, the system prompt, the [`Lexicon`], the durable
@@ -20,6 +22,7 @@ mod config;
 mod engine;
 mod failure;
 mod frame;
+mod http_client;
 mod interact;
 mod lexicon;
 mod management;
@@ -54,6 +57,7 @@ pub use engine::{
 };
 pub use failure::{FailureClass, ProviderFailure};
 pub use frame::{AbortReason, CompactionMode, FinishReason, Frame, InteractionKind, UsageSource};
+pub use http_client::{HttpClient, HttpError, HttpErrorKind, ResponseBody, SharedHttpClient};
 pub use interact::{
     Answer, AskQuestion, InteractionAnswer, InteractionBroker, InteractionError, ParkedInteraction,
     PendingInteraction, Question, QuestionOption, Resolution,
