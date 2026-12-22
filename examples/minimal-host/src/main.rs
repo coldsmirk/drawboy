@@ -17,11 +17,13 @@ use std::time::Duration;
 use axum::routing::post;
 use axum::{Extension, Router};
 use drawboy::{
-    AskQuestion, ModelConfig, ProviderKind, Tool, ToolContext, ToolEffect, ToolError, ToolOutput,
-    ToolSet, async_trait,
+    Approval, AskQuestion, ModelConfig, ProviderKind, Tool, ToolContext, ToolEffect, ToolError,
+    ToolOutput, ToolSet, async_trait,
 };
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
-use drawboy_host::{Assistant, Host, HostRefusal, Models, Principal, TurnContext, TurnSetup};
+use drawboy_host::{
+    Assistant, Host, HostRefusal, Models, Principal, Remember, TurnContext, TurnSetup,
+};
 use serde_json::{Value, json};
 
 /// The demo domain: notes in a mutex — the point is the assistant machinery, not the storage.
@@ -104,15 +106,22 @@ struct NotesHost {
 #[async_trait]
 impl Host for NotesHost {
     async fn prepare(&self, turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
-        // No approval policy is given, so the one tool that changes something asks first.
-        let tools = ToolSet::new()
+        // A call that changes something asks first, but for remembering, which the operator can undo.
+        let mut tools = ToolSet::new()
             .tool(ListNotes {
                 notes: self.notes.clone(),
             })
             .tool(SaveNote {
                 notes: self.notes.clone(),
             })
-            .tool(AskQuestion);
+            .tool(AskQuestion)
+            .approval(|call| match call.name() {
+                Remember::NAME => Approval::NotRequired,
+                _ => Approval::by_effect(call),
+            });
+        if let Some(memory) = turn.memory_tools() {
+            tools = tools.tool(memory.remember()).tool(memory.forget());
+        }
         let setup = TurnSetup::new(
             "You are the notes assistant of a tiny demo application. Answer in the user's \
              language. Use list_notes to read, save_note to write (it asks the user first), and \
@@ -194,7 +203,7 @@ async fn main() {
 /// What a host writes, tested by itself: no server, no model, no conversation.
 #[cfg(test)]
 mod tests {
-    use drawboy::Approval;
+    use drawboy_host::MemoryTools;
 
     use super::*;
 
@@ -204,8 +213,10 @@ mod tests {
         }
     }
 
+    /// A turn of the assistant `main` builds, which keeps memory.
     fn turn() -> TurnContext {
         TurnContext::new(Principal::new("alice"), "session-1")
+            .with_memory_tools(MemoryTools::detached())
     }
 
     #[tokio::test]
@@ -236,14 +247,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_saving_a_note_asks_first() {
+    async fn a_change_asks_first_but_for_remembering() {
         let setup = host().prepare(&turn()).await.unwrap();
-        let asking: Vec<&str> = setup
-            .tools()
-            .iter()
-            .map(Tool::name)
-            .filter(|name| setup.tools().approval_for(name, &json!({})) == Some(Approval::Required))
-            .collect();
-        assert_eq!(asking, ["save_note"]);
+        let (asking, unasked): (Vec<&str>, Vec<&str>) =
+            setup.tools().iter().map(Tool::name).partition(|name| {
+                setup.tools().approval_for(name, &json!({})) == Some(Approval::Required)
+            });
+        assert_eq!(asking, ["save_note", "forget_memory"]);
+        assert_eq!(unasked, ["list_notes", "ask_question", "remember"]);
     }
 }

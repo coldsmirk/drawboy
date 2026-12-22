@@ -169,7 +169,7 @@ impl MemoryService {
         };
         let (policy, document) = self.document(scope_key.as_deref()).await;
         let tools = MemoryTools {
-            service: self.clone(),
+            service: Some(self.clone()),
             policy,
             scope_key,
             session_id: turn.session_id().to_owned(),
@@ -317,13 +317,27 @@ impl std::fmt::Debug for MemoryTools {
 /// The built-in memory tools, bound to one turn.
 #[derive(Clone)]
 pub struct MemoryTools {
-    service: MemoryService,
+    /// `None`: the tools as they are, with no memory behind them.
+    service: Option<MemoryService>,
     policy: MemorySettings,
     scope_key: Option<String>,
     session_id: String,
 }
 
 impl MemoryTools {
+    /// The tools as they are — their names, what the model is told of them, that each changes
+    /// something — with no memory behind them, for a test of what a host makes of them
+    /// ([`TurnContext::with_memory_tools`]). Called, each fails: nothing is kept, and nothing was
+    /// changed.
+    pub fn detached() -> Self {
+        Self {
+            service: None,
+            policy: MemorySettings::default(),
+            scope_key: None,
+            session_id: String::new(),
+        }
+    }
+
     /// `remember`: one durable entry, through the same validation and cap as the operator's.
     pub fn remember(&self) -> Remember {
         Remember(self.clone())
@@ -334,12 +348,14 @@ impl MemoryTools {
         ForgetMemory(self.clone())
     }
 
-    /// When the operator switched memory off, the tools say so instead of writing.
-    fn check_enabled(&self) -> Result<(), ToolError> {
-        if self.policy.enabled {
-            Ok(())
-        } else {
-            Err("memory is disabled by the operator; nothing was changed".into())
+    /// The memory a call may change, or why there is none.
+    fn service(&self) -> Result<&MemoryService, ToolError> {
+        match &self.service {
+            None => Err("no memory is kept here; nothing was changed".into()),
+            Some(_) if !self.policy.enabled => {
+                Err("memory is disabled by the operator; nothing was changed".into())
+            }
+            Some(service) => Ok(service),
         }
     }
 }
@@ -395,7 +411,7 @@ impl Tool for Remember {
 
     async fn call(&self, input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         let tools = &self.0;
-        tools.check_enabled()?;
+        let service = tools.service()?;
         // The arguments were validated against the schema.
         let kind = input["kind"].as_str().and_then(MemoryKind::parse);
         let scope = input["scope"].as_str().and_then(MemoryScope::parse);
@@ -421,8 +437,7 @@ impl Tool for Remember {
             kind,
             content: input["content"].as_str().unwrap_or_default().to_owned(),
         };
-        match tools
-            .service
+        match service
             .insert(draft, Some(tools.session_id.clone()), &tools.policy)
             .await
         {
@@ -497,9 +512,8 @@ impl Tool for ForgetMemory {
 
     async fn call(&self, input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         let tools = &self.0;
-        tools.check_enabled()?;
+        let store = &tools.service()?.store;
         let id = input["id"].as_str().unwrap_or_default().trim();
-        let store = &tools.service.store;
         let record = match store.get(id).await {
             Ok(Some(record)) => record,
             Ok(None) => return Err(NO_SUCH_ENTRY.into()),

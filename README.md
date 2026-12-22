@@ -108,8 +108,9 @@ impl Host for MyHost {
 ```
 
 What a host writes is tested by itself, with no server and no model: a tool is called with a
-`ToolContext::detached`, `prepare` is asked with a `TurnContext::new`, and what it set up is read back,
-which calls ask among it. [`examples/minimal-host`](examples/minimal-host/src/main.rs) ends with the
+`ToolContext::detached`, `prepare` is asked with a `TurnContext::new` — given the memory tools,
+`.with_memory_tools(MemoryTools::detached())`, where the assistant keeps memory — and what it set up is
+read back, which calls ask among it. [`examples/minimal-host`](examples/minimal-host/src/main.rs) ends with the
 three.
 
 Whoever reads a conversation reads all of it: every tool's arguments and answers and the model's

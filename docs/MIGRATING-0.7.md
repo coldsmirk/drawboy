@@ -202,9 +202,19 @@ denial the user's words are `reason`, where they were `user_said`; and a call wh
 it was an `error`.
 
 A tool can be called with no turn around it, by a test or by the rest of the host:
-`tool.call(input, &ToolContext::detached("call-1"))`. So can `prepare` be asked
-(`TurnContext::new(principal, session_id)`), its answer read (`setup.tools()`, `setup.system_prompt()`, …),
-and its set asked which calls ask: `setup.tools().approval_for("save_draft", &input)`.
+`tool.call(input, &ToolContext::detached("call-1"))`. So can `prepare` be asked, with a turn made by hand,
+its answer read (`setup.tools()`, `setup.system_prompt()`, …), and its set asked which calls ask:
+
+```rust
+let turn = TurnContext::new(principal, "session-1")
+    .with_memory_tools(MemoryTools::detached());        // where the assistant keeps memory
+let setup = host.prepare(&turn).await?;
+assert_eq!(setup.tools().approval_for("rename", &input), Some(Approval::Required));
+assert_eq!(setup.tools().approval_for(Remember::NAME, &input), Some(Approval::Required));
+```
+
+A turn made without them has no memory tools, so a test of its set passes over the two in silence. Called,
+a detached one fails: no memory is kept there.
 
 Questions and their options have ids, and an answer names them: `Question::new("folder", "Which
 folder?").option(QuestionOption::new("Work").with_id("work"))`, `.with_multi_select(true)` where

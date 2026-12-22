@@ -57,8 +57,9 @@ pub struct TurnContext {
 
 impl TurnContext {
     /// A turn of `principal` in the session `session_id`, about which nothing more is known: what a
-    /// host asks its own [`Host::prepare`] with, outside a conversation. It has no memory tools; an
-    /// assistant over the in-memory stores has them.
+    /// host asks its own [`Host::prepare`] with, outside a conversation. It is a turn of an assistant
+    /// that keeps no memory; one that keeps some is asked about with
+    /// [`Self::with_memory_tools`], or its test passes over the memory tools in silence.
     pub fn new(principal: Principal, session_id: impl Into<String>) -> Self {
         Self {
             principal,
@@ -88,6 +89,13 @@ impl TurnContext {
         self
     }
 
+    /// The memory tools of an assistant that keeps memory: [`MemoryTools::detached`], in a test of
+    /// what a host makes of them.
+    pub fn with_memory_tools(mut self, tools: MemoryTools) -> Self {
+        self.memory_tools = Some(tools);
+        self
+    }
+
     /// Who the turn acts for.
     pub fn principal(&self) -> &Principal {
         &self.principal
@@ -113,7 +121,8 @@ impl TurnContext {
         self.message.as_ref()
     }
 
-    /// The built-in memory tools, bound to this turn; `None` where the assistant keeps no memory.
+    /// The built-in memory tools, bound to this turn; `None` where the assistant keeps no memory —
+    /// and in a turn made outside one, until it is given some ([`Self::with_memory_tools`]).
     /// Whether the model may write durable memory is the host's decision: it adds the tools to the
     /// turn's set, or does not.
     pub fn memory_tools(&self) -> Option<&MemoryTools> {

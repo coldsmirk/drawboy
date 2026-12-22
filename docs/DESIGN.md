@@ -251,7 +251,8 @@ with; the default is by effect, so a host that lets a change run unasked says so
 
 **What a host writes, it can test by itself**, with no server and no model: a tool is called with a
 `ToolContext::detached`, which has no turn behind it; `prepare` is asked with a `TurnContext` made by
-hand, and its `TurnSetup` read; `ToolSet::iter` gives the tools of a turn, and `ToolSet::approval_for`
+hand — with `MemoryTools::detached` where the assistant keeps memory, since a set made without them
+says nothing of the two — and its `TurnSetup` read; `ToolSet::iter` gives the tools of a turn, and `ToolSet::approval_for`
 says whether a call asks — by the function the engine judges with, so a test holds what a turn does.
 
 A turn runs in the tracing span `start_turn` was called in, as does every task it starts — its
