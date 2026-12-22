@@ -726,7 +726,7 @@ pub(crate) async fn prepared_by_host(
         Ok(setup) => Ok((turn, setup)),
         Err(refusal) => {
             if let Some(error) = refusal.fault() {
-                tracing::error!(session_id = %turn.session_id, %error, "the host failed to prepare a turn");
+                tracing::error!(session_id = %turn.session_id, error, "the host failed to prepare a turn");
             }
             Err(refusal)
         }

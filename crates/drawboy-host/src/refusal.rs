@@ -14,12 +14,18 @@ use std::time::Duration;
 pub struct HostRefusal(Box<Refusal>);
 
 #[derive(Debug)]
-enum Refusal {
+struct Refusal {
+    cause: Cause,
+    /// When asking again may succeed.
+    retry_after: Option<Duration>,
+}
+
+#[derive(Debug)]
+enum Cause {
     Said {
         kind: HostRefusalKind,
         code: String,
         message: String,
-        retry_after: Option<Duration>,
     },
     Fault(Box<dyn Error + Send + Sync>),
 }
@@ -64,64 +70,81 @@ impl HostRefusal {
     /// The host failed to decide: `error`, or a text where it has none of its own. `503` over HTTP,
     /// as `host_unavailable`; the error is logged, never sent. A `?` on an error says the same.
     pub fn unavailable(error: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
-        Self(Box::new(Refusal::Fault(error.into())))
+        Self::because(Cause::Fault(error.into()))
     }
 
-    /// Say when asking again may succeed (`Retry-After` over HTTP). A fault says nothing of it.
+    /// Say when asking again may succeed (`Retry-After` over HTTP).
     pub fn with_retry_after(mut self, delay: Duration) -> Self {
-        if let Refusal::Said { retry_after, .. } = &mut *self.0 {
-            *retry_after = Some(delay);
-        }
+        self.0.retry_after = Some(delay);
         self
     }
 
     fn said(kind: HostRefusalKind, code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self(Box::new(Refusal::Said {
+        Self::because(Cause::Said {
             kind,
             code: code.into(),
             message: message.into(),
+        })
+    }
+
+    fn because(cause: Cause) -> Self {
+        Self(Box::new(Refusal {
+            cause,
             retry_after: None,
         }))
     }
 
     pub fn kind(&self) -> HostRefusalKind {
-        match &*self.0 {
-            Refusal::Said { kind, .. } => *kind,
-            Refusal::Fault(_) => HostRefusalKind::Unavailable,
+        match &self.0.cause {
+            Cause::Said { kind, .. } => *kind,
+            Cause::Fault(_) => HostRefusalKind::Unavailable,
         }
     }
 
     /// The host's code; `host_unavailable` where the host failed to decide.
     pub fn code(&self) -> &str {
-        match &*self.0 {
-            Refusal::Said { code, .. } => code,
-            Refusal::Fault(_) => "host_unavailable",
+        match &self.0.cause {
+            Cause::Said { code, .. } => code,
+            Cause::Fault(_) => "host_unavailable",
         }
     }
 
     /// The host's words; of a fault, only that there was one.
     pub fn message(&self) -> &str {
-        match &*self.0 {
-            Refusal::Said { message, .. } => message,
-            Refusal::Fault(_) => "the host could not prepare this; try again later",
+        match &self.0.cause {
+            Cause::Said { message, .. } => message,
+            Cause::Fault(_) => "the host could not prepare this; try again later",
         }
     }
 
     /// When asking again may succeed, where the host said.
     pub fn retry_after(&self) -> Option<Duration> {
-        match &*self.0 {
-            Refusal::Said { retry_after, .. } => *retry_after,
-            Refusal::Fault(_) => None,
-        }
+        self.0.retry_after
     }
 
-    /// The error a hook failed with, for the log.
-    pub(crate) fn fault(&self) -> Option<&(dyn Error + Send + Sync)> {
-        match &*self.0 {
-            Refusal::Said { .. } => None,
-            Refusal::Fault(error) => Some(&**error),
+    /// The error the host failed with, down to its cause, for the log: nobody else hears it.
+    pub(crate) fn fault(&self) -> Option<String> {
+        match &self.0.cause {
+            Cause::Said { .. } => None,
+            Cause::Fault(error) => Some(chain(&**error)),
         }
     }
+}
+
+/// An error and what caused it, each said once: one that says its source's words as its own, as a
+/// transparent error does, is not followed by them again.
+fn chain(error: &(dyn Error + 'static)) -> String {
+    let mut told = error.to_string();
+    let mut next = error.source();
+    while let Some(cause) = next {
+        let words = cause.to_string();
+        if !told.ends_with(&words) {
+            told.push_str(": ");
+            told.push_str(&words);
+        }
+        next = cause.source();
+    }
+    told
 }
 
 /// What a caller may be told of it.
@@ -157,11 +180,33 @@ mod tests {
         assert_eq!(fault.kind(), HostRefusalKind::Unavailable);
         assert_eq!(fault.code(), "host_unavailable");
         assert!(!fault.to_string().contains("db-7"));
-        assert!(fault.fault().unwrap().to_string().contains("db-7"));
+        assert!(fault.fault().unwrap().contains("db-7"));
 
         let told = HostRefusal::unavailable("the ledger has no row for this tenant");
         assert_eq!(told.kind(), HostRefusalKind::Unavailable);
-        assert!(told.fault().unwrap().to_string().contains("no row"));
-        assert_eq!(fault.with_retry_after(Duration::ZERO).retry_after(), None);
+        assert!(told.fault().unwrap().contains("no row"));
+
+        // A fault is what asking again later is most often for.
+        assert_eq!(fault.retry_after(), None);
+        let fault = fault.with_retry_after(Duration::from_secs(5));
+        assert_eq!(fault.retry_after(), Some(Duration::from_secs(5)));
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    enum ReadError {
+        #[error("the quota could not be read")]
+        Quota(#[source] Box<ReadError>),
+        #[error(transparent)]
+        Io(#[from] std::io::Error),
+    }
+
+    #[test]
+    fn a_fault_is_logged_down_to_its_cause_each_said_once() {
+        let refused = ReadError::from(std::io::Error::other("db-7.internal refused"));
+        let fault = HostRefusal::from(ReadError::Quota(Box::new(refused)));
+        assert_eq!(
+            fault.fault().as_deref(),
+            Some("the quota could not be read: db-7.internal refused")
+        );
     }
 }

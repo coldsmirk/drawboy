@@ -226,7 +226,7 @@ impl MemoryService {
         };
         scopes.check_scope(key).await.map_err(|refusal| {
             if let Some(error) = refusal.fault() {
-                tracing::error!(%error, "the host failed to judge a memory scope");
+                tracing::error!(error, "the host failed to judge a memory scope");
             }
             MemoryError::Host(refusal)
         })

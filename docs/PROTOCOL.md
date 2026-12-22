@@ -367,8 +367,9 @@ reads a log, in English — but for a host's own refusal, whose words are writte
 compaction before anything is recorded or sent, and may refuse: `422` (the client's `context` makes
 no sense to it), `403` (the caller may not), `409` (the state it keeps does not allow it), or `429`
 (done too often, or used up). Such an answer carries **the host's code, which is none of the
-above**, and the host's words; it may carry `Retry-After`, in seconds. So a client shows the
-`message` of a code it does not know as it stands. A scoped memory entry may be refused in the same
+above**, and the host's words. So a client shows the `message` of a code it does not know as it
+stands. A refusal of the host's, and its failure to decide (`503 host_unavailable`), may carry
+`Retry-After`, in seconds. A scoped memory entry may be refused in the same
 way (§7.6).
 
 ### 7.2 Chat

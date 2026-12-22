@@ -64,10 +64,21 @@ async fn a_refusal_reads_in_the_hosts_own_code_and_words() {
 
 #[tokio::test]
 async fn a_refusal_says_when_to_ask_again_in_whole_seconds() {
-    let refusal = HostRefusal::too_many_requests("quota_spent", "Used up.")
-        .with_retry_after(Duration::from_millis(1_500));
-    let (status, retry_after, _) = refused_with(Err(refusal)).await;
-    assert_eq!((status, retry_after.as_deref()), (429, Some("2")));
+    let cases = [
+        (
+            HostRefusal::too_many_requests("quota_spent", "Used up."),
+            429,
+        ),
+        (
+            HostRefusal::unavailable("the quota's database is restarting"),
+            503,
+        ),
+    ];
+    for (refusal, expected) in cases {
+        let refusal = refusal.with_retry_after(Duration::from_millis(1_500));
+        let (status, retry_after, _) = refused_with(Err(refusal)).await;
+        assert_eq!((status, retry_after.as_deref()), (expected, Some("2")));
+    }
 }
 
 #[tokio::test]
