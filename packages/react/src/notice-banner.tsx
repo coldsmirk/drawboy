@@ -1,10 +1,11 @@
-// The client's latest notice as a dismissible banner — a refused send, a failed load, an answer
+// The client's latest notice as a dismissible line — a refused send, a failed load, an answer
 // that did not go through — with what the server said beneath when it said more (in the
 // locale's words for the refusals it names by a fixed code). The formed
 // panel renders it unless the host surfaces notices itself (the client's `notify`).
 
 import { TransportError } from "@coldsmirk/drawboy-core";
-import { Alert, Text } from "@mantine/core";
+import { CloseButton } from "@mantine/core";
+import clsx from "clsx";
 
 import { useAssistant, useAssistantLocale, useAssistantSelector } from "./context";
 import { IconAlert } from "./icons";
@@ -26,27 +27,18 @@ export function NoticeBanner() {
   const detail = said === text ? null : said;
 
   return (
-    <Alert
-      withCloseButton
-      className="drawboy-notice"
-      closeButtonLabel={locale.dismiss}
-      color={notice.code === "compact_noop" ? "gray" : "yellow"}
-      data-code={notice.code}
-      icon={<IconAlert size={16} />}
-      p="xs"
-      role="status"
-      variant="light"
-      onClose={() => client.dismissNotice()}
-    >
-      <Text size="sm">{text}</Text>
+    <div className="drawboy-notice drawboy-edged" data-code={notice.code} role="status">
+      <IconAlert
+        className={clsx("drawboy-shrink0", notice.code === "compact_noop" ? "drawboy-tone-muted" : "drawboy-tone-waiting")}
+        size={16}
+      />
 
-      {detail === null
-        ? null
-        : (
-            <Text c="dimmed" size="xs">
-              {detail}
-            </Text>
-          )}
-    </Alert>
+      <span className="drawboy-turn-words">
+        {text}
+        {detail === null ? null : <span className="drawboy-call-aside">{detail}</span>}
+      </span>
+
+      <CloseButton aria-label={locale.dismiss} size="sm" onClick={() => client.dismissNotice()} />
+    </div>
   );
 }

@@ -1,0 +1,234 @@
+import { act, fireEvent, screen } from "@testing-library/react";
+
+import "@testing-library/jest-dom/vitest";
+
+import { describe, expect, it } from "vitest";
+
+import { Message } from "./message";
+import { assistantMessage, fakeClient, renderWithAssistant, STATUS, waitingApproval } from "./testing";
+
+describe("Message part routing", () => {
+  it("routes tool parts through a registered render when present", () => {
+    const client = fakeClient();
+
+    renderWithAssistant(
+      <Message
+        live={false}
+        message={assistantMessage([
+          { type: "step_start" },
+          {
+            type: "tool",
+            tool_call_id: "c1",
+            name: "special_tool",
+            input: {},
+            state: "output_available",
+            summary: "{}"
+          }
+        ])}
+      />,
+      client,
+      { tools: { special_tool: { render: part => <div data-testid="custom-tool">{part.name}</div> } } }
+    );
+
+    expect(screen.getByTestId("custom-tool")).toHaveTextContent("special_tool");
+  });
+
+  it("falls back to the call's own line when a host renderer throws", () => {
+    const client = fakeClient();
+
+    renderWithAssistant(
+      <Message
+        live={false}
+        message={assistantMessage([
+          {
+            type: "tool",
+            tool_call_id: "c1",
+            name: "fragile_tool",
+            input: {},
+            state: "output_available",
+            summary: "{}"
+          },
+          {
+            type: "data",
+            tool_call_id: "c1",
+            data_type: "chart",
+            payload: null
+          },
+          { type: "text", text: "Still here." }
+        ])}
+      />,
+      client,
+      {
+        tools: {
+          fragile_tool: {
+            render: () => {
+              throw new Error("host bug");
+            }
+          }
+        },
+        dataRenderers: {
+          chart: () => {
+            throw new Error("host bug");
+          }
+        }
+      }
+    );
+
+    // The tool shows its own line, the data part a quiet note, and the rest renders on.
+    expect(screen.getByText("fragile_tool")).toBeInTheDocument();
+    expect(screen.getByText("This part could not be displayed.")).toBeInTheDocument();
+    expect(screen.getByText("Still here.")).toBeInTheDocument();
+  });
+
+  it("renders notices from the locale, unknown codes included, and data through the sources convention", () => {
+    const client = fakeClient();
+
+    renderWithAssistant(
+      <Message
+        live={false}
+        message={assistantMessage([
+          { type: "step_start" },
+          {
+            type: "data",
+            tool_call_id: "c1",
+            data_type: "sources",
+            payload: [
+              { title: "drawboy docs", url: "https://example.com" },
+              { title: "not a link", url: "data:text/html,hi" }
+            ]
+          },
+          { type: "notice", code: "tool_timeout" },
+          { type: "notice", code: "from_the_future" as "cancelled" },
+          {
+            type: "error",
+            code: "rate_limited",
+            message: "server wording"
+          },
+          {
+            type: "error",
+            code: "commit_failed",
+            message: "The record could not be saved."
+          }
+        ])}
+      />,
+      client
+    );
+
+    expect(screen.getByText("drawboy docs")).toHaveAttribute("href", "https://example.com");
+    expect(screen.queryByText("not a link")).not.toBeInTheDocument();
+    expect(screen.getByText(/ran past its time budget/)).toBeInTheDocument();
+    expect(screen.getByText("The reply stopped (from_the_future).")).toBeInTheDocument();
+    // A provider failure speaks the UI's language; a code the locale lacks keeps the server's words.
+    expect(screen.getByText("The provider is rate limiting, so the reply stopped.")).toBeInTheDocument();
+    expect(screen.queryByText("server wording")).not.toBeInTheDocument();
+    expect(screen.getByText("The record could not be saved.")).toBeInTheDocument();
+  });
+});
+
+describe("a call that asks the user", () => {
+  it("shows its card in its own place while it waits, and one line once it is answered", async () => {
+    const client = fakeClient(waitingApproval({ title: "milk" }));
+    const asked = client.getState().messages[1]!;
+    const { rerender } = renderWithAssistant(<Message live message={asked} />, client, { tools: { save_note: { label: "Save note" } } });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Save note" }));
+    expect(client.answered).toEqual([{ approved: true }]);
+
+    rerender(
+      <Message
+        live
+        message={assistantMessage([
+          {
+            type: "tool",
+            tool_call_id: "c1",
+            name: "save_note",
+            input: { title: "milk" },
+            state: "output_available",
+            asked: "approval",
+            summary: "{}"
+          }
+        ])}
+      />
+    );
+
+    expect(screen.queryByRole("region")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { expanded: false })).toHaveTextContent("Save notemilkDone");
+  });
+
+  it("puts what the user said in declining after it, as their own words", () => {
+    const { container } = renderWithAssistant(
+      <Message
+        live={false}
+        message={assistantMessage([
+          {
+            type: "tool",
+            tool_call_id: "c1",
+            name: "save_note",
+            input: { title: "milk" },
+            state: "output_denied",
+            asked: "approval",
+            summary: "{}",
+            words: "Call it Shopping"
+          },
+          { type: "text", text: "Here it is again." }
+        ])}
+      />,
+      fakeClient()
+    );
+    const said = container.querySelector(".drawboy-user-bubble");
+
+    expect(said).toHaveTextContent("Call it Shopping");
+    expect(screen.getByText("Not done").compareDocumentPosition(said!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(said!.compareDocumentPosition(screen.getByText("Here it is again."))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+});
+
+function offer(): HTMLElement | null {
+  return screen.queryByRole("button", { name: "Ask again" });
+}
+
+describe("a turn that failed", () => {
+  const failed = assistantMessage([
+    {
+      type: "error",
+      code: "overloaded",
+      message: "server wording"
+    }
+  ]);
+
+  it("is asked again from its line, with the host's context", () => {
+    const client = fakeClient({ messages: [failed] });
+
+    renderWithAssistant(<Message live={false} message={failed} />, client, { getContext: () => "the notes page" });
+    fireEvent.click(screen.getByRole("button", { name: "Ask again" }));
+
+    expect(client.askedAgain).toBe(1);
+    expect(client.contexts).toEqual(["the notes page"]);
+  });
+
+  it("offers it only as the latest word of an idle conversation, with an assistant to ask", () => {
+    const client = fakeClient({ messages: [failed] });
+
+    renderWithAssistant(<Message live={false} message={failed} />, client);
+
+    expect(offer()).toBeInTheDocument();
+    act(() => client.setState({ status: "sending" }));
+    expect(offer()).not.toBeInTheDocument();
+    act(() => client.setState({ status: "idle", messages: [failed, assistantMessage([{ type: "text", text: "Later." }])] }));
+    expect(offer()).not.toBeInTheDocument();
+    act(() => client.setState({ messages: [failed], assistant: { ...STATUS, enabled: false } }));
+    expect(offer()).not.toBeInTheDocument();
+  });
+
+  it.each([["cancelled", false], ["tool_timeout", false], ["length", false], ["shutdown", true], ["client_gone", true]] as const)(
+    "reads a reply cut short by %s as one to ask again: %s",
+    (code, again) => {
+      const message = assistantMessage([{ type: "notice", code }]);
+
+      renderWithAssistant(<Message live={false} message={message} />, fakeClient({ messages: [message] }));
+
+      expect(offer() !== null).toBe(again);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    }
+  );
+});

@@ -121,6 +121,22 @@ export const IconCircleMinus = createIcon("circle-minus", [
   "M9 12l6 0"
 ]);
 
+export const IconCircleX = createIcon("circle-x", [
+  "M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0",
+  "M10 10l4 4m0 -4l-4 4"
+]);
+
+export const IconCircleSlash = createIcon("circle-slash", [
+  "M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0",
+  "M5.7 5.7l12.6 12.6"
+]);
+
+export const IconCircleQuestion = createIcon("circle-question", [
+  "M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0",
+  "M12 16v.01",
+  "M12 13a2 2 0 0 0 .914 -3.782a1.98 1.98 0 0 0 -2.414 .483"
+]);
+
 export const IconHistory = createIcon("history", [
   "M12 8l0 4l2 2",
   "M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"

@@ -32,17 +32,20 @@ export function App() {
   return (
     <AssistantProvider
       client={client}
+      getContext={() => { return { page: "notes-demo" }; }}
       locale={locales.zhCN}
       tools={{
-        list_notes: { label: "查询笔记" },
-        save_note: { label: "保存笔记" },
-        ask_question: { label: "向您提问" }
+        list_notes: {
+          label: "查询笔记",
+          doing: "正在查询笔记",
+          done: "查询了笔记"
+        },
+        save_note: { label: "保存笔记" }
       }}
     >
       <div className="demo-shell">
         <AssistantPanel
           admin={admin}
-          getContext={() => { return { page: "notes-demo" }; }}
           suggestions={SUGGESTIONS}
         />
       </div>

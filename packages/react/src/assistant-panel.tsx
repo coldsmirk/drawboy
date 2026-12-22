@@ -16,7 +16,6 @@ import { ContextGauge } from "./context-gauge";
 import { Conversation } from "./conversation";
 import { keepEscape } from "./escape";
 import { IconPlus, IconSparkles } from "./icons";
-import { InteractionCard } from "./interaction-cards";
 import { ModelPicker } from "./model-picker";
 import { ModelSwitcher } from "./model-switcher";
 import { NoticeBanner } from "./notice-banner";
@@ -29,9 +28,9 @@ export interface AssistantPanelProps {
    */
   suggestions?: string[];
   /**
-   * The host's per-turn context payload, captured at send time.
+   * What the composer's empty box says (by default the locale's words).
    */
-  getContext?: () => unknown;
+  placeholder?: string;
   /**
    * Rendered under the empty-state title (e.g. setup guidance when the status says disabled).
    */
@@ -59,7 +58,7 @@ export interface AssistantPanelProps {
    */
   messageActions?: (message: UiMessage) => ReactNode;
   /**
-   * Render the client's notices as a banner (the default). Turn it off when the host surfaces
+   * Render the client's notices above the composer (the default). Turn it off when the host surfaces
    * them itself through the client's `notify`.
    */
   notices?: boolean;
@@ -69,7 +68,7 @@ const NO_SUGGESTIONS: string[] = [];
 
 export function AssistantPanel({
   suggestions = NO_SUGGESTIONS,
-  getContext,
+  placeholder,
   emptyState,
   admin,
   settingsLink,
@@ -81,7 +80,6 @@ export function AssistantPanel({
   const client = useAssistant();
   const locale = useAssistantLocale();
   const hasMessages = useAssistantSelector(state => state.messages.length > 0);
-  const parked = useAssistantSelector(state => state.pendingInteraction !== null);
   // A stored conversation loading into an empty view: its welcome would flash before it.
   const loadingInto = useAssistantSelector(state => state.loadingSession && state.messages.length === 0);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -128,17 +126,16 @@ export function AssistantPanel({
                   </Text>
 
                   {emptyState}
-                  <Suggestions getContext={getContext} prompts={suggestions} />
+                  <Suggestions prompts={suggestions} />
                 </Stack>
               </div>
             )}
 
-      <Stack className="drawboy-panel-foot" data-parked={parked || undefined} gap="xs">
+      <Stack className="drawboy-panel-foot" gap="xs">
         {notices ? <NoticeBanner /> : null}
-        <InteractionCard />
 
         <Composer
-          getContext={getContext}
+          placeholder={placeholder}
           toolbar={(
             <>
               <ModelPicker onSwitchDefault={admin ? () => setSwitcherOpen(true) : undefined} />

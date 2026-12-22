@@ -1,27 +1,31 @@
-// One UiMessage rendered: user bubbles (text + image thumbs), assistant part stacks (reasoning /
-// markdown text / tool cards / data / notices / errors), and the compaction seam. Messages and
-// parts are memoized — the reducer keeps untouched ones referentially stable, so a token
-// re-renders only the part it grew — and every part renders inside a boundary: a renderer that
-// throws degrades to a fallback instead of taking the panel down. Each part is a view-state
-// scope of its own (its key), so the reader's choices inside it are kept apart from its
-// siblings'.
+// One UiMessage rendered: what the user said, the assistant's blocks (prose, the activity line,
+// calls that asked, host data, why it stopped), and the compaction seam. Messages and parts are
+// memoized — the reducer keeps untouched ones referentially stable, so a token re-renders only the
+// part it grew — and every block renders inside a boundary: a renderer that throws degrades to a
+// fallback instead of taking the panel down. Each block is a view-state scope of its own (its
+// key), so the reader's choices inside it are kept apart from its siblings'.
 
 import type { AssistantPart, UiMessage } from "@coldsmirk/drawboy-core";
 
 import type { DataPartView, DataRenderer, ToolPartView, ToolRenderer } from "./context";
+import type { TranscriptBlock } from "./transcript-blocks";
 
-import { Alert, Group, Stack, Text } from "@mantine/core";
+import { Group, Stack, Text } from "@mantine/core";
 import { memo } from "react";
 
+import { Activity } from "./activity";
 import { RenderBoundary } from "./boundary";
+import { CallLine } from "./call-line";
 import { CompactionMarker } from "./compaction-marker";
-import { useAssistantLocale, useAssistantUi } from "./context";
-import { IconAlert } from "./icons";
+import { useAssistantLocale, useAssistantSelector, useAssistantUi } from "./context";
 import { ImageThumb } from "./image-thumb";
+import { WaitingCard } from "./interaction-cards";
 import { Markdown } from "./markdown";
 import { Reasoning } from "./reasoning";
 import { Sources } from "./sources";
-import { ToolCard } from "./tool-card";
+import { blocksOf } from "./transcript-blocks";
+import { TurnLine } from "./turn-line";
+import { UserWords } from "./user-words";
 import { ViewStateScope } from "./view-state";
 
 // A host renderer, called as a component so a throw lands in the boundary around it.
@@ -43,16 +47,37 @@ function PartFailed() {
   );
 }
 
+// A call in a place of its own: its card while it waits on the user, what the host draws of it or
+// its line otherwise, and what the user said in declining it, as their own words.
+function Call({ part }: { part: ToolPartView }) {
+  const waiting = useAssistantSelector(state => state.pendingInteraction?.toolCallId === part.tool_call_id);
+  const { tools } = useAssistantUi();
+
+  if (waiting) {
+    return <WaitingCard />;
+  }
+
+  const render = tools[part.name]?.render;
+
+  return (
+    <>
+      {render
+        ? (
+            <RenderBoundary fallback={<CallLine part={part} />} resetKey={part}>
+              <HostTool part={part} render={render} />
+            </RenderBoundary>
+          )
+        : <CallLine part={part} />}
+
+      {part.words === undefined ? null : <UserWords text={[part.words]} />}
+    </>
+  );
+}
+
 function PartView({ part, live }: MessagePartProps) {
-  const locale = useAssistantLocale();
-  const { tools, dataRenderers } = useAssistantUi();
+  const { dataRenderers } = useAssistantUi();
 
   switch (part.type) {
-    case "step_start": {
-      // Round boundaries carry no ink of their own — the parts they separate do.
-      return null;
-    }
-
     case "reasoning": {
       return <Reasoning live={live} text={part.text} />;
     }
@@ -62,16 +87,7 @@ function PartView({ part, live }: MessagePartProps) {
     }
 
     case "tool": {
-      const render = tools[part.name]?.render;
-
-      // A host face that throws falls back to the default card.
-      return render
-        ? (
-            <RenderBoundary fallback={<ToolCard part={part} />} resetKey={part}>
-              <HostTool part={part} render={render} />
-            </RenderBoundary>
-          )
-        : <ToolCard part={part} />;
+      return <Call part={part} />;
     }
 
     case "data": {
@@ -87,44 +103,15 @@ function PartView({ part, live }: MessagePartProps) {
     }
 
     case "error": {
-      // A provider failure speaks the UI's language by its class; any other failure (a commit
-      // that could not land) keeps the server's own message, in the host's language.
-      const text = (locale.failureClasses as Partial<Record<string, string>>)[part.code] ?? part.message;
-
-      // A record in the transcript, not an alarm: `role="alert"` would re-announce it whenever
-      // the message remounts (the live tail announces it once, as it arrives).
-      return (
-        <Alert
-          color="red"
-          data-code={part.code}
-          icon={<IconAlert size={16} />}
-          p="xs"
-          role="note"
-          variant="light"
-        >
-          <Text size="sm">{text}</Text>
-        </Alert>
-      );
+      return <TurnLine part={part} />;
     }
 
     case "notice": {
-      const text = (locale.notices as Partial<Record<string, string>>)[part.code] ?? locale.unknownNotice(part.code);
-
-      return (
-        <Alert
-          color="yellow"
-          data-code={part.code}
-          icon={<IconAlert size={16} />}
-          p="xs"
-          role="note"
-          variant="light"
-        >
-          <Text size="sm">{text}</Text>
-        </Alert>
-      );
+      return <TurnLine part={part} />;
     }
 
     default: {
+      // Round boundaries carry no ink of their own — the parts they separate do.
       return null;
     }
   }
@@ -149,21 +136,14 @@ export const MessagePart = memo(({ part, live }: MessagePartProps) => (
 
 MessagePart.displayName = "MessagePart";
 
-// Part keys stable under insertion: a data part lands after its call, so positions shift; a
-// part's kind, its call, and its occurrence among its like do not.
-function partKeys(parts: AssistantPart[]): string[] {
-  const seen = new Map<string, number>();
-
-  return parts.map(part => {
-    const identity = part.type === "tool" || part.type === "data"
-      ? `${part.type}:${part.tool_call_id}`
-      : part.type;
-    const occurrence = seen.get(identity) ?? 0;
-
-    seen.set(identity, occurrence + 1);
-
-    return `${identity}:${occurrence}`;
-  });
+function Block({ block, live }: { block: TranscriptBlock; live: boolean }) {
+  return block.kind === "part"
+    ? <MessagePart live={live} part={block.part} />
+    : (
+        <RenderBoundary fallback={<PartFailed />} resetKey={block.steps.at(-1)?.part}>
+          <Activity live={live} steps={block.steps} />
+        </RenderBoundary>
+      );
 }
 
 export interface MessageProps {
@@ -175,7 +155,7 @@ export interface MessageProps {
 }
 
 function MessageView({ message, live }: MessageProps) {
-  const locale = useAssistantLocale();
+  const ui = useAssistantUi();
 
   if (message.role === "compaction") {
     return <CompactionMarker memo={message.memo} mode={message.mode} />;
@@ -183,45 +163,33 @@ function MessageView({ message, live }: MessageProps) {
 
   if (message.role === "user") {
     const images = message.parts.filter(part => part.type === "image");
-    const texts = message.parts.filter(part => part.type === "text");
+    const texts = message.parts.filter(part => part.type === "text").map(part => part.text);
 
     return (
-      <div className="drawboy-user-row">
-        <div className="drawboy-user-bubble">
-          {images.length > 0
-            ? (
-                <Group gap={6} justify="flex-end" mb={texts.length > 0 ? 6 : 0}>
-                  {images.map((image, index) => <ImageThumb key={index} alt={locale.attachmentAlt(index + 1)} src={image.src} />)}
-                </Group>
-              )
-            : null}
-
-          {texts.map((part, index) => (
-            <Text key={index} className="drawboy-user-text" size="sm">
-              {part.text}
-            </Text>
-          ))}
-        </div>
-      </div>
+      <UserWords text={texts}>
+        {images.length > 0
+          ? (
+              <Group gap={6} justify="flex-end" mb={texts.length > 0 ? 6 : 0}>
+                {images.map((image, index) => <ImageThumb key={index} alt={ui.locale.attachmentAlt(index + 1)} src={image.src} />)}
+              </Group>
+            )
+          : null}
+      </UserWords>
     );
   }
 
-  const keys = partKeys(message.parts);
+  const blocks = blocksOf(message.parts, ui);
 
   // Assistant turns render flush — the right-aligned user bubbles already give the transcript
-  // its rhythm; the live state shows at the text's growing edge. A streaming message is busy,
-  // so assistive technology announces it once it settles rather than token by token.
+  // its rhythm. A streaming message is busy, so assistive technology announces it once it settles
+  // rather than token by token.
   return (
-    <Stack aria-busy={live || undefined} className="drawboy-assistant" gap="xs">
-      {message.parts.map((part, index) => {
-        const key = keys[index]!;
-
-        return (
-          <ViewStateScope key={key} id={key}>
-            <MessagePart live={live && index === message.parts.length - 1} part={part} />
-          </ViewStateScope>
-        );
-      })}
+    <Stack aria-busy={live || undefined} className="drawboy-assistant" gap="sm">
+      {blocks.map((block, index) => (
+        <ViewStateScope key={block.key} id={block.key}>
+          <Block block={block} live={live && index === blocks.length - 1} />
+        </ViewStateScope>
+      ))}
     </Stack>
   );
 }

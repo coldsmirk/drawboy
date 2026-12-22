@@ -80,6 +80,14 @@ export interface FakeClient extends AssistantClient {
   setState: (patch: Partial<AssistantClientState>) => void;
   answered: InteractionAnswer[];
   sent: string[];
+  /**
+   * The context each send, and each question asked again, went out with.
+   */
+  contexts: unknown[];
+  /**
+   * How many times the latest question was asked again.
+   */
+  askedAgain: number;
   opened: string[];
   deleted: string[];
   /**
@@ -112,6 +120,8 @@ export function fakeClient(initial: Partial<AssistantClientState> = {}, status: 
   const client: FakeClient = {
     answered: [],
     sent: [],
+    contexts: [],
+    askedAgain: 0,
     opened: [],
     deleted: [],
     sessionPages: [],
@@ -125,10 +135,29 @@ export function fakeClient(initial: Partial<AssistantClientState> = {}, status: 
       };
     },
     setState,
-    send: text => {
+    send: (text, options) => {
       client.sent.push(text);
+      client.contexts.push(options?.context);
 
       return Promise.resolve("completed");
+    },
+    askAgain: context => {
+      client.askedAgain += 1;
+      client.contexts.push(context);
+
+      return Promise.resolve("completed");
+    },
+    fillDraft: text => {
+      setState({
+        handedBack: [
+          ...state.handedBack,
+          {
+            id: text,
+            text,
+            options: {}
+          }
+        ]
+      });
     },
     dequeue: id => {
       setState({ queue: state.queue.filter(message => message.id !== id) });
@@ -228,4 +257,35 @@ export function renderWithAssistant(
 
 export function assistantMessage(parts: Extract<UiMessage, { role: "assistant" }>["parts"]): UiMessage {
   return { role: "assistant", parts };
+}
+
+/**
+ * An approval that waits, at its call: the client's state while it does.
+ */
+export function waitingApproval(input: unknown, name = "save_note"): Partial<AssistantClientState> {
+  return {
+    sessionId: "s1",
+    status: "streaming",
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "save it" }] },
+      assistantMessage([
+        { type: "step_start" },
+        {
+          type: "tool",
+          tool_call_id: "c1",
+          name,
+          input,
+          state: "approval_requested",
+          asked: "approval"
+        }
+      ])
+    ],
+    pendingInteraction: {
+      id: "i1",
+      toolCallId: "c1",
+      kind: "approval",
+      name,
+      payload: input
+    }
+  };
 }

@@ -10,6 +10,7 @@ import type {
   AssistantNoticeCode,
   CompactionMode,
   FailureClass,
+  InteractionKind,
   NoticeCode,
   ToolState
 } from "@coldsmirk/drawboy-core";
@@ -35,7 +36,10 @@ export interface AssistantLocale {
   loadingSession: string;
   emptyDescription: string;
   composerPlaceholder: string;
-  composerPlaceholderWithImages: string;
+  /**
+   * The composer's placeholder while an approval waits: words sent answer it.
+   */
+  composerPlaceholderApproval: string;
   /**
    * The composer's placeholder while the assistant is off (it takes no input then).
    */
@@ -45,6 +49,10 @@ export interface AssistantLocale {
    * The send button while a reply runs: the message waits for it.
    */
   queueSend: string;
+  /**
+   * The send button while an approval waits: the words decline it, and say what to do instead.
+   */
+  sendAnswer: string;
   stop: string;
   stopping: string;
   queuedLabel: string;
@@ -61,7 +69,6 @@ export interface AssistantLocale {
   attachmentAlt: (ordinal: number) => string;
   thinking: string;
   reasoningLabel: string;
-  waitingLabel: string;
   /**
    * The provider hiccup a running reply waits out.
    */
@@ -75,12 +82,42 @@ export interface AssistantLocale {
    * connection broke while it ran on).
    */
   observing: string;
+  /**
+   * How a call stands, on its line: what came of an act the user approved or declined, and of a
+   * call that did not succeed.
+   */
   toolStates: Record<ToolState, string>;
+  /**
+   * A question the user answered, on its line.
+   */
+  questionAnswered: string;
+  /**
+   * Beneath the line of a call whose end was never observed: what to do about it.
+   */
+  unknownOutcome: string;
+  /**
+   * What a call is doing, where the host has no words for it: its label, under way.
+   */
+  callUnderWay: (label: string) => string;
+  /**
+   * Between what one call did and what the next did, in a line that says several.
+   */
+  callSeparator: string;
+  /**
+   * Between what a call did and what came of it.
+   */
+  foundSeparator: string;
   toolInput: string;
   toolOutput: string;
-  approvalTitle: string;
-  approvalBadge: string;
-  approvalExplanation: string;
+  /**
+   * A card that waits on the user: on the card, on the way back to it when it is out of view, and
+   * announced as it appears.
+   */
+  interactionWaiting: Record<InteractionKind, string>;
+  /**
+   * The approval card's button where the host has no label for the act (one it has names the
+   * button).
+   */
   approve: string;
   deny: string;
   questionTitle: string;
@@ -123,6 +160,14 @@ export interface AssistantLocale {
   copyMessage: string;
   copiedMessage: string;
   retryTurn: string;
+  /**
+   * Asks the question of a failed turn again.
+   */
+  askAgain: string;
+  /**
+   * A turn the provider failed, by its cause (a {@link AssistantLocale.failureClasses} entry).
+   */
+  turnFailed: (cause: string) => string;
   codeCopy: string;
   codeCopied: string;
   codeExpand: string;
@@ -176,10 +221,11 @@ export interface AssistantLocale {
    */
   serverErrors: Partial<Record<string, string>>;
   /**
-   * Display names for the kit's built-in tools (ask_question, load_tool_group, remember,
-   * forget_memory) — the fallback when the host's `tools` registry has no label for the name.
+   * The kit's built-in tools (ask_question, load_tool_group, remember, forget_memory) where the
+   * host's `tools` registry has no label for the name: the act, what a call is doing, and what it
+   * did.
    */
-  builtinToolLabels: Record<string, string>;
+  builtinTools: Record<string, { label: string; doing: string; done: string }>;
 }
 
 export const en: AssistantLocale = {
@@ -196,12 +242,12 @@ export const en: AssistantLocale = {
   emptyTitle: "How can I help?",
   loadingSession: "Loading the conversation…",
   emptyDescription: "Ask anything — tools run with your approval.",
-  composerPlaceholder: "Ask something… (Enter to send, Shift+Enter for a new line)",
-  composerPlaceholderWithImages:
-    "Ask something… (Enter to send, Shift+Enter for a new line; paste or drop images)",
+  composerPlaceholder: "Ask a question, or say what to do",
+  composerPlaceholderApproval: "To change it, say what you want instead",
   composerPlaceholderOff: "The assistant is off.",
   send: "Send",
   queueSend: "Send when this reply ends",
+  sendAnswer: "Decline, and say this instead",
   stop: "Stop generating",
   stopping: "Stopping…",
   queuedLabel: "Queued",
@@ -218,7 +264,6 @@ export const en: AssistantLocale = {
   attachmentAlt: ordinal => `Attachment ${ordinal}`,
   thinking: "Thinking…",
   reasoningLabel: "Reasoning",
-  waitingLabel: "Thinking…",
   retrying: (attempt, maxAttempts, reason) => `${reason} — retrying (${attempt}/${maxAttempts})…`,
   failureClasses: {
     context_overflow: "The conversation is too long for the model",
@@ -240,21 +285,27 @@ export const en: AssistantLocale = {
   toolStates: {
     input_streaming: "Preparing",
     input_available: "Running",
-    approval_requested: "Awaiting approval",
-    approval_responded: "Approved",
+    approval_requested: "Waiting for you",
+    approval_responded: "Running",
     output_available: "Done",
     output_error: "Failed",
-    output_denied: "Denied",
-    interrupted: "Interrupted"
+    output_denied: "Not done",
+    output_unknown: "Outcome unknown",
+    interrupted: "Not run"
   },
+  questionAnswered: "Answered",
+  unknownOutcome: "It may have taken effect. Check before trying again.",
+  callUnderWay: label => `${label}…`,
+  callSeparator: ", ",
+  foundSeparator: " · ",
   toolInput: "Input",
   toolOutput: "Result",
-  approvalTitle: "Approval required",
-  approvalBadge: "Pending",
-  approvalExplanation:
-    "The assistant wants to run this action. Approving executes it immediately; denying changes nothing.",
-  approve: "Approve",
-  deny: "Deny",
+  interactionWaiting: {
+    question: "Waiting for your answer",
+    approval: "Waiting for your confirmation"
+  },
+  approve: "Do it",
+  deny: "Don't",
   questionTitle: "The assistant needs a few answers",
   questionMultiSelectBadge: "Multiple choice",
   questionOtherOption: "Other (type your own)",
@@ -286,6 +337,8 @@ export const en: AssistantLocale = {
   copyMessage: "Copy",
   copiedMessage: "Copied",
   retryTurn: "Retry",
+  askAgain: "Ask again",
+  turnFailed: cause => `${cause}, so the reply stopped.`,
   codeCopy: "Copy code",
   codeCopied: "Copied",
   codeExpand: "Show full code",
@@ -354,11 +407,27 @@ export const en: AssistantLocale = {
     payload_too_large: "The request is too large.",
     internal: "The server failed unexpectedly."
   },
-  builtinToolLabels: {
-    ask_question: "Ask you",
-    load_tool_group: "Load tool group",
-    remember: "Remember",
-    forget_memory: "Forget memory"
+  builtinTools: {
+    ask_question: {
+      label: "Ask you",
+      doing: "Preparing a question…",
+      done: "Asked you"
+    },
+    load_tool_group: {
+      label: "Prepare tools",
+      doing: "Preparing tools…",
+      done: "Prepared tools"
+    },
+    remember: {
+      label: "Remember",
+      doing: "Remembering…",
+      done: "Remembered it"
+    },
+    forget_memory: {
+      label: "Forget",
+      doing: "Forgetting…",
+      done: "Forgot it"
+    }
   }
 };
 
@@ -376,11 +445,12 @@ export const zhCN: AssistantLocale = {
   emptyTitle: "有什么可以帮您？",
   loadingSession: "正在加载对话…",
   emptyDescription: "可随时提问，执行操作前会先征得您的确认。",
-  composerPlaceholder: "请输入问题…（Enter 发送，Shift+Enter 换行）",
-  composerPlaceholderWithImages: "请输入问题…（Enter 发送，Shift+Enter 换行，支持粘贴或拖入图片）",
+  composerPlaceholder: "提问，或让助手替您操作",
+  composerPlaceholderApproval: "想改动这次操作，直接在这里说",
   composerPlaceholderOff: "助手尚未启用。",
   send: "发送",
   queueSend: "本轮回复结束后发送",
+  sendAnswer: "不执行，按这里说的改",
   stop: "停止生成",
   stopping: "正在停止…",
   queuedLabel: "待发送",
@@ -397,7 +467,6 @@ export const zhCN: AssistantLocale = {
   attachmentAlt: ordinal => `附件 ${ordinal}`,
   thinking: "正在思考…",
   reasoningLabel: "思考过程",
-  waitingLabel: "正在思考…",
   retrying: (attempt, maxAttempts, reason) => `${reason}，正在重试（${attempt}/${maxAttempts}）…`,
   failureClasses: {
     context_overflow: "对话超出模型的上下文长度",
@@ -418,21 +487,28 @@ export const zhCN: AssistantLocale = {
   observing: "本对话有一轮回复正在进行，完成后将显示在此处。",
   toolStates: {
     input_streaming: "准备中",
-    input_available: "执行中",
-    approval_requested: "待批准",
-    approval_responded: "已批准",
-    output_available: "完成",
-    output_error: "失败",
-    output_denied: "已拒绝",
-    interrupted: "已中断"
+    input_available: "正在执行",
+    approval_requested: "等您确认",
+    approval_responded: "正在执行",
+    output_available: "已执行",
+    output_error: "没有成功",
+    output_denied: "没有执行",
+    output_unknown: "结果未知",
+    interrupted: "未执行"
   },
+  questionAnswered: "已回答",
+  unknownOutcome: "可能已经生效，请核对后再决定是否重试。",
+  callUnderWay: label => `${label}…`,
+  callSeparator: "，",
+  foundSeparator: " · ",
   toolInput: "参数",
   toolOutput: "结果",
-  approvalTitle: "需要确认",
-  approvalBadge: "待批准",
-  approvalExplanation: "助手请求执行该操作。批准后立即执行，拒绝则不会有任何更改。",
-  approve: "批准执行",
-  deny: "拒绝",
+  interactionWaiting: {
+    question: "等您回答",
+    approval: "等您确认"
+  },
+  approve: "执行",
+  deny: "不执行",
   questionTitle: "助手需要您确认以下问题",
   questionMultiSelectBadge: "可多选",
   questionOtherOption: "其他（自行输入）",
@@ -463,6 +539,8 @@ export const zhCN: AssistantLocale = {
   copyMessage: "复制",
   copiedMessage: "已复制",
   retryTurn: "重试",
+  askAgain: "重试",
+  turnFailed: cause => `${cause}，回答中断了。`,
   codeCopy: "复制代码",
   codeCopied: "已复制",
   codeExpand: "展开代码",
@@ -528,11 +606,27 @@ export const zhCN: AssistantLocale = {
     payload_too_large: "请求内容过大。",
     internal: "服务端发生意外错误。"
   },
-  builtinToolLabels: {
-    ask_question: "向您提问",
-    load_tool_group: "加载工具组",
-    remember: "写入记忆",
-    forget_memory: "删除记忆"
+  builtinTools: {
+    ask_question: {
+      label: "向您提问",
+      doing: "正在准备问题…",
+      done: "向您提了问"
+    },
+    load_tool_group: {
+      label: "准备工具",
+      doing: "正在准备工具…",
+      done: "准备了工具"
+    },
+    remember: {
+      label: "写入记忆",
+      doing: "正在写入记忆…",
+      done: "写入了记忆"
+    },
+    forget_memory: {
+      label: "删除记忆",
+      doing: "正在删除记忆…",
+      done: "删除了记忆"
+    }
   }
 };
 

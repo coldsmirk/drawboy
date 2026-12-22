@@ -7,7 +7,7 @@ import "@testing-library/jest-dom/vitest";
 import { describe, expect, it } from "vitest";
 
 import { Conversation } from "./conversation";
-import { assistantMessage, fakeClient, renderWithAssistant } from "./testing";
+import { assistantMessage, fakeClient, renderWithAssistant, waitingApproval } from "./testing";
 
 const user: UiMessage = { role: "user", parts: [{ type: "text", text: "Save a note." }] };
 
@@ -20,6 +20,7 @@ function toolReply(summary: string): UiMessage {
       name: "save_note",
       input: { title: summary },
       state: "output_available",
+      asked: "approval",
       summary: "{}"
     }
   ]);
@@ -122,13 +123,13 @@ describe("Conversation", () => {
 
     fireEvent.click(header);
     expect(header).toHaveAttribute("aria-expanded", "true");
-    expect(await screen.findByText("Result")).toBeInTheDocument();
+    expect(await screen.findByText("title")).toBeInTheDocument();
 
     // The same shape in another session starts collapsed.
     act(() => client.setState({ sessionId: "b", messages: [user, toolReply("in b")] }));
 
     expect(screen.getByRole("button", { expanded: false })).toBeInTheDocument();
-    expect(screen.queryByText("Result")).not.toBeInTheDocument();
+    expect(screen.queryByText("title")).not.toBeInTheDocument();
   });
 
   it("mounts only the messages near the viewport", () => {
@@ -208,13 +209,73 @@ describe("Conversation", () => {
     const { container } = renderWithAssistant(<Conversation />, client);
 
     fireEvent.click(screen.getByRole("button", { expanded: false }));
-    expect(await screen.findByText("Result")).toBeInTheDocument();
+    expect(await screen.findByText("title")).toBeInTheDocument();
 
     scrollTo(container, FAR_DOWN);
-    expect(screen.queryByText("Result")).not.toBeInTheDocument();
+    expect(screen.queryByText("title")).not.toBeInTheDocument();
 
     scrollTo(container, 0);
     expect(screen.getByRole("button", { expanded: true })).toBeInTheDocument();
-    expect(screen.getByText("Result")).toBeInTheDocument();
+    expect(screen.getByText("title")).toBeInTheDocument();
+  });
+
+  it("says nothing of a wait a line at the tail says itself, nor while a card waits", () => {
+    const running = assistantMessage([
+      {
+        type: "tool",
+        tool_call_id: "call_1",
+        name: "find_notes",
+        input: {},
+        state: "output_available"
+      },
+      { type: "step_start" }
+    ]);
+    const client = fakeClient({ status: "streaming", messages: [user, running] });
+
+    renderWithAssistant(<Conversation />, client);
+    expect(screen.getAllByText("Thinking…")).toHaveLength(1);
+
+    act(() => client.setState(waitingApproval({ title: "milk" })));
+    expect(screen.queryByText("Thinking…")).not.toBeInTheDocument();
+  });
+
+  it("keeps a card that waits mounted, with what the user did in it, wherever the transcript scrolls", () => {
+    const { messages = [], ...waiting } = waitingApproval({ title: "milk" });
+    const client = fakeClient({ ...waiting, messages: [...exchanges(20), ...messages] });
+    const { container } = renderWithAssistant(<Conversation />, client, {
+      tools: { save_note: { interaction: () => <input aria-label="Reason" /> } }
+    });
+
+    scrollTo(container, FAR_DOWN);
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "half typed" } });
+    scrollTo(container, 0);
+
+    expect(screen.getByText("Question 0")).toBeInTheDocument();
+    expect(screen.queryByText("Answer 19")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Reason")).toHaveValue("half typed");
+  });
+
+  it("announces a card that waits, and leads to it from wherever the reader is", async () => {
+    const { messages = [], ...waiting } = waitingApproval({ title: "milk" });
+    const client = fakeClient({ ...waiting, messages: [...exchanges(20), ...messages] });
+    const { container } = renderWithAssistant(
+      <>
+        <input aria-label="Elsewhere" />
+        <Conversation />
+      </>,
+      client
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent("Waiting for your confirmation");
+
+    const viewport = container.querySelector<HTMLElement>("[data-scrollarea-viewport]")!;
+
+    Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 10_000 });
+    act(() => screen.getByLabelText("Elsewhere").focus());
+    // (jsdom's boxes are all empty, so a card is never on view.)
+    scrollTo(container, 0);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Waiting for your confirmation" }));
+    expect(screen.getByRole("region", { name: "Waiting for your confirmation" })).toHaveFocus();
   });
 });

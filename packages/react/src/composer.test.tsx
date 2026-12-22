@@ -4,10 +4,10 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { Composer } from "./composer";
-import { fakeClient, FLASH, PRO, renderWithAssistant, STATUS } from "./testing";
+import { fakeClient, FLASH, PRO, renderWithAssistant, STATUS, waitingApproval } from "./testing";
 
 function input(): HTMLTextAreaElement {
   return screen.getByRole("textbox");
@@ -138,7 +138,7 @@ describe("Composer", () => {
     });
 
     renderWithAssistant(<Composer />, client);
-    await screen.findByPlaceholderText(/paste or drop images/);
+    await screen.findByRole("button", { name: "Attach image" });
 
     const zone = document.querySelector(".drawboy-composer-zone") as HTMLElement;
 
@@ -154,7 +154,7 @@ describe("Composer", () => {
     const client = fakeClient();
 
     renderWithAssistant(<Composer />, client);
-    await screen.findByPlaceholderText(/Ask something/);
+    await vi.waitFor(() => expect(client.getState().assistant).not.toBeNull());
 
     const image = new File(["x"], "shot.png", { type: "image/png" });
 
@@ -172,7 +172,7 @@ describe("Composer", () => {
     const client = fakeClient({}, { ...STATUS, models: [PRO, FLASH] });
 
     renderWithAssistant(<Composer />, client);
-    await screen.findByPlaceholderText(/Ask something/);
+    await vi.waitFor(() => expect(client.getState().assistant).not.toBeNull());
     act(() => client.selectModel(FLASH.id));
 
     const zone = document.querySelector(".drawboy-composer-zone") as HTMLElement;
@@ -189,5 +189,49 @@ describe("Composer", () => {
     type("fine");
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(client.sent).toEqual(["fine"]);
+  });
+
+  it("says what the host has it say, and sends with the host's context", () => {
+    const client = fakeClient();
+
+    renderWithAssistant(<Composer placeholder="Ask about leave" />, client, { getContext: () => "the leave page" });
+    expect(input()).toHaveAttribute("placeholder", "Ask about leave");
+    type("hello");
+    fireEvent.keyDown(input(), { key: "Enter" });
+
+    expect(client.contexts).toEqual(["the leave page"]);
+  });
+
+  it("says that words answer an approval that waits, and sends them as that", () => {
+    const client = fakeClient(waitingApproval({ title: "milk" }));
+
+    renderWithAssistant(<Composer placeholder="Ask about leave" />, client);
+    expect(input()).toHaveAttribute("placeholder", "To change it, say what you want instead");
+    type("Call it Shopping");
+    fireEvent.click(screen.getByRole("button", { name: "Decline, and say this instead" }));
+
+    expect(client.sent).toEqual(["Call it Shopping"]);
+    expect(input()).toHaveValue("");
+  });
+
+  it("holds the words of a denial to the server's limit on an answer", async () => {
+    const client = fakeClient(waitingApproval({}), { ...STATUS, limits: { ...STATUS.limits, max_answer_bytes: 60 } });
+
+    renderWithAssistant(<Composer />, client);
+    type("改成三天，".repeat(5));
+
+    expect(await screen.findByText(/The answers are too long \(\d+ of 60 bytes\)/)).toBeInTheDocument();
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(client.sent).toEqual([]);
+  });
+
+  it("takes words a host puts in the box, unsent", async () => {
+    const client = fakeClient();
+
+    client.fillDraft("Add a field to the branch");
+    renderWithAssistant(<Composer />, client);
+
+    await waitFor(() => expect(input()).toHaveValue("Add a field to the branch"));
+    expect(client.sent).toEqual([]);
   });
 });

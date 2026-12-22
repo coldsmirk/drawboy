@@ -11,6 +11,7 @@ import { useEffect, useId, useRef } from "react";
 import { useAssistantLocale } from "./context";
 import { IconBrain, IconChevronRight } from "./icons";
 import { useViewState } from "./view-state";
+import { Working } from "./working";
 
 /**
  * The live window's height cap (px): a paragraph of thinking, small enough to keep the
@@ -47,11 +48,7 @@ export function Reasoning({ text, live }: { text: string; live: boolean }) {
           <IconBrain className="drawboy-shrink0" size={13} />
 
           {live
-            ? (
-                <Text className="drawboy-reasoning-live-label" size="xs">
-                  {locale.thinking}
-                </Text>
-              )
+            ? <Working>{locale.thinking}</Working>
             : (
                 <Text c="dimmed" size="xs">
                   {locale.reasoningLabel}

@@ -1,6 +1,6 @@
 # drawboy — Design record
 
-**Status: implemented (2026-09, protocol v3).** drawboy is an embeddable AI-assistant framework
+**Status: implemented (2026-12, protocol v4).** drawboy is an embeddable AI-assistant framework
 extracted from the Heddle integration platform's production assistant: the same durability
 invariants, interaction machinery, context management, and UI — with every Heddle-specific
 assumption replaced by a host seam, and (since v2) its own tool loop and transcript instead of
@@ -284,7 +284,9 @@ request is answered in, its stream's and its session read's alike.
    from the last checkpoint.
 4. **Approval re-arms the lease** before the approved tool runs — a fenced renewal, not a read —
    so an approval arriving after a lapse never executes under a successor. A denial is final and
-   wire-distinct (`tool_output_denied`; the outcome is structural, never a substring scan).
+   wire-distinct (`tool_output_denied`; the outcome is structural, never a substring scan), and is
+   checkpointed, with the words it carries, before anything follows it: a call asked again with a
+   change is another call, on another card.
 5. **Append-only transcript, assembled context.** Compaction appends a fold record and moves a
    watermark; it never rewrites history. The model reads the assembled view: the latest memo
    (with its deterministic ledger of executed actions) plus the tail, replayed for the target
@@ -350,6 +352,9 @@ heddle**.
 | `StoreError::{Transient, Permanent}` | `StoreError(String)` (v1) | The runtime must not retry a permanent failure (a rejected value) as if the database blinked. |
 | `Relay` / `LocalRelay` | `InteractionRelay` / `NullRelay` (v1) | It now carries cancels as well as answers; `LocalRelay` says "everything is local", which is exactly its semantics. |
 | `drawboy_postgres::migrate` | `bootstrap_schema` (v1) | The schema is versioned now (checksummed migrations under an advisory lock), so the verb is the standard one. |
+| `Verdict` (`Approved`, `Denied { words }`) | `approved: bool` beside an optional text; `reason`, `feedback`, `message` for the words | An approval cannot carry words, and the type says so. What a person says on declining is as often the change they want as the reason they refuse, so it is named for what it is — their words — everywhere: the answer, the frame, the transcript, the part. |
+| `ToolResultEntry::asked` / part `asked` | the host's registry saying which tools ask; reading it off `mutating` | Whether the user was asked is a fact of the call, not of its tool: a refused argument never reaches a card, and a host tool may ask from inside a read. Recorded, it survives a tool renamed or no longer gated. |
+| `output_unknown` | one `interrupted` with the summary telling which | "It may have happened" and "it did not" call for opposite things of the user; the difference was structural in the record and lost on the wire. |
 | `Frame` | `AssistantEvent`, `StreamEvent` | PROTOCOL.md calls them frames; the enum is that contract's Rust form. |
 | `turn_start` / `finish` / `abort` vs `error` / `retry` | `session` / `done` (heddle) | AI SDK alignment where semantics match; a runtime termination is machine-readable (`abort`), a failure display-ready (`error`); `retry` makes a provider hiccup visible instead of a silent pause. |
 | `tool_input_*` / `tool_output_*` states | `tool_call` / `tool_result` (heddle) | The AI SDK part states, adopted with its state machine; `input_streaming` and `interrupted` complete it. |
@@ -370,6 +375,12 @@ heddle**.
 | `ModelChoice` / choice id `provider/model` | `model` alone; minted choice ids; operator slugs (`fast`, `deep`) | What a user picks among, named by its provider and model id: unambiguous across providers, stable while the model is offered, and derivable from a transcript entry's `Origin` — so a conversation's last model is read from its record, not stored beside it. Slugs would survive a model upgrade, at the price of one more thing to configure and no way back from the record. |
 | offered models (`OfferedModel`, `ProviderService::offer`, `PUT /config/offered`) | per-user model settings; a flag on each provider config; the model list in the `Host` trait | The operator's runtime list, beside the default the active provider already names: configuration is runtime state here, and one ordered list, whole-replaced, is what a settings form edits. Each entry rides a provider configuration, so keys stay per endpoint. |
 | `ModelPicker` / `selectModel` / `currentModel` | keeping `ModelChip` (the operator's switcher trigger); a per-send model option only | The composer's model control is the user's now; the operator's switcher (the deployment default) hangs off it. The pick is view state in the client (`model`), and `currentModel` resolves it against what the status offers, falling back to the default — one rule for the chip, the composer's image input, the gauge, and every send. |
+| `Activity` / `ToolFace.doing`, `done`, `found`, `by`, `why` | `ToolGroup`, `Steps`; a `verb` with tenses; one `summary` callback | The line says what the assistant is doing, then what it did: activity is that, and a "tool group" is already the engine's word for deferred tools. The words are the host's sentence by sentence, since no pattern conjugates a verb in every language. |
+| `CallLine` | `ToolCard` | One call in a line of its own; the card is what waits on the user. |
+| `ToolFace.detail` / `toolDetail` / `ToolJson` | a `debug` flag; `renderInput` + `renderOutput` | What a call asks and left, in full, is one thing the host draws once — for the card that asks and the line that opens. The wire's JSON is one such detail, asked for by name. |
+| `useSend` / provider `getContext` | `getContext` on the panel, the composer and the suggestions each | One seam reads the host's context as a turn is sent, whoever sends it: a question asked again from a failure's line needs it as the composer does. |
+| `askAgain` | `retry` | `retry` is the engine's word for a request tried again within a turn. This is a new turn: the same question, under the record of the first. |
+| `fillDraft` | `suggest`, `prefill`, a controlled composer | Words for the user's draft, unsent, through the one way words come back to it (`handedBack`): they merge with what is typed, and wait for a composer that is not mounted yet. |
 | `useViewState` | plain `useState`; `usePersistentState`, `useRetainedState` | It is `useState` for a *view* choice (an opened card, an expanded block), kept per place in the transcript so a message remounted by the virtualizer reads it back; "persistent" would promise storage beyond the transcript. |
 | `--drawboy-*` CSS custom properties | `--dwb-*` | Matches nodeloom's full-name convention. |
 | `<AssistantPanel>` / `<AssistantDrawer>` | `<Drawboy>`, `<ChatPanel>` | Formed compositions: the panel fills its box; the drawer docks it as a non-modal side panel. |
@@ -552,6 +563,43 @@ workspace dependencies with member opt-in, sqlx (never an ORM).
 **`playground/` is a convention of its own.** The example is documentation; the playground is the
 verification bench (every protocol state behind one dropdown, real-provider and Postgres modes).
 Scenario selection rides `context.scenario`, so the director stays stateless.
+
+**A denial may carry the user's words, and the turn goes on.** Declining used to end the exchange:
+the model was told not to retry, and the user had to say in a new message what they wanted instead —
+about a call no longer in front of them. The answer to an approval now takes words beside `approved:
+false`. They travel as the answer does (its size limit, the relay), are recorded with the denied call
+(`ToolResultEntry::words`) before anything follows it, and reach the model inside the call's result:
+a user message is what opens a turn in the replay — its place decides which rounds go back with their
+signed reasoning, and a round's results go back as one message after their calls — so one of its own
+in the middle would move both. The result says whose words they are and what to do with them,
+is never clipped to the tool-output budget, and folds as the user's own prose rather than as a tool's
+output. There is no conditional approval: a changed call is a new call on a new card, so what ran is
+always what was shown. Without words a denial is as final as it was. In the client, a message of words
+alone sent while an approval waits *is* that answer (`answersApproval`) — one rule in `send`, whoever
+calls it — and comes back to the draft when it does not go through.
+
+**The transcript tells what was done, not how it was called.** A run of calls that ask nothing of the
+user is one line in words — what it is doing, then what it did and what came of it — with the
+reasoning between them inside it; a call that asked stands in its own place, its card there while it
+waits and one line of what came of it after. The words are the host's by tool (`ToolFace`), then the
+locale's for the kit's own tools, then the label. Arguments and answers as JSON are developer's
+material: `ToolJson` draws them where a host asks (`detail`, `toolDetail`), and the default approval
+card names its arguments instead. The grouping is a pure function of the parts (`transcript-blocks`),
+so a restored conversation groups as it streamed.
+
+**A waiting card is part of the transcript.** It stood in the panel's foot, apart from the call it was
+about, taking half the panel. At its call it scrolls with the conversation, which costs two promises
+the virtualizer has to keep: the message holding it stays mounted wherever the reader scrolls (what
+they did in the card is in it), and the button that leads back to the latest says that something waits
+there. It never takes the focus from the composer while it asks for an approval, since words typed
+there answer it; it is announced to assistive technology beside the transcript, whose streaming tail is
+busy and announces nothing.
+
+**A failed turn is asked again, not resumed.** The record is append-only, so asking again sends the
+latest question as a new message under the failure (`askAgain`). It is offered on the line that says
+why the reply stopped, while that is the conversation's latest word, for a cause that is nobody's
+choice and left nothing unseen: never after a tool ran out of time or an outcome unknown, where
+asking twice may do twice.
 
 ## 10. Non-goals
 

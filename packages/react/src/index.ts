@@ -2,6 +2,7 @@ export { Actions, messageText } from "./actions";
 export type { AssistantDrawerProps, AssistantPanelProps } from "./assistant-panel";
 
 export { AssistantDrawer, AssistantPanel } from "./assistant-panel";
+export { CallLine } from "./call-line";
 export type { CodeBlockProps } from "./code-block";
 
 export { CodeBlock, JsonBlock, SummaryBlock } from "./code-block";
@@ -22,6 +23,7 @@ export type {
   PluggableList,
   ToolFace,
   ToolPartView,
+  ToolPhrase,
   ToolRenderer
 } from "./context";
 export {
@@ -30,7 +32,8 @@ export {
   useAssistantLocale,
   useAssistantSelector,
   useAssistantState,
-  useAssistantUi
+  useAssistantUi,
+  useSend
 } from "./context";
 export { ContextGauge } from "./context-gauge";
 export type { ConversationProps } from "./conversation";
@@ -48,7 +51,7 @@ export {
 } from "./image";
 export { ImageThumb } from "./image-thumb";
 export type { CardProps } from "./interaction-cards";
-export { ApprovalCard, InteractionCard, QuestionCard } from "./interaction-cards";
+export { ApprovalCard, QuestionCard } from "./interaction-cards";
 export type { AssistantLocale } from "./locales";
 export { en, locales, zhCN } from "./locales";
 export type { MarkdownProps } from "./markdown";
@@ -62,10 +65,8 @@ export { ModelSwitcher } from "./model-switcher";
 export { NoticeBanner } from "./notice-banner";
 export { Reasoning } from "./reasoning";
 export { SessionMenu } from "./session-menu";
-export { Shimmer } from "./shimmer";
 export { Sources } from "./sources";
 export { Suggestions } from "./suggestions";
-
-export type { ToolCardHeaderProps } from "./tool-card";
-export { ToolCard, ToolCardHeader, ToolCardInput, ToolCardOutput } from "./tool-card";
+export { ToolArguments, ToolJson } from "./tool-detail";
+export { UserWords } from "./user-words";
 export { useViewState, ViewStateScope } from "./view-state";

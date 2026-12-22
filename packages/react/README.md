@@ -1,10 +1,10 @@
 # @coldsmirk/drawboy-react
 
 Mantine 9 chat UI for the [drawboy](https://github.com/coldsmirk/drawboy) assistant protocol:
-compound components (`Conversation`, `Message` / `MessagePart`, `Composer`,
-`ToolCard` with Header/Input/Output, `ApprovalCard` / `QuestionCard`, `Reasoning`,
+compound components (`Conversation`, `Message` / `MessagePart`, `Composer`, `CallLine`,
+`ApprovalCard` / `QuestionCard`, `ToolArguments` / `ToolJson`, `UserWords`, `Reasoning`,
 `ContextGauge`, `ModelPicker`, `ModelSwitcher`, `CompactionMarker`, `NoticeBanner`, `SessionMenu`,
-`Suggestions`, `Sources`, `Actions`, `CodeBlock`, `ImageThumb`, `Shimmer`) and the formed
+`Suggestions`, `Sources`, `Actions`, `CodeBlock`, `ImageThumb`) and the formed
 `<AssistantPanel>` / `<AssistantDrawer>` composed from them. Plain CSS on `--drawboy-*` custom
 properties with Mantine-token fallbacks — no Tailwind required. English labels by default; a
 zh-CN pack ships as `locales.zhCN`. What executes or fetches as it renders — diagrams, sandboxed
@@ -25,27 +25,45 @@ import "@coldsmirk/drawboy-react/math.css";
   client={client}
   locale={locales.zhCN}
   tools={{
-    save_note: { label: "保存笔记", icon: <IconDeviceFloppy /> },
+    find_notes: { label: "查找笔记", doing: "正在查找笔记", done: "查找了笔记", found: part => `${countOf(part)} 条` },
+    save_note: { label: "保存笔记", icon: <IconDeviceFloppy />, subject: NoteTitle, detail: part => <Note input={part.input} /> },
     note_stats: { render: part => <NoteStatsCard part={part} /> }
   }}
+  getContext={() => ({ page: "notes" })}
   dataRenderers={{ "notes.saved": part => <SavedNote payload={part.payload} /> }}
   fenceRenderers={{ mermaid, html }}
   markdown={{ math, allowImage: url => url.startsWith("https://cdn.example.com/") }}
 >
   <AssistantPanel
     suggestions={["现在有哪些笔记？"]}
-    getContext={() => ({ page: "notes" })}
+    placeholder="提问，或让助手替您整理笔记"
     admin={isOperator ? adminClient : undefined}
   />
 </AssistantProvider>
 ```
 
-- **`tools`** is the per-tool registry: `label` names the card (and the approval card), `icon`
-  leads its header (any icon set — size and color are normalized), `subject` names what a call is
-  about in the host's own terms (a component given the call's input — it may look the record up)
-  beside the label on the card's header and on the approval card, where the arguments carry only
-  an id; `render` replaces the card wholesale, `interaction` replaces the tool's approval or
-  question card.
+- **What a turn looked at is one line.** A run of calls that ask nothing of the user — with the
+  reasoning between them — folds into a line in words: what it is doing, then what it did and what
+  came of it; opened, one line per call. **`tools`** gives the words, per tool: `doing`, `done`,
+  `found` ("3 条"), and `by`, what the call went by. Each is a string, or drawn from the call — as a
+  component, so it may look a record up. Left out, the line says the `label`.
+- **A call that asks the user stands in its own place.** While it waits, its card is there, in the
+  transcript; answered, it is one line — `label`, `subject` (what it is about, in the host's own
+  terms: a component given the call's input), how it came out, and `why` where it failed. `detail` is
+  what the call asks and left in full: the card's body, and what the line opens onto. `label` names
+  the card's button too, and may read the act from the input; `icon` is the act's (any icon set —
+  size and color are normalized). `interaction` replaces the tool's card, `render` draws the call
+  whole, in a place of its own.
+- **No JSON unasked.** A host that wants a call's arguments and answer as they went over the wire
+  gives `ToolJson` — for one tool as its `detail`, for every tool as the provider's `toolDetail`.
+- **An approval can be answered in words.** While one waits, what is sent from the composer declines
+  it and says what to do instead; the same turn reads it, and may ask again with the change. The words
+  stand after the call as the user's own message.
+- **A failed turn is asked again** from the line that says why it stopped: the question is sent again,
+  under the record of the first.
+- **`getContext`** is the host's context for each turn, read as it is sent — from the composer, a
+  suggestion, a question asked again, or a host's own start page through `useSend()`.
+- **Words can be put in the box**, unsent: `client.fillDraft(text)`.
 - **`interactionRenderers`** (by card kind), **`dataRenderers`** (by `data_type`), and
   **`fenceRenderers`** (fenced code by language; a fence no renderer takes is a code block) are
   the other override points. A renderer that throws falls back to the default rendering — it
@@ -76,7 +94,7 @@ import "@coldsmirk/drawboy-react/math.css";
   context gauge follow the picked model.
 - **`admin`** (an `AdminClient`, operators only) adds the switcher for the deployment's default
   model to that control.
-- The panel's slots: `headerActions`, `toolbar`, `messageActions`, `emptyState`, `settingsLink`,
+- The panel's slots: `placeholder`, `headerActions`, `toolbar`, `messageActions`, `emptyState`, `settingsLink`,
   and `notices={false}` when the host surfaces the client's notices itself (`notify`).
 - **Beside the host's dialogs**: a panel is not modal, so a host may keep its own dialogs open
   while the user talks to the assistant. An Escape pressed anywhere in the kit — the panel, a
@@ -108,12 +126,13 @@ transcript with [TanStack Virtual](https://tanstack.com/virtual), mounting only 
 the viewport. It opens at the latest message, follows a streaming reply while the reader is at
 the bottom, never pulls a reader who scrolled up back down (a button jumps to the latest), and
 keeps what is being read in place while messages above it are measured. A message scrolled out
-of reach unmounts, so the reader's choices inside it — an opened tool card, an expanded code
+of reach unmounts, so the reader's choices inside it — an opened line, an expanded code
 block, a diagram's source view — live in view state that comes back with it; a host renderer
 keeps its own with `useViewState` (`useState`'s signature, kept per message and part), and
 gives each of several stateful children in one part — two `JsonBlock`s, say — its own
 `ViewStateScope`. The messages holding the reader's focus (a control in it, or a modal opened
-from it) or the ends of a text selection stay mounted wherever the transcript scrolls. Only the
+from it), the ends of a text selection, or a card that waits stay mounted wherever the transcript
+scrolls, and the button back to the latest says that a card waits there. Only the
 latest message is a live region: assistive technology hears new messages, not history mounting
 as the reader scrolls.
 
@@ -131,8 +150,10 @@ slice it reads. Every compound is exported, so hosts can compose their own surfa
 formed one.
 
 **Theming**: set any of these on a container — `--drawboy-surface`, `--drawboy-surface-raised`,
-`--drawboy-surface-hover`, `--drawboy-line`, `--drawboy-line-input`, `--drawboy-accent`,
-`--drawboy-muted`, `--drawboy-ok`, `--drawboy-failed`, `--drawboy-denied`, `--drawboy-waiting`,
-`--drawboy-radius`, `--drawboy-radius-input`, `--drawboy-pad`, `--drawboy-message-gap`,
-`--drawboy-user-bubble`, `--drawboy-code-bg`, `--drawboy-table-header`, `--drawboy-drop-veil`,
-`--drawboy-foot-max`, `--drawboy-foot-max-parked`, `--drawboy-drawer-z`, `--drawboy-html-preview-height`.
+`--drawboy-surface-hover`, `--drawboy-sunken`, `--drawboy-line`, `--drawboy-line-input`,
+`--drawboy-shadow-edge`, `--drawboy-shadow-raised`, `--drawboy-accent`, `--drawboy-muted`,
+`--drawboy-secondary`, `--drawboy-ok`, `--drawboy-failed`, `--drawboy-waiting`, `--drawboy-radius`,
+`--drawboy-radius-card`, `--drawboy-radius-bubble`, `--drawboy-radius-input`, `--drawboy-card-width`,
+`--drawboy-pad`, `--drawboy-message-gap`, `--drawboy-user-bubble`, `--drawboy-code-bg`,
+`--drawboy-table-header`, `--drawboy-drop-veil`, `--drawboy-foot-max`, `--drawboy-drawer-z`,
+`--drawboy-html-preview-height`.

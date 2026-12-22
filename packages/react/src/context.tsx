@@ -10,6 +10,8 @@ import type {
   AssistantClientState,
   InteractionAnswer,
   InteractionKind,
+  SendOptions,
+  SendResolution,
   ToolState
 } from "@coldsmirk/drawboy-core";
 import type { ComponentType, ReactNode, RefObject } from "react";
@@ -17,7 +19,7 @@ import type { Components, Options } from "react-markdown";
 
 import type { AssistantLocale } from "./locales";
 
-import { createContext, use, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { createContext, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { en } from "./locales";
 
@@ -27,15 +29,32 @@ import { en } from "./locales";
 export interface ToolPartView {
   tool_call_id: string;
   name: string;
+  /**
+   * The call's arguments; `null` while the model is still writing them.
+   */
   input: unknown;
   state: ToolState;
+  /**
+   * The kind of the first card the call showed the user; absent for a call that asked nothing.
+   */
+  asked?: InteractionKind;
   summary?: string;
+  /**
+   * What the user said instead of approving.
+   */
+  words?: string;
 }
 
 /**
- * A per-tool custom renderer: replaces the default ToolCard for that tool name.
+ * What a host draws of a call. Called as a component, so it may use hooks.
  */
 export type ToolRenderer = (part: ToolPartView) => ReactNode;
+
+/**
+ * A few words about a call, in the host's voice: fixed ones, or drawn from the call — called as a
+ * component, so they may look a record up — where `null` says nothing.
+ */
+export type ToolPhrase = string | ((part: ToolPartView) => ReactNode);
 
 /**
  * A waiting card as a custom renderer sees it.
@@ -60,31 +79,64 @@ export type InteractionRenderer = (card: InteractionCardProps) => ReactNode;
 
 /**
  * Everything the UI knows about one tool, keyed by its wire name in
- * {@link AssistantProviderProps.tools}. Every field is optional and layered over the kit's
- * defaults: a missing `label` falls back to the locale's built-in tool names, then the wire
- * name; a missing `icon` to the built-in tools' icons, then the generic tool glyph; a missing
- * `subject` to the call's most id-ish argument; a missing `render` to the default `ToolCard`; a
- * missing `interaction` to the kind's card.
+ * {@link AssistantProviderProps.tools}. Every field is optional.
+ *
+ * A call that asks nothing of the user is told in the transcript's activity line, where a run of
+ * them is one: `doing` while it runs, `done` once it has, `found` beside it, `by` beneath it once
+ * the line is opened. A call that asked — an approval, a question — stands in a line of its own:
+ * its `label`, its `subject`, how it came out, and `why` where it failed.
  */
 export interface ToolFace {
   /**
-   * The display name shown on the tool card header and the approval card.
+   * The act, as the host's own buttons name it: on the approval card, on its button, and on the
+   * call's line. Read from the arguments where one tool stands for several acts (`null` while the
+   * model is still writing them). Left out: the locale's name for a built-in tool, then the wire
+   * name.
    */
-  label?: string;
+  label?: string | ((input: unknown) => string);
   /**
-   * The identity icon leading the tool card header. Any icon set works — the card normalizes
-   * the rendered SVG's size and color.
+   * The act's icon. Any icon set works: its size and color are normalized. Left out: a built-in
+   * tool's own, then the generic tool glyph.
    */
   icon?: ReactNode;
   /**
    * What a call is about, in the host's own terms — the record it reads or changes, named as the
-   * host's UI names it, where the arguments carry only an id. Shown beside the label on the tool
-   * card's header and on the approval card, so a transcript scans and an approval names what it
-   * changes. A component, so it may look the record up; it renders nothing to show nothing.
+   * host's UI names it, where the arguments carry only an id. Shown beside the label. A component,
+   * so it may look the record up; it renders nothing to show nothing. Left out: the call's most
+   * id-ish argument.
    */
   subject?: ComponentType<{ input: unknown }>;
   /**
-   * Replaces the default ToolCard for this tool wholesale.
+   * What the call is doing: "Searching leave requests". Left out: the label, under way.
+   */
+  doing?: ToolPhrase;
+  /**
+   * What the call did: "Searched leave requests". Left out: the label and the subject.
+   */
+  done?: ToolPhrase;
+  /**
+   * What came of a call that succeeded, in a word or two: "3 found". Left out: nothing.
+   */
+  found?: ToolPhrase;
+  /**
+   * What the call went by, where that narrows it: "Status is Pending". Left out: nothing.
+   */
+  by?: ToolPhrase;
+  /**
+   * Why a call that asked the user did not succeed. Left out: nothing — a tool's error is written
+   * for the model.
+   */
+  why?: ToolPhrase;
+  /**
+   * What the call asks and what it left, in full: the body of its approval card, and what its line
+   * opens onto once it is answered. Left out: {@link AssistantProviderProps.toolDetail}, then the
+   * arguments of an approval by name and the answers to a question; any other call's line opens
+   * onto nothing.
+   */
+  detail?: ToolRenderer;
+  /**
+   * Draws the call whole, in a place of its own in the transcript. While the call waits on the
+   * user, its card stands there instead.
    */
   render?: ToolRenderer;
   /**
@@ -185,6 +237,10 @@ export interface AssistantUiConfig {
    */
   tools: Record<string, ToolFace>;
   /**
+   * What a call's line opens onto where its face gives no `detail`.
+   */
+  toolDetail: ToolRenderer | null;
+  /**
    * Custom interaction cards by kind (a tool's own `interaction` wins).
    */
   interactionRenderers: Partial<Record<InteractionKind, InteractionRenderer>>;
@@ -204,6 +260,12 @@ const UiContext = createContext<AssistantUiConfig | null>(null);
 UiContext.displayName = "AssistantUiContext";
 
 /**
+ * The host's context for the turn about to start, read as it is sent.
+ */
+const SendContext = createContext<(() => unknown) | null>(null);
+SendContext.displayName = "AssistantSendContext";
+
+/**
  * Where focus returns when a card it sat in goes away: the composer registers itself here.
  */
 const ComposerFocusContext = createContext<RefObject<(() => void) | null> | null>(null);
@@ -213,6 +275,17 @@ export interface AssistantProviderProps {
   client: AssistantClient;
   locale?: AssistantLocale;
   tools?: Record<string, ToolFace>;
+  /**
+   * What a call's line opens onto where its face gives no `detail` of its own. Give
+   * `part => <ToolJson part={part} />` to see every call's arguments and answer as they went over
+   * the wire.
+   */
+  toolDetail?: ToolRenderer;
+  /**
+   * The host's context for each turn (`context` of the chat request), read as the turn is sent —
+   * from the composer, a suggestion, or a question asked again.
+   */
+  getContext?: () => unknown;
   interactionRenderers?: Partial<Record<InteractionKind, InteractionRenderer>>;
   dataRenderers?: Record<string, DataRenderer>;
   fenceRenderers?: Record<string, FenceRenderer | null>;
@@ -230,6 +303,8 @@ export function AssistantProvider({
   client,
   locale = en,
   tools = NO_TOOLS,
+  toolDetail,
+  getContext,
   interactionRenderers = NO_INTERACTION_RENDERERS,
   dataRenderers = NO_DATA_RENDERERS,
   fenceRenderers = NO_FENCE_RENDERERS,
@@ -237,6 +312,13 @@ export function AssistantProvider({
   children
 }: AssistantProviderProps) {
   const composerFocus = useRef<(() => void) | null>(null);
+  // Hosts write this inline: its identity changes with every render, and nothing re-renders for it.
+  const latestContext = useRef(getContext);
+  const readContext = useCallback(() => latestContext.current?.(), []);
+
+  useLayoutEffect(() => {
+    latestContext.current = getContext;
+  });
 
   // The server's status (the model, vision, the limits) — read once per client.
   useEffect(() => {
@@ -248,21 +330,24 @@ export function AssistantProvider({
       return {
         locale,
         tools,
+        toolDetail: toolDetail ?? null,
         interactionRenderers,
         dataRenderers,
         fenceRenderers,
         markdown
       };
     },
-    [locale, tools, interactionRenderers, dataRenderers, fenceRenderers, markdown]
+    [locale, tools, toolDetail, interactionRenderers, dataRenderers, fenceRenderers, markdown]
   );
 
   return (
     <ClientContext value={client}>
       <UiContext value={ui}>
-        <ComposerFocusContext value={composerFocus}>
-          {children}
-        </ComposerFocusContext>
+        <SendContext value={readContext}>
+          <ComposerFocusContext value={composerFocus}>
+            {children}
+          </ComposerFocusContext>
+        </SendContext>
       </UiContext>
     </ClientContext>
   );
@@ -301,6 +386,30 @@ export function useAssistantUi(): AssistantUiConfig {
  */
 export function useAssistantLocale(): AssistantLocale {
   return useAssistantUi().locale;
+}
+
+/**
+ * Reads the host's context for the turn about to start.
+ */
+export function useTurnContext(): () => unknown {
+  const read = use(SendContext);
+
+  if (!read) {
+    throw new Error(OUTSIDE_PROVIDER);
+  }
+
+  return read;
+}
+
+/**
+ * Sends a message with the host's context for its turn: what a host's own start page or prompts
+ * call.
+ */
+export function useSend(): (text: string, options?: Omit<SendOptions, "context">) => Promise<SendResolution> {
+  const client = useAssistant();
+  const readContext = useTurnContext();
+
+  return useCallback((text, options) => client.send(text, { ...options, context: readContext() }), [client, readContext]);
 }
 
 /**

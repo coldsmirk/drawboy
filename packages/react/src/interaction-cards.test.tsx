@@ -6,7 +6,7 @@ import "@testing-library/jest-dom/vitest";
 
 import { describe, expect, it } from "vitest";
 
-import { InteractionCard } from "./interaction-cards";
+import { WaitingCard } from "./interaction-cards";
 import { fakeClient, renderWithAssistant, STATUS } from "./testing";
 
 const approval: PendingInteraction = {
@@ -37,17 +37,39 @@ describe("ApprovalCard", () => {
   it("answers the approval verdicts through the client", () => {
     const client = fakeClient({ pendingInteraction: approval });
 
-    renderWithAssistant(<InteractionCard />, client, { tools: { save_note: { label: "保存笔记" } } });
-    expect(screen.getByText(/保存笔记/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
+    renderWithAssistant(<WaitingCard />, client, { tools: { save_note: { label: "保存笔记" } } });
+    // The button is named by the act.
+    fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     expect(client.answered).toEqual([{ approved: true }]);
+  });
+
+  it("shows what it asks about by name, never as JSON", () => {
+    renderWithAssistant(<WaitingCard />, fakeClient({ pendingInteraction: approval }));
+
+    // Once: the head guesses no subject the arguments already say.
+    expect(screen.getAllByText("hi")).toHaveLength(1);
+    expect(screen.getByText("title").nextElementSibling).toHaveTextContent("hi");
+    expect(screen.getByRole("region")).not.toHaveTextContent("{");
+  });
+
+  it("shows the host's own detail of the call, and names the act from its arguments", () => {
+    renderWithAssistant(<WaitingCard />, fakeClient({ pendingInteraction: approval }), {
+      tools: {
+        save_note: {
+          label: input => `Save ${(input as { title: string }).title}`,
+          detail: part => <p>{`${part.asked}: ${(part.input as { title: string }).title}`}</p>
+        }
+      }
+    });
+
+    expect(screen.getByText("approval: hi")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save hi" })).toBeInTheDocument();
   });
 
   it("names what the call changes in the host's terms", () => {
     const client = fakeClient({ pendingInteraction: { ...approval, payload: { id: "n-42" } } });
 
-    renderWithAssistant(<InteractionCard />, client, {
+    renderWithAssistant(<WaitingCard />, client, {
       tools: {
         save_note: {
           label: "保存笔记",
@@ -62,13 +84,13 @@ describe("ApprovalCard", () => {
   it("goes inert while its answer travels, and takes focus when it appears", () => {
     const client = fakeClient({ pendingInteraction: approval, answering: true });
 
-    renderWithAssistant(<InteractionCard />, client);
+    renderWithAssistant(<WaitingCard />, client);
 
-    const region = screen.getByRole("region", { name: "Approval required" });
+    const region = screen.getByRole("region", { name: "Waiting for your confirmation" });
 
     expect(region).toHaveFocus();
-    expect(screen.getByRole("button", { name: /Approve/ })).toBeDisabled();
-    expect(screen.getByRole("button", { name: /Deny/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Do it" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Don't" })).toBeDisabled();
   });
 });
 
@@ -76,7 +98,7 @@ describe("QuestionCard", () => {
   it("gates submission until every question has a real answer", () => {
     const client = fakeClient({ pendingInteraction: question });
 
-    renderWithAssistant(<InteractionCard />, client);
+    renderWithAssistant(<WaitingCard />, client);
 
     const submit = screen.getByRole("button", { name: /Submit answers/ });
 
@@ -92,7 +114,7 @@ describe("QuestionCard", () => {
   it("requires text for the built-in free-text choice and sends it as the answer", () => {
     const client = fakeClient({ pendingInteraction: question });
 
-    renderWithAssistant(<InteractionCard />, client);
+    renderWithAssistant(<WaitingCard />, client);
 
     fireEvent.click(screen.getByRole("radio", { name: /Other/ }));
     const submit = screen.getByRole("button", { name: /Submit answers/ });
@@ -114,7 +136,7 @@ describe("QuestionCard", () => {
       limits: { ...STATUS.limits, max_answer_bytes: 120 }
     });
 
-    renderWithAssistant(<InteractionCard />, client);
+    renderWithAssistant(<WaitingCard />, client);
     fireEvent.click(screen.getByRole("radio", { name: /Other/ }));
     fireEvent.change(screen.getByPlaceholderText(/Type your answer/), {
       target: { value: "很长的回答".repeat(20) }
@@ -127,7 +149,7 @@ describe("QuestionCard", () => {
   it("keeps its drafts when an answer does not go through", () => {
     const client = fakeClient({ pendingInteraction: question });
 
-    renderWithAssistant(<InteractionCard />, client);
+    renderWithAssistant(<WaitingCard />, client);
     fireEvent.click(screen.getByRole("radio", { name: /新建/ }));
 
     // The answer travels, then fails: the card never left, so the choice stands.
@@ -140,7 +162,7 @@ describe("QuestionCard", () => {
   it("routes through the host's card for the kind", () => {
     const client = fakeClient({ pendingInteraction: question });
 
-    renderWithAssistant(<InteractionCard />, client, {
+    renderWithAssistant(<WaitingCard />, client, {
       interactionRenderers: {
         question: card => <div data-testid="kind-card">{card.name}</div>
       }
@@ -151,7 +173,7 @@ describe("QuestionCard", () => {
   it("prefers the tool's own card, and falls back to the default when a host card throws", () => {
     const client = fakeClient({ pendingInteraction: approval });
 
-    renderWithAssistant(<InteractionCard />, client, {
+    renderWithAssistant(<WaitingCard />, client, {
       tools: {
         save_note: {
           interaction: () => {
@@ -165,6 +187,6 @@ describe("QuestionCard", () => {
     });
 
     expect(screen.queryByTestId("kind-card")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Approve/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Do it" })).toBeInTheDocument();
   });
 });

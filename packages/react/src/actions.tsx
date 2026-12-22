@@ -51,6 +51,7 @@ export function Actions({ message, onRetry }: { message: UiMessage; onRetry?: ()
             <Tooltip label={copied ? locale.copiedMessage : locale.copyMessage}>
               <ActionIcon
                 aria-label={locale.copyMessage}
+                color="gray"
                 size="sm"
                 variant="subtle"
                 onClick={() => {
@@ -69,7 +70,7 @@ export function Actions({ message, onRetry }: { message: UiMessage; onRetry?: ()
       {onRetry
         ? (
             <Tooltip label={locale.retryTurn}>
-              <ActionIcon aria-label={locale.retryTurn} size="sm" variant="subtle" onClick={onRetry}>
+              <ActionIcon aria-label={locale.retryTurn} color="gray" size="sm" variant="subtle" onClick={onRetry}>
                 <IconRefresh size={14} />
               </ActionIcon>
             </Tooltip>

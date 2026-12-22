@@ -7,24 +7,29 @@
 // restores it).
 //
 // A message scrolled out of reach unmounts; the reader's choices inside it survive in the view
-// state (view-state.tsx), and the messages holding the reader's focus or text selection are
-// never let go. Assistive technology hears the tail: only the latest message is a live region, so
-// history mounting on a scroll is never announced as news.
+// state (view-state.tsx), and the messages holding the reader's focus, their text selection, or a
+// card that waits on them are never let go. A card out of view is said by the floating button,
+// which leads to it. Assistive technology hears the tail: only the latest message is a live region,
+// so history mounting on a scroll is never announced as news — and a card, which appears inside a
+// message still being written, is announced beside it.
 
-import type { ToolState, UiMessage } from "@coldsmirk/drawboy-core";
+import type { AssistantClientState, UiMessage } from "@coldsmirk/drawboy-core";
 import type { Range, Rect, VirtualItem, Virtualizer } from "@tanstack/react-virtual";
 import type { ReactNode } from "react";
 
-import { ActionIcon, Group, Loader, ScrollArea, Text, Tooltip } from "@mantine/core";
+import type { BlockFaces } from "./transcript-blocks";
+
+import { ActionIcon, Button, Group, Loader, ScrollArea, Text, Tooltip, VisuallyHidden } from "@mantine/core";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Actions } from "./actions";
-import { useAssistantLocale, useAssistantSelector } from "./context";
+import { useAssistantLocale, useAssistantSelector, useAssistantUi } from "./context";
 import { IconArrowDown } from "./icons";
 import { Message } from "./message";
-import { Shimmer } from "./shimmer";
+import { blocksOf, underWay } from "./transcript-blocks";
 import { ViewStateRoot, ViewStateScope } from "./view-state";
+import { Working } from "./working";
 
 /**
  * How close to the bottom still counts as pinned (px).
@@ -44,6 +49,16 @@ const ESTIMATED_SIZE: Record<UiMessage["role"], number> = {
   assistant: 280,
   compaction: 48
 };
+
+/**
+ * What stays of the transcript above a card brought to its top (px).
+ */
+const CARD_HEADROOM = 12;
+
+/**
+ * The frames a card is held at its top for, while the messages above it take their measured sizes.
+ */
+const AIMING_FRAMES = 8;
 
 /**
  * Beyond this many viewports the jump back lands at once: a glide would mount every message it
@@ -106,27 +121,55 @@ function slotOf(scroller: HTMLElement, node: Node | null): number | null {
   return slot && scroller.contains(slot) ? Number(slot.dataset.index) : null;
 }
 
-/**
- * A call that ran; the model's next round follows.
- */
-const SETTLED: ReadonlySet<ToolState> = new Set(["output_available", "output_error", "output_denied"]);
-
 // Whether the live turn is between visible output: nothing shown yet, a round opened without
-// content, or a tool settled with the next round not begun.
-function awaitingOutput(messages: UiMessage[]): boolean {
+// content, or a call settled with the next round not begun. An activity line at the tail says so
+// itself.
+function awaitingOutput(messages: UiMessage[], faces: BlockFaces): boolean {
   const tail = messages.at(-1);
 
   if (tail?.role !== "assistant") {
     return true;
   }
 
-  const last = tail.parts.at(-1);
+  const block = blocksOf(tail.parts, faces).at(-1);
 
-  if (last === undefined || last.type === "step_start") {
+  if (block === undefined) {
     return true;
   }
 
-  return last.type === "tool" && SETTLED.has(last.state);
+  if (block.kind === "activity" || tail.parts.some(part => part.type === "tool" && underWay(part.state))) {
+    return false;
+  }
+
+  return block.part.type === "tool" || block.part.type === "data" || tail.parts.at(-1)?.type === "step_start";
+}
+
+// The card that waits, wherever it stands in the transcript.
+function waitingCard(scroller: HTMLElement): HTMLElement | null {
+  return scroller.querySelector<HTMLElement>(".drawboy-card-frame");
+}
+
+// Whether any of `card` is on view in `scroller`.
+function onView(scroller: HTMLElement, card: HTMLElement | null): boolean {
+  if (card === null) {
+    return false;
+  }
+
+  const [view, box] = [scroller.getBoundingClientRect(), card.getBoundingClientRect()];
+
+  return box.bottom > view.top && box.top < view.bottom;
+}
+
+// The message whose card waits.
+function waitingAt({ messages, pendingInteraction }: AssistantClientState): number | null {
+  if (pendingInteraction === null) {
+    return null;
+  }
+
+  const at = messages.findLastIndex(message => message.role === "assistant"
+    && message.parts.some(part => part.type === "tool" && part.tool_call_id === pendingInteraction.toolCallId));
+
+  return at === -1 ? null : at;
 }
 
 /**
@@ -137,7 +180,8 @@ function TurnActivity() {
   const locale = useAssistantLocale();
   const status = useAssistantSelector(state => state.status);
   const retry = useAssistantSelector(state => state.retry);
-  const waiting = useAssistantSelector(state => awaitingOutput(state.messages));
+  const faces = useAssistantUi();
+  const waiting = useAssistantSelector(state => awaitingOutput(state.messages, faces));
 
   if (status === "observing") {
     return (
@@ -167,11 +211,47 @@ function TurnActivity() {
     );
   }
 
-  return waiting ? <Shimmer /> : null;
+  return waiting ? <Working>{locale.thinking}</Working> : null;
 }
 
 function copyAction(message: UiMessage): ReactNode {
   return <Actions message={message} />;
+}
+
+/**
+ * The way back to the transcript's end, over its lower edge: a button, saying what waits there on
+ * the user where something does.
+ */
+function JumpToLatest({ waiting, onJump }: { waiting: string | null; onJump: () => void }) {
+  const locale = useAssistantLocale();
+
+  return waiting === null
+    ? (
+        <Tooltip label={locale.jumpToLatest}>
+          <ActionIcon
+            aria-label={locale.jumpToLatest}
+            className="drawboy-jump drawboy-raised"
+            radius="xl"
+            size={32}
+            variant="default"
+            onClick={onJump}
+          >
+            <IconArrowDown size={16} />
+          </ActionIcon>
+        </Tooltip>
+      )
+    : (
+        <Button
+          className="drawboy-jump drawboy-raised"
+          leftSection={<IconArrowDown size={14} />}
+          radius="xl"
+          size="xs"
+          variant="default"
+          onClick={onJump}
+        >
+          {waiting}
+        </Button>
+      );
 }
 
 export interface ConversationProps {
@@ -208,9 +288,15 @@ function Transcript({ actions }: Required<ConversationProps>) {
   // unmounting one would take the reader's place with it: the one the focus last entered (a
   // control in it, or an overlay opened from it — a modal traps the focus, and React bubbles its
   // events through the portal), held until the focus enters another; and the ones a text
-  // selection starts and ends in.
+  // selection starts and ends in. So does the one whose card waits: what the user did in the card is
+  // in it.
   const [focused, setFocused] = useState<number | null>(null);
   const [selected, setSelected] = useState<readonly number[]>([]);
+  const waiting = useAssistantSelector(waitingAt);
+  const waitingKind = useAssistantSelector(state => state.pendingInteraction?.kind ?? null);
+  const waitingId = useAssistantSelector(state => state.pendingInteraction?.id ?? null);
+  // Whether any of the card that waits is on view, as of the latest scroll.
+  const [cardShown, setCardShown] = useState(true);
   // Hidden (the drawer stays mounted while closed), the transcript has no geometry to follow by:
   // what arrives meanwhile is followed, or not, once it is shown again.
   const [hidden, setHidden] = useState(false);
@@ -241,10 +327,10 @@ function Transcript({ actions }: Required<ConversationProps>) {
   const keepHeld = useCallback((range: Range) => {
     const indexes = defaultRangeExtractor(range);
     // (A send rolled back shortens the transcript.)
-    const held = [focused, ...selected].filter((index): index is number => index !== null && index < range.count && !indexes.includes(index));
+    const held = [focused, waiting, ...selected].filter((index): index is number => index !== null && index < range.count && !indexes.includes(index));
 
     return held.length === 0 ? indexes : [...new Set([...indexes, ...held])].toSorted((a, b) => a - b);
-  }, [focused, selected]);
+  }, [focused, waiting, selected]);
 
   const virtualizer = useVirtualizer({
     count: messages.length,
@@ -343,6 +429,42 @@ function Transcript({ actions }: Required<ConversationProps>) {
     return () => observer.disconnect();
   }, [virtualizer]);
 
+  // A card that appears is read from its top: one taller than the viewport, which following the
+  // transcript would show the end of, is brought to it — again each frame while the messages around
+  // it are still being measured. Through the virtualizer, which would else take a scroll it did not
+  // make for the end moving, and follow it.
+  useEffect(() => {
+    if (waitingId === null) {
+      return;
+    }
+
+    setCardShown(true);
+
+    let frames = 0;
+    let frame = requestAnimationFrame(aim);
+
+    function aim(): void {
+      const scroller = viewport.current;
+      const card = scroller === null ? null : waitingCard(scroller);
+      const following = frames > 0 || pinnedRef.current;
+
+      if (!scroller || !card || !following || card.offsetHeight <= scroller.clientHeight || frames === AIMING_FRAMES) {
+        return;
+      }
+
+      const off = card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - CARD_HEADROOM;
+
+      if (Math.abs(off) > 1) {
+        virtualizer.scrollToOffset(scroller.scrollTop + off);
+      }
+
+      frames += 1;
+      frame = requestAnimationFrame(aim);
+    }
+
+    return () => cancelAnimationFrame(frame);
+  }, [waitingId, virtualizer]);
+
   // The reader's text selection, by the messages its two ends sit in.
   useEffect(() => {
     const scroller = viewport.current;
@@ -366,6 +488,13 @@ function Transcript({ actions }: Required<ConversationProps>) {
     return () => document.removeEventListener("selectionchange", onSelectionChange);
   }, []);
 
+  function toLatest() {
+    const far = virtualizer.getDistanceFromEnd() > GLIDE_LIMIT * (virtualizer.scrollRect?.height ?? 0);
+
+    // A glide pins on arrival — and a wheel-up mid-glide keeps the follow dropped, as it should.
+    virtualizer.scrollToEnd({ behavior: far ? "auto" : "smooth" });
+  }
+
   return (
     <ViewStateRoot>
       <div className="drawboy-conversation-shell">
@@ -376,7 +505,13 @@ function Transcript({ actions }: Required<ConversationProps>) {
           onScrollPositionChange={({ y }) => {
             const element = viewport.current;
 
-            if (element && element.scrollHeight - y - element.clientHeight <= PIN_THRESHOLD) {
+            if (!element) {
+              return;
+            }
+
+            setCardShown(onView(element, waitingCard(element)));
+
+            if (element.scrollHeight - y - element.clientHeight <= PIN_THRESHOLD) {
               follow(true);
             }
           }}
@@ -422,26 +557,23 @@ function Transcript({ actions }: Required<ConversationProps>) {
 
         {!pinned && messages.length > 0
           ? (
-              <Tooltip label={locale.jumpToLatest}>
-                <ActionIcon
-                  aria-label={locale.jumpToLatest}
-                  className="drawboy-jump-bottom"
-                  radius="xl"
-                  size={32}
-                  variant="default"
-                  onClick={() => {
-                    const far = virtualizer.getDistanceFromEnd() > GLIDE_LIMIT * (virtualizer.scrollRect?.height ?? 0);
+              <JumpToLatest
+                waiting={waitingKind === null || cardShown ? null : locale.interactionWaiting[waitingKind]}
+                onJump={() => {
+                  toLatest();
 
-                    // A glide pins on arrival — and a wheel-up mid-glide keeps the follow
-                    // dropped, as it should.
-                    virtualizer.scrollToEnd({ behavior: far ? "auto" : "smooth" });
-                  }}
-                >
-                  <IconArrowDown size={16} />
-                </ActionIcon>
-              </Tooltip>
+                  // To a card that waits, with the focus: the way there is the way to answer it.
+                  if (viewport.current) {
+                    waitingCard(viewport.current)?.focus({ preventScroll: true });
+                  }
+                }}
+              />
             )
           : null}
+
+        <VisuallyHidden role="status">
+          {waitingKind === null ? null : locale.interactionWaiting[waitingKind]}
+        </VisuallyHidden>
       </div>
     </ViewStateRoot>
   );

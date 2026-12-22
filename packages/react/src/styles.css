@@ -26,6 +26,30 @@
   min-width: 0;
 }
 
+/* An edge is the first layer of a shadow, never a border: `edged` lies in the transcript,
+   `raised` stands over it and waits for the user. */
+.drawboy-edged {
+  box-shadow: var(--drawboy-shadow-edge, 0 0 0 1px rgb(0 0 0 / 8%), 0 1px 2px rgb(0 0 0 / 5%));
+}
+
+.drawboy-raised {
+  box-shadow:
+    var(
+      --drawboy-shadow-raised,
+      0 0 0 1px rgb(0 0 0 / 9%),
+      0 4px 8px -2px rgb(0 0 0 / 5%),
+      0 16px 32px -12px rgb(0 0 0 / 16%)
+    );
+}
+
+:where([data-mantine-color-scheme="dark"]) .drawboy-edged {
+  box-shadow: var(--drawboy-shadow-edge, 0 0 0 1px rgb(255 255 255 / 9%), 0 1px 2px rgb(0 0 0 / 40%));
+}
+
+:where([data-mantine-color-scheme="dark"]) .drawboy-raised {
+  box-shadow: var(--drawboy-shadow-raised, 0 0 0 1px rgb(255 255 255 / 14%), 0 16px 32px -12px rgb(0 0 0 / 62%));
+}
+
 .drawboy-brand {
   color: var(--drawboy-accent, var(--mantine-primary-color-filled));
 }
@@ -56,12 +80,24 @@
   min-height: 0;
 }
 
-/* The jump-back-to-follow button, floating over the transcript's bottom edge. */
-.drawboy-jump-bottom {
+/* The conversation goes under the box it is written in, never cut by a line. */
+.drawboy-conversation-shell::after {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline: 0;
+  height: 20px;
+  pointer-events: none;
+  content: "";
+  background: linear-gradient(to top, var(--drawboy-surface, var(--mantine-color-body)), transparent);
+}
+
+/* The way back to the latest, over the transcript's lower edge. */
+.drawboy-jump {
   position: absolute;
   inset-block-end: 12px;
   inset-inline-start: 50%;
-  box-shadow: var(--mantine-shadow-sm);
+  z-index: 1;
+  border-color: transparent;
   translate: -50%;
 }
 
@@ -78,51 +114,35 @@
   inset-inline: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--drawboy-message-gap, 16px);
-  padding: var(--drawboy-message-gap, 16px) var(--drawboy-pad, 16px) 0;
+  gap: var(--drawboy-message-gap, 14px);
+  padding: var(--drawboy-message-gap, 14px) var(--drawboy-pad, 16px) 0;
 }
 
 .drawboy-message-slot[data-index="0"] {
-  padding-top: var(--drawboy-pad, 12px);
+  padding-top: 20px;
 }
 
 .drawboy-message-slot[data-tail] {
-  padding-bottom: var(--drawboy-pad, 12px);
+  padding-bottom: 28px;
 }
 
 .drawboy-panel-foot {
+  flex-shrink: 0;
   min-height: 0;
 
-  /* A parked card plus the composer never claim more than this share of the panel — answering
-     often means re-reading the conversation, so the transcript keeps the rest. Resolves only
-     when the host gives the panel a definite height; otherwise the floors below still guard. */
+  /* What waits behind a reply, attached images and a grown box never claim more than this share of
+     the panel. Resolves only when the host gives the panel a definite height. */
   max-height: var(--drawboy-foot-max, 50%);
-  padding: var(--drawboy-pad, 12px);
+  padding: 0 var(--drawboy-pad, 16px) 12px;
 
-  /* Inert except in panels too short for even the floors below — then the foot scrolls rather
-     than clipping the composer off the bottom edge. The one native scroll in the kit, by
-     necessity: a ScrollArea here would scroll the whole foot where a parked card must shrink
-     first (its own ScrollArea keeps the title and the buttons in view). */
+  /* Inert except in panels too short for the composer — then the foot scrolls rather than
+     clipping it off the bottom edge. The one native scroll in the kit, by necessity: the composer
+     has no part of its own that could give way. */
   overflow-y: auto;
-  border-top: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
 }
 
-/* While a card is parked the decision is in hand: the foot may take more of the panel, so the
-   card's own content — an approval's arguments, a question's options — keeps a readable window
-   in a short panel. The transcript keeps the rest, scrollable as ever. */
-.drawboy-panel-foot[data-parked] {
-  max-height: var(--drawboy-foot-max-parked, 70%);
-}
-
-/* Only a parked card may shrink (it scrolls internally); the composer never does. */
 .drawboy-panel-foot > * {
   flex-shrink: 0;
-}
-
-.drawboy-panel-foot > .drawboy-card-frame-question,
-.drawboy-panel-foot > .drawboy-card-frame-approval {
-  flex-shrink: 1;
-  min-height: 0;
 }
 
 /* ---- messages ---------------------------------------------------------------------------- */
@@ -133,14 +153,14 @@
 }
 
 .drawboy-user-bubble {
-  max-width: 85%;
-  padding: 8px 12px;
+  max-width: 86%;
+  padding: 8px 14px;
   background: var(--drawboy-user-bubble, var(--mantine-primary-color-light));
-  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
-  border-end-end-radius: 2px;
+  border-radius: var(--drawboy-radius-bubble, 12px);
 }
 
 .drawboy-user-text {
+  line-height: 1.7;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -154,7 +174,7 @@
    large and too airy for a 720px transcript column. */
 .drawboy-markdown {
   font-size: var(--mantine-font-size-sm);
-  line-height: 1.65;
+  line-height: 1.8;
   overflow-wrap: anywhere;
 }
 
@@ -304,91 +324,77 @@
   background: var(--drawboy-table-header, var(--mantine-color-dark-6));
 }
 
-.drawboy-markdown[data-live="true"] > :last-child::after {
-  display: inline-block;
-  width: 0.55em;
-  height: 1em;
-  margin-inline-start: 2px;
-  vertical-align: text-bottom;
-  content: "";
-  background: var(--drawboy-accent, var(--mantine-primary-color-filled));
-  animation: drawboy-caret 1s steps(2) infinite;
-}
-
-@keyframes drawboy-caret {
-  50% {
-    opacity: 0;
-  }
-}
-
 .drawboy-reasoning-body {
   padding-inline-start: 8px;
   white-space: pre-wrap;
   border-inline-start: 2px solid var(--drawboy-line, var(--mantine-color-default-border));
 }
 
-.drawboy-waiting-icon {
-  color: var(--drawboy-accent, var(--mantine-primary-color-filled));
-  animation: drawboy-breathe 1.6s ease-in-out infinite;
-}
-
-.drawboy-waiting-label,
-.drawboy-reasoning-live-label {
-  color: var(--drawboy-muted, var(--mantine-color-dimmed));
-  background:
+/* What the turn is doing now: a light passes over the words. */
+.drawboy-working {
+  color: transparent;
+  background-image:
     linear-gradient(
       90deg,
-      var(--drawboy-muted, var(--mantine-color-dimmed)) 40%,
-      var(--drawboy-accent, var(--mantine-primary-color-filled)) 50%,
-      var(--drawboy-muted, var(--mantine-color-dimmed)) 60%
+      var(--drawboy-muted, var(--mantine-color-dimmed)) 38%,
+      var(--mantine-color-text) 50%,
+      var(--drawboy-muted, var(--mantine-color-dimmed)) 62%
     );
   background-clip: text;
-  background-size: 200% 100%;
-  animation: drawboy-sweep 1.8s linear infinite;
-  -webkit-text-fill-color: transparent;
-}
-
-@keyframes drawboy-breathe {
-  50% {
-    opacity: 0.45;
-  }
+  background-size: 240% 100%;
+  animation: drawboy-sweep 1.7s linear infinite;
 }
 
 @keyframes drawboy-sweep {
   from {
-    background-position: 180% 0;
+    background-position: 170% 0;
   }
 
   to {
-    background-position: -20% 0;
+    background-position: -70% 0;
   }
 }
 
-/* ---- tool cards -------------------------------------------------------------------------- */
-
-.drawboy-tool-card {
-  overflow: hidden;
-  background: var(--drawboy-surface, var(--mantine-color-body));
-  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
-  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
+/* The disclosure chevrons, rotated open so the turn animates with the Collapse instead of
+   hard-swapping icons. Two anatomies, two idioms: the reasoning row's inline disclosure leads
+   with a right-pointing glyph turning down (-open), a line's trailing accordion chevron
+   points down and flips up (-flip). */
+.drawboy-chevron {
+  transition: transform 150ms ease;
 }
 
-.drawboy-tool-header {
-  width: 100%;
-  padding: 8px 12px;
+.drawboy-chevron-open {
+  transform: rotate(90deg);
 }
 
-.drawboy-tool-header:hover {
-  background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
+.drawboy-chevron-flip {
+  transform: rotate(180deg);
 }
 
-.drawboy-tool-title {
-  flex: 1;
+/* ---- what a turn looked at ---------------------------------------------------------------- */
+
+.drawboy-activity {
   min-width: 0;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.drawboy-activity-line {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+  min-height: 24px;
+  font-size: inherit;
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
+  transition: color 120ms ease;
+}
+
+.drawboy-activity-line:hover {
+  color: var(--mantine-color-text);
 }
 
 .drawboy-tool-icon {
-  display: flex;
+  display: inline-flex;
   flex-shrink: 0;
   align-items: center;
   color: var(--drawboy-muted, var(--mantine-color-dimmed));
@@ -401,28 +407,205 @@
   height: 14px;
 }
 
-.drawboy-tool-body {
+.drawboy-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin: 6px 0 0;
+  list-style: none;
+  background: var(--drawboy-sunken, var(--mantine-color-gray-0));
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
+}
+
+:where([data-mantine-color-scheme="dark"]) .drawboy-steps {
+  background: var(--drawboy-sunken, var(--mantine-color-dark-6));
+}
+
+.drawboy-step {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  line-height: 22px;
+}
+
+.drawboy-step > .drawboy-tool-icon {
+  height: 22px;
+}
+
+.drawboy-step-words {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.drawboy-step-toggle {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.drawboy-step-by {
+  display: block;
+  font-size: var(--mantine-font-size-xs);
+  line-height: 20px;
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
+}
+
+.drawboy-step-detail {
+  padding-block: 4px;
+}
+
+/* ---- a call in a line of its own ----------------------------------------------------------- */
+
+.drawboy-call {
+  max-width: var(--drawboy-card-width, 520px);
+  overflow: hidden;
+  font-size: var(--mantine-font-size-sm);
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
+}
+
+.drawboy-call-line {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  width: 100%;
+  padding: 10px 14px;
+  font-size: inherit;
+  line-height: 22px;
+}
+
+[aria-expanded].drawboy-call-line:hover {
+  background: var(--drawboy-surface-hover, var(--mantine-color-default-hover));
+}
+
+.drawboy-call-line > .drawboy-chevron {
+  flex-shrink: 0;
+  margin-top: 4px;
+}
+
+.drawboy-call-mark {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  width: 16px;
+  height: 22px;
+}
+
+.drawboy-call-words {
+  flex: 1;
+  min-width: 0;
+}
+
+.drawboy-call-act {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.drawboy-call-label {
+  flex-shrink: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.drawboy-call-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--drawboy-secondary, var(--mantine-color-dimmed));
+  white-space: nowrap;
+}
+
+.drawboy-call-state {
+  flex-shrink: 0;
+  font-size: var(--mantine-font-size-xs);
+}
+
+.drawboy-call-aside {
+  display: block;
+  color: var(--drawboy-secondary, var(--mantine-color-dimmed));
+}
+
+.drawboy-call-detail {
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
   border-top: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
 }
 
+/* A call's arguments, and a question's answers, by name. */
+.drawboy-fields,
+.drawboy-answers,
+.drawboy-values {
+  margin: 0;
+  font-size: var(--mantine-font-size-sm);
+  line-height: 22px;
+}
+
+.drawboy-fields {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  gap: 8px 16px;
+}
+
+.drawboy-field {
+  display: contents;
+}
+
+.drawboy-fields dt,
+.drawboy-answers dt {
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
+  overflow-wrap: anywhere;
+}
+
+.drawboy-fields dd,
+.drawboy-answers dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.drawboy-answers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drawboy-values {
+  padding: 0;
+  list-style: none;
+}
+
 .drawboy-tone-ok {
-  color: var(--drawboy-ok, var(--mantine-color-green-7));
+  color: var(--drawboy-ok, var(--mantine-color-green-8));
+}
+
+:where([data-mantine-color-scheme="dark"]) .drawboy-tone-ok {
+  color: var(--drawboy-ok, var(--mantine-color-green-5));
 }
 
 .drawboy-tone-failed {
-  color: var(--drawboy-failed, var(--mantine-color-red-7));
+  color: var(--drawboy-failed, var(--mantine-color-red-8));
 }
 
-.drawboy-tone-denied {
-  color: var(--drawboy-denied, var(--mantine-color-orange-7));
+:where([data-mantine-color-scheme="dark"]) .drawboy-tone-failed {
+  color: var(--drawboy-failed, var(--mantine-color-red-5));
 }
 
 .drawboy-tone-waiting {
-  color: var(--drawboy-waiting, var(--mantine-color-yellow-8));
+  color: var(--drawboy-waiting, var(--mantine-color-orange-9));
 }
 
-.drawboy-tone-running {
-  color: var(--drawboy-accent, var(--mantine-primary-color-filled));
+:where([data-mantine-color-scheme="dark"]) .drawboy-tone-waiting {
+  color: var(--drawboy-waiting, var(--mantine-color-yellow-5));
 }
 
 .drawboy-tone-muted {
@@ -431,57 +614,67 @@
 
 /* ---- interaction cards ------------------------------------------------------------------- */
 
+/* A card stands in the transcript, so it is drawn whole: what outgrows the panel scrolls with the
+   conversation. */
 .drawboy-card {
-  padding: 12px;
-  background: var(--drawboy-surface, var(--mantine-color-body));
-  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
-  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
+  max-width: var(--drawboy-card-width, 520px);
+  padding: 14px;
+  background: var(--drawboy-surface-raised, var(--mantine-color-body));
+  border-radius: var(--drawboy-radius-card, 12px);
 }
 
-.drawboy-card-approval {
-  flex-shrink: 1;
-  min-height: 0;
-  border-color: var(--drawboy-waiting, var(--mantine-color-yellow-8));
+:where([data-mantine-color-scheme="dark"]) .drawboy-card {
+  background: var(--drawboy-surface-raised, var(--mantine-color-dark-6));
 }
 
-/* An approval's arguments scroll between the pinned title and the pinned decision row when the
-   panel has no room for them whole — a long definition never pushes the buttons, or the
-   composer, out of reach. */
-.drawboy-card-approval > * {
+.drawboy-card-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.drawboy-card-icon {
+  display: grid;
   flex-shrink: 0;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  background: var(--mantine-primary-color-light);
+  border-radius: var(--mantine-radius-sm);
 }
 
-.drawboy-card-approval > .drawboy-card-arguments {
-  flex-shrink: 1;
-  min-height: 0;
+/* In a card and on its button, the act's icon takes the colour of what it stands in. */
+.drawboy-card .drawboy-tool-icon {
+  color: inherit;
 }
 
-/* Arguments taller than this floor never shrink past it — a sliver of JSON reads as nothing. */
-.drawboy-card-approval > .drawboy-card-arguments-tall {
-  min-height: 96px;
+.drawboy-card-icon .drawboy-tool-icon {
+  color: var(--mantine-primary-color-light-color);
 }
 
-.drawboy-card-question {
-  flex-shrink: 1;
-  min-height: 0;
-  border-color: var(--drawboy-accent, var(--mantine-primary-color-filled));
+.drawboy-card-title {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
 }
 
-/* When the questions outgrow the panel, they scroll between the pinned title and the pinned
-   submit row — the card itself is height-capped by the panel's flex layout, never the page. */
-.drawboy-card-question > * {
+.drawboy-card-title .drawboy-call-label {
+  max-width: 100%;
+  font-weight: 600;
+}
+
+.drawboy-card-state {
   flex-shrink: 0;
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 500;
+  color: var(--mantine-primary-color-light-color);
 }
 
-.drawboy-card-question > .drawboy-card-questions {
-  flex-shrink: 1;
-  min-height: 0;
-}
-
-/* Applied only when the natural height exceeds this floor, so it never pads — it only stops
-   the panel's flex layout from crushing the scroll window into a useless sliver. */
-.drawboy-card-question > .drawboy-card-questions-tall {
-  min-height: 96px;
+.drawboy-card-detail {
+  overflow-wrap: anywhere;
 }
 
 /* A question option row (Radio.Card / Checkbox.Card): the whole row is the click target. */
@@ -504,18 +697,10 @@
   background: color-mix(in srgb, var(--drawboy-accent, var(--mantine-primary-color-filled)) 8%, transparent);
 }
 
-/* The frame a card sits in takes focus when the card appears; the card's own border shows it. */
+/* The frame a card sits in takes focus when the card appears, never from the keyboard: the card
+   stands out by itself, and what is tabbed to in it shows its own focus. */
 .drawboy-card-frame {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
   outline: none;
-  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
-}
-
-.drawboy-card-frame:focus-visible {
-  outline: 2px solid var(--drawboy-accent, var(--mantine-primary-color-filled));
-  outline-offset: 2px;
 }
 
 /* ---- compaction seam / sources / actions -------------------------------------------------- */
@@ -550,13 +735,55 @@
   border-inline-start: 2px solid var(--drawboy-line, var(--mantine-color-default-border));
 }
 
+/* Under a settled reply, for whoever reaches for it; touch devices (no hover) keep it visible. It
+   lies in the gap to the next message, so it moves nothing as it comes. */
 .drawboy-actions {
-  margin-top: -4px;
+  height: 22px;
+  margin-block: -12px -8px;
 }
 
-/* ---- notices ------------------------------------------------------------------------------ */
+@media (hover: hover) {
+  .drawboy-actions {
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .drawboy-actions:focus-within,
+  .drawboy-message-slot:hover .drawboy-actions {
+    opacity: 1;
+  }
+}
+
+/* ---- why a reply stopped, and what a request came to --------------------------------------- */
+
+.drawboy-turn-line,
+.drawboy-notice {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  max-width: var(--drawboy-card-width, 520px);
+  font-size: var(--mantine-font-size-sm);
+  line-height: 22px;
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
+}
+
+.drawboy-turn-line.drawboy-edged,
+.drawboy-notice {
+  min-height: 42px;
+  padding: 6px 8px 6px 14px;
+  border-radius: var(--drawboy-radius, var(--mantine-radius-md));
+}
 
 .drawboy-notice {
+  max-width: none;
+}
+
+.drawboy-turn-words {
+  flex: 1;
+  min-width: 0;
+}
+
+.drawboy-ask-again {
   flex-shrink: 0;
 }
 
@@ -576,23 +803,18 @@
   pointer-events: none;
   background: var(--drawboy-drop-veil, var(--mantine-primary-color-light));
   border: 2px dashed var(--drawboy-accent, var(--mantine-primary-color-filled));
-  border-radius: var(--drawboy-radius-input, var(--mantine-radius-lg));
+  border-radius: var(--drawboy-radius-input, 12px);
   opacity: 0.92;
 }
 
 .drawboy-composer-frame {
   background: var(--drawboy-surface-raised, var(--mantine-color-body));
   border: 1px solid var(--drawboy-line-input, var(--mantine-color-default-border));
-  border-radius: var(--drawboy-radius-input, var(--mantine-radius-lg));
-  transition: border-color 120ms ease;
+  border-radius: var(--drawboy-radius-input, 12px);
 }
 
 :where([data-mantine-color-scheme="dark"]) .drawboy-composer-frame {
   background: var(--drawboy-surface-raised, var(--mantine-color-dark-6));
-}
-
-.drawboy-composer-frame:focus-within {
-  border-color: var(--drawboy-accent, var(--mantine-primary-color-filled));
 }
 
 /* Messages waiting for the running reply, each removable. */
@@ -638,14 +860,25 @@
 }
 
 .drawboy-composer-input {
-  padding: 10px 12px 4px;
+  padding: 12px 14px 4px;
   font-size: var(--mantine-font-size-sm);
+  line-height: 1.7;
   background: transparent;
   border: 0;
 }
 
 .drawboy-composer-toolbar {
-  padding: 6px 8px;
+  padding: 8px;
+}
+
+/* Stopping is no alarm: the send button's place, in no colour of its own. */
+.drawboy-stop {
+  color: var(--mantine-color-text);
+  background: color-mix(in srgb, var(--mantine-color-text) 8%, transparent);
+}
+
+.drawboy-stop svg {
+  fill: currentcolor;
 }
 
 .drawboy-composer-tools {
@@ -781,7 +1014,6 @@
   width: 100%;
   padding: 8px 12px;
   text-align: start;
-  border: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
   border-radius: var(--drawboy-radius, var(--mantine-radius-md));
 }
 
@@ -985,22 +1217,6 @@
   flex-shrink: 0;
 }
 
-/* The disclosure chevrons, rotated open so the turn animates with the Collapse instead of
-   hard-swapping icons. Two anatomies, two idioms: the reasoning row's inline disclosure leads
-   with a right-pointing glyph turning down (-open), the tool card's trailing accordion chevron
-   points down and flips up (-flip). */
-.drawboy-chevron {
-  transition: transform 150ms ease;
-}
-
-.drawboy-chevron-open {
-  transform: rotate(90deg);
-}
-
-.drawboy-chevron-flip {
-  transform: rotate(180deg);
-}
-
 /* ---- drawer ------------------------------------------------------------------------------- */
 
 /* A non-modal side panel docked at the window's edge: the page beside it stays usable. */
@@ -1068,16 +1284,16 @@
 /* ---- reduced motion ----------------------------------------------------------------------- */
 
 @media (prefers-reduced-motion: reduce) {
-  .drawboy-markdown[data-live="true"] > :last-child::after,
-  .drawboy-waiting-icon,
-  .drawboy-waiting-label,
-  .drawboy-reasoning-live-label {
+  .drawboy-working {
+    color: var(--drawboy-muted, var(--mantine-color-dimmed));
+    background: none;
     animation: none;
   }
 
+  .drawboy-actions,
+  .drawboy-activity-line,
   .drawboy-chevron,
   .drawboy-option,
-  .drawboy-composer-frame,
   .drawboy-model-chip,
   .drawboy-provider-row,
   .drawboy-session-delete {

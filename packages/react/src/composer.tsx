@@ -1,17 +1,20 @@
 // The composer: one framed vessel — queued messages, attachment chips, the input, and a toolbar
 // (attach / host tools / stop / send). While a reply runs, sending queues the message behind
-// it. Whatever the client hands back — the queue a stop withdrew, a send that never landed, what
-// was queued in a view that was left — returns to the draft, merged AHEAD of anything typed
-// meanwhile. The server's limits (message length, image count and size) and the picked model's
-// image input are checked before anything is sent. Preserves heddle's proven input behaviors:
+// it — but while an approval waits, words sent answer it. Whatever the client hands back — the
+// queue a stop withdrew, a send that never landed, what was queued in a view that was left, words
+// a host put there — goes to the draft, merged AHEAD of anything typed meanwhile. The server's
+// limits (message length, image count and size, an answer's size) and the picked model's image
+// input are checked before anything is sent. Preserves heddle's proven input behaviors:
 // Enter sends with the WebKit-safe IME guard, image-only pastes intercept, and file drags claim
 // the drop (an unclaimed drop would navigate the SPA away).
 
+import type { ClientLimits } from "@coldsmirk/drawboy-core";
 import type { ChangeEvent, ClipboardEvent, DragEvent, KeyboardEvent, ReactNode } from "react";
 
 import type { ImageAttachment } from "./image";
+import type { AssistantLocale } from "./locales";
 
-import { currentModel } from "@coldsmirk/drawboy-core";
+import { answersApproval, currentModel } from "@coldsmirk/drawboy-core";
 import { ActionIcon, CloseButton, Group, Stack, Text, Textarea, Tooltip } from "@mantine/core";
 import { nanoid } from "nanoid";
 import { useEffect, useRef, useState } from "react";
@@ -20,7 +23,8 @@ import {
   useAssistant,
   useAssistantLocale,
   useAssistantSelector,
-  useComposerFocus
+  useComposerFocus,
+  useSend
 } from "./context";
 import { IconArrowUp, IconClock, IconPhoto, IconStop } from "./icons";
 import {
@@ -31,6 +35,7 @@ import {
   splitDataUrl,
   SUPPORTED_IMAGE_TYPES
 } from "./image";
+import { answerBytes } from "./interaction-cards";
 
 interface PendingImage extends ImageAttachment {
   id: string;
@@ -38,9 +43,10 @@ interface PendingImage extends ImageAttachment {
 
 export interface ComposerProps {
   /**
-   * The host's per-turn context payload, captured at send time.
+   * What the empty box says (by default the locale's words). While an approval waits it says
+   * instead that words answer it.
    */
-  getContext?: () => unknown;
+  placeholder?: string;
   /**
    * Extra toolbar content (the context gauge, the model chip, a context toggle).
    */
@@ -57,8 +63,22 @@ function withIds(dataUrls: string[]): PendingImage[] {
   });
 }
 
-export function Composer({ getContext, toolbar }: ComposerProps) {
+// What the server would refuse the words for: too long for a message, or for the answer they are.
+function excess(text: string, answers: boolean, limits: ClientLimits, locale: AssistantLocale): string | null {
+  if (answers) {
+    const bytes = answerBytes({ approved: false, words: text });
+
+    return bytes > limits.max_answer_bytes ? locale.answerTooLong(bytes, limits.max_answer_bytes) : null;
+  }
+
+  const { length } = [...text];
+
+  return length > limits.max_message_chars ? locale.composerHints.messageTooLong(length, limits.max_message_chars) : null;
+}
+
+export function Composer({ placeholder, toolbar }: ComposerProps) {
   const client = useAssistant();
+  const send = useSend();
   const locale = useAssistantLocale();
   const status = useAssistantSelector(state => state.status);
   const loadingSession = useAssistantSelector(state => state.loadingSession);
@@ -66,6 +86,7 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
   // (session-keyed, so it survives view switches) — a send during it would be refused.
   const compactionHoldsLease = useAssistantSelector(state => state.compactingSession !== null && state.compactingSession === state.sessionId);
   const cancelling = useAssistantSelector(state => state.cancelling);
+  const approvalWaits = useAssistantSelector(answersApproval);
   const queue = useAssistantSelector(state => state.queue);
   const handedBack = useAssistantSelector(state => state.handedBack);
   const vision = useAssistantSelector(state => currentModel(state)?.vision ?? false);
@@ -97,13 +118,14 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
 
   const live = status !== "idle";
   const text = draft.trim();
-  const { length } = [...text];
-  const tooLong = limits !== null && length > limits.max_message_chars;
+  // Images cannot go with the words of a denial: a message with any waits for the turn to end.
+  const answers = approvalWaits && pendingImages.length === 0;
+  const tooLong = limits === null ? null : excess(text, answers, limits, locale);
   const empty = text === "" && pendingImages.length === 0;
   // Images the picked model cannot read (it was picked after they were attached, or they came
   // back from a send): the send waits until they are removed or a model that reads them is picked.
   const imagesRefused = pendingImages.length > 0 && !vision;
-  const canSend = !off && !empty && !tooLong && !imagesRefused && !loadingSession && !compactionHoldsLease;
+  const canSend = !off && !empty && tooLong === null && !imagesRefused && !loadingSession && !compactionHoldsLease;
 
   function changeImages(change: (current: PendingImage[]) => PendingImage[]) {
     images.current = change(images.current);
@@ -169,11 +191,7 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
       .filter(attachment => attachment !== null);
 
     // A send that never lands is handed back.
-    void client.send(submitted, {
-      attachments,
-      attachmentPreviews: submittedImages.map(image => image.dataUrl),
-      context: getContext?.()
-    });
+    void send(submitted, { attachments, attachmentPreviews: submittedImages.map(image => image.dataUrl) });
   }
 
   function handleSend() {
@@ -236,9 +254,8 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
     void addImageFiles(extractImageFiles(event.dataTransfer));
   }
 
-  const note = tooLong
-    ? locale.composerHints.messageTooLong(length, limits.max_message_chars)
-    : imagesRefused ? locale.composerHints.imagesUnsupported : hint;
+  const note = tooLong ?? (imagesRefused ? locale.composerHints.imagesUnsupported : hint);
+  const sendLabel = answers ? locale.sendAnswer : live ? locale.queueSend : locale.send;
 
   return (
     <div
@@ -336,9 +353,9 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
             variant="unstyled"
             placeholder={off
               ? locale.composerPlaceholderOff
-              : vision
-                ? locale.composerPlaceholderWithImages
-                : locale.composerPlaceholder}
+              : approvalWaits
+                ? locale.composerPlaceholderApproval
+                : placeholder ?? locale.composerPlaceholder}
             onChange={event => {
               setDraft(event.currentTarget.value);
               setHint(null);
@@ -376,14 +393,14 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
                     <Tooltip label={cancelling ? locale.stopping : locale.stop}>
                       <ActionIcon
                         aria-label={locale.stop}
-                        color="red"
+                        className="drawboy-stop"
                         loading={cancelling}
-                        radius="xl"
-                        size="lg"
-                        variant="light"
+                        radius="md"
+                        size={32}
+                        variant="transparent"
                         onClick={stop}
                       >
-                        <IconStop size={16} />
+                        <IconStop size={14} />
                       </ActionIcon>
                     </Tooltip>
                   )
@@ -391,12 +408,12 @@ export function Composer({ getContext, toolbar }: ComposerProps) {
 
               {!live || !empty
                 ? (
-                    <Tooltip label={live ? locale.queueSend : locale.send}>
+                    <Tooltip label={sendLabel}>
                       <ActionIcon
-                        aria-label={live ? locale.queueSend : locale.send}
+                        aria-label={sendLabel}
                         disabled={!canSend}
-                        radius="xl"
-                        size="lg"
+                        radius="md"
+                        size={32}
                         variant="filled"
                         onClick={handleSend}
                       >

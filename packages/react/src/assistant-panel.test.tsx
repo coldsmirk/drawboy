@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AssistantDrawer, AssistantPanel } from "./assistant-panel";
 import { en, zhCN } from "./locales";
-import { fakeClient, FLASH, PRO, renderWithAssistant, STATUS } from "./testing";
+import { fakeClient, FLASH, PRO, renderWithAssistant, STATUS, waitingApproval } from "./testing";
 
 const CONFIG: ConfigResponse = {
   providers: [
@@ -324,22 +324,30 @@ describe("AssistantPanel", () => {
   });
 
   it("hands focus back to the composer when a card it held goes away", async () => {
-    const client = fakeClient({
-      status: "streaming",
-      pendingInteraction: {
-        id: "i1",
-        toolCallId: "c1",
-        kind: "approval",
-        name: "save_note",
-        payload: {}
-      }
-    });
+    const client = fakeClient(waitingApproval({}));
 
     renderWithAssistant(<AssistantPanel />, client);
-    fireEvent.click(await screen.findByRole("button", { name: /Approve/ }));
+
+    const approve = await screen.findByRole("button", { name: "Do it" });
+
+    act(() => approve.focus());
+    fireEvent.click(approve);
 
     expect(client.answered).toEqual([{ approved: true }]);
     await vi.waitFor(() => expect(screen.getByRole("textbox")).toHaveFocus());
+  });
+});
+
+describe("a card that waits", () => {
+  it("leaves the cursor in the composer, where words answer it too", () => {
+    const client = fakeClient({ messages: [{ role: "user", parts: [{ type: "text", text: "save it" }] }] });
+
+    renderWithAssistant(<AssistantPanel />, client);
+    act(() => screen.getByRole("textbox").focus());
+    act(() => client.setState(waitingApproval({})));
+
+    expect(screen.getByRole("region")).toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toHaveFocus();
   });
 });
 

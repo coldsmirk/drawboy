@@ -1,20 +1,21 @@
 // The interaction cards a turn parks on: the model's clarifying questions (QuestionCard) and a
-// mutating tool's approval request (ApprovalCard). Rendered between the transcript and the
-// composer — answering resumes the same turn in place. A card stays mounted while its answer
-// travels (inert), so an answer that fails leaves every draft as it was; answers are held to
-// the server's size limit before they are sent. The card takes focus when it appears — unless
-// the user is busy elsewhere on the page — and hands it back to the composer when it goes.
+// mutating tool's approval request (ApprovalCard). A card stands in the transcript at the call that
+// waits — answering resumes the same turn in place — and its message stays mounted wherever the
+// transcript scrolls, so what the user did in it is never lost. It stays while its answer travels
+// (inert), so an answer that fails leaves every draft as it was; answers are held to the server's
+// size limit before they are sent. The card takes focus when it appears — unless the user is busy
+// elsewhere on the page, or in the composer, where words answer an approval as well — and hands it
+// back to the composer when it goes.
 
 import type { InteractionAnswer, PendingInteraction } from "@coldsmirk/drawboy-core";
+import type { ReactNode } from "react";
 
-import type { InteractionCardProps, InteractionRenderer } from "./context";
+import type { InteractionCardProps, InteractionRenderer, ToolPartView } from "./context";
 
-import { Badge, Button, Checkbox, Group, Radio, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
-import clsx from "clsx";
+import { Badge, Button, Checkbox, Group, Radio, Stack, Text, TextInput } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
 
 import { RenderBoundary } from "./boundary";
-import { JsonBlock } from "./code-block";
 import {
   useAssistant,
   useAssistantLocale,
@@ -22,7 +23,9 @@ import {
   useAssistantUi,
   useComposerFocus
 } from "./context";
-import { IconCheck, IconQuestion, IconShield, IconX } from "./icons";
+import { IconCheck } from "./icons";
+import { useToolDetail } from "./tool-detail";
+import { ToolIcon, ToolSubject, useToolLabel } from "./tool-words";
 
 /**
  * The free-text sentinel every question offers besides the model's options.
@@ -68,7 +71,7 @@ function parseQuestions(payload: unknown): CardQuestion[] {
 /**
  * An answer's size as the server measures it: its JSON, in UTF-8 bytes.
  */
-function answerBytes(answer: InteractionAnswer): number {
+export function answerBytes(answer: InteractionAnswer): number {
   return new TextEncoder().encode(JSON.stringify(answer)).length;
 }
 
@@ -213,6 +216,21 @@ function QuestionField({
   );
 }
 
+// What a card is about, and that it waits.
+function CardHead({
+  name,
+  state,
+  children
+}: { name: string; state: string; children: ReactNode }) {
+  return (
+    <div className="drawboy-card-head">
+      <span className="drawboy-card-icon"><ToolIcon name={name} /></span>
+      <span className="drawboy-card-title">{children}</span>
+      <span className="drawboy-card-state">{state}</span>
+    </div>
+  );
+}
+
 export interface CardProps {
   pending: PendingInteraction;
   answering: boolean;
@@ -244,37 +262,23 @@ export function QuestionCard({
   const exceeded = maxBytes !== null && bytes > maxBytes ? maxBytes : null;
 
   return (
-    <Stack className="drawboy-card drawboy-card-question" gap="sm">
-      <Group gap="xs">
-        <IconQuestion className="drawboy-tone-waiting" size={16} />
+    <Stack className="drawboy-card drawboy-raised" gap="sm">
+      <CardHead name={pending.name} state={locale.interactionWaiting.question}>
+        <span className="drawboy-call-label">{locale.questionTitle}</span>
+      </CardHead>
 
-        <Text fw={600} size="sm">
-          {locale.questionTitle}
-        </Text>
-      </Group>
-
-      <ScrollArea
-        className={clsx(
-          "drawboy-card-questions",
-          // The scroll floor, only when the natural content is taller than it (a lone
-          // free-text question is shorter — a floor there would pad blank space).
-          (questions.length > 1 || (questions[0]?.options.length ?? 0) >= 2)
-          && "drawboy-card-questions-tall"
-        )}
-      >
-        <Stack gap="md">
-          {questions.map((question, index) => (
-            <QuestionField
-              key={index}
-              disabled={answering}
-              draft={drafts[index] ?? EMPTY_DRAFT}
-              ordinal={questions.length > 1 ? index + 1 : null}
-              question={question}
-              onChange={draft => setDrafts(current => current.map((entry, at) => at === index ? draft : entry))}
-            />
-          ))}
-        </Stack>
-      </ScrollArea>
+      <Stack gap="md">
+        {questions.map((question, index) => (
+          <QuestionField
+            key={index}
+            disabled={answering}
+            draft={drafts[index] ?? EMPTY_DRAFT}
+            ordinal={questions.length > 1 ? index + 1 : null}
+            question={question}
+            onChange={draft => setDrafts(current => current.map((entry, at) => at === index ? draft : entry))}
+          />
+        ))}
+      </Stack>
 
       <Group gap="sm" justify="flex-end" wrap="nowrap">
         {exceeded === null
@@ -299,13 +303,6 @@ export function QuestionCard({
   );
 }
 
-/**
- * How many lines the arguments render as (the floor applies only to more than a few).
- */
-function argumentLines(payload: unknown): number {
-  return (JSON.stringify(payload, null, 2) ?? "").split("\n").length;
-}
-
 export function ApprovalCard({
   pending,
   answering,
@@ -313,7 +310,16 @@ export function ApprovalCard({
 }: CardProps) {
   const locale = useAssistantLocale();
   const { tools } = useAssistantUi();
-  const Subject = tools[pending.name]?.subject;
+  const label = useToolLabel(pending.name, pending.payload);
+  // The arguments the call would run with, which the card asks about.
+  const asked: ToolPartView = {
+    tool_call_id: pending.toolCallId,
+    name: pending.name,
+    input: pending.payload,
+    state: "approval_requested",
+    asked: "approval"
+  };
+  const detail = useToolDetail(asked);
   // Which verdict is on its way (its button shows the wait).
   const [verdict, setVerdict] = useState<boolean | null>(null);
 
@@ -323,51 +329,25 @@ export function ApprovalCard({
   }
 
   return (
-    <Stack className="drawboy-card drawboy-card-approval" gap="sm">
-      <Group gap="xs">
-        <IconShield className="drawboy-tone-waiting" size={16} />
+    <Stack className="drawboy-card drawboy-raised" gap="sm">
+      <CardHead name={pending.name} state={locale.interactionWaiting.approval}>
+        <span className="drawboy-call-label">{label}</span>
 
-        <Text fw={600} size="sm">
-          {locale.approvalTitle}
-        </Text>
+        {/* Named here only by the host: the arguments beneath say what the kit would guess. */}
+        {tools[pending.name]?.subject === undefined
+          ? null
+          : (
+              <span className="drawboy-call-subject">
+                <ToolSubject input={pending.payload} name={pending.name} />
+              </span>
+            )}
+      </CardHead>
 
-        <Badge size="xs" variant="light">
-          {locale.approvalBadge}
-        </Badge>
-      </Group>
+      {detail === null ? null : <div className="drawboy-card-detail">{detail}</div>}
 
-      {/* The action on its own line and the explanation under it: no separator to spell in a
-          locale's punctuation. */}
-      <div>
-        <Text fw={600} size="sm">
-          {tools[pending.name]?.label ?? locale.builtinToolLabels[pending.name] ?? pending.name}
-
-          {Subject
-            ? (
-                <Text inherit component="span">
-                  {" "}
-
-                  <RenderBoundary fallback={null} resetKey={pending.payload}>
-                    <Subject input={pending.payload} />
-                  </RenderBoundary>
-                </Text>
-              )
-            : null}
-        </Text>
-
-        <Text c="dimmed" mt={2} size="sm">
-          {locale.approvalExplanation}
-        </Text>
-      </div>
-
-      <ScrollArea className={clsx("drawboy-card-arguments", argumentLines(pending.payload) > 4 && "drawboy-card-arguments-tall")}>
-        <JsonBlock maxHeight={240} value={pending.payload} />
-      </ScrollArea>
-
-      <Group gap="sm" justify="flex-end">
+      <Group gap="xs" justify="flex-end">
         <Button
           disabled={answering && verdict !== false}
-          leftSection={<IconX size={16} />}
           loading={answering && verdict === false}
           size="xs"
           variant="default"
@@ -378,12 +358,14 @@ export function ApprovalCard({
 
         <Button
           disabled={answering && verdict !== true}
-          leftSection={<IconCheck size={16} />}
+          leftSection={<ToolIcon name={pending.name} />}
           loading={answering && verdict === true}
           size="xs"
           onClick={() => decide(true)}
         >
-          {locale.approve}
+          {/* A host names the act as its own buttons do; the kit's words for a tool nobody named
+              would press as a wire name. */}
+          {tools[pending.name]?.label === undefined ? locale.approve : label}
         </Button>
       </Group>
     </Stack>
@@ -395,12 +377,24 @@ function HostCard({ render, card }: { render: InteractionRenderer; card: Interac
   return render(card);
 }
 
+// Whether a card that appears may take the focus: from nothing, or from the panel it stands in —
+// but never from the composer while it asks for an approval, which words typed there answer too.
+function mayTakeFocus(frame: HTMLElement, kind: PendingInteraction["kind"]): boolean {
+  const active = document.activeElement;
+
+  if (active === null || active === document.body) {
+    return true;
+  }
+
+  return (frame.closest(".drawboy-panel")?.contains(active) ?? false)
+    && (kind !== "approval" || active.closest(".drawboy-composer") === null);
+}
+
 /**
- * The pending interaction card, when any — mounted between the transcript and the composer. A
- * tool's own `interaction` renderer, else the host's renderer for the card's kind, replaces the
- * default card; one that throws falls back to it.
+ * The card that waits, in the place of its call. A tool's own `interaction` renderer, else the
+ * host's renderer for the card's kind, replaces the default card; one that throws falls back to it.
  */
-export function InteractionCard() {
+export function WaitingCard() {
   const client = useAssistant();
   const locale = useAssistantLocale();
   const { tools, interactionRenderers } = useAssistantUi();
@@ -408,40 +402,33 @@ export function InteractionCard() {
   const answering = useAssistantSelector(state => state.answering);
   const composerFocus = useComposerFocus();
   const frame = useRef<HTMLDivElement>(null);
-  // Focus sat in the card when it last moved: lost with the card (a removed element blurs with
-  // no successor), it returns to the composer.
+  // Focus sat in the card when it last moved.
   const focusInside = useRef(false);
   const pendingId = pending?.id;
+  const kind = pending?.kind;
 
   useEffect(() => {
     const node = frame.current;
 
-    if (pendingId === undefined || !node) {
+    if (pendingId === undefined || kind === undefined || !node) {
       return;
     }
 
-    const active = document.activeElement;
-    const idle = active === null || active === document.body;
-    const inPanel = node.closest(".drawboy-panel")?.contains(active) ?? false;
-
-    if (idle || inPanel) {
-      node.focus();
+    // Where the reader stands is theirs: a card below never pulls them down to it.
+    if (mayTakeFocus(node, kind)) {
+      node.focus({ preventScroll: true });
     }
-  }, [pendingId]);
+  }, [pendingId, kind]);
 
-  useEffect(() => {
-    if (pendingId !== undefined || !focusInside.current) {
-      return;
-    }
-
-    focusInside.current = false;
-
+  // Focus that sat in the card is lost with it (a removed element blurs with no successor): it goes
+  // to the composer.
+  useEffect(() => () => {
     const active = document.activeElement;
 
-    if (active === null || active === document.body) {
+    if (focusInside.current && (active === null || active === document.body)) {
       composerFocus.current?.();
     }
-  }, [pendingId, composerFocus]);
+  }, [composerFocus]);
 
   if (!pending) {
     return null;
@@ -469,8 +456,8 @@ export function InteractionCard() {
     <div
       key={pending.id}
       ref={frame}
-      aria-label={pending.kind === "question" ? locale.questionTitle : locale.approvalTitle}
-      className={clsx("drawboy-card-frame", `drawboy-card-frame-${pending.kind}`)}
+      aria-label={locale.interactionWaiting[pending.kind]}
+      className="drawboy-card-frame"
       role="region"
       tabIndex={-1}
       onBlur={event => {

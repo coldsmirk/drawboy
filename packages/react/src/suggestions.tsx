@@ -3,10 +3,10 @@
 
 import { Stack, Text, UnstyledButton } from "@mantine/core";
 
-import { useAssistant, useAssistantSelector } from "./context";
+import { useAssistantSelector, useSend } from "./context";
 
-export function Suggestions({ prompts, getContext }: { prompts: string[]; getContext?: () => unknown }) {
-  const client = useAssistant();
+export function Suggestions({ prompts }: { prompts: string[] }) {
+  const send = useSend();
   // While the assistant is off a starter prompt would only be refused.
   const off = useAssistantSelector(state => state.assistant?.enabled === false);
 
@@ -19,9 +19,9 @@ export function Suggestions({ prompts, getContext }: { prompts: string[]; getCon
       {prompts.map(prompt => (
         <UnstyledButton
           key={prompt}
-          className="drawboy-suggestion"
+          className="drawboy-suggestion drawboy-edged"
           onClick={() => {
-            void client.send(prompt, { context: getContext?.() });
+            void send(prompt);
           }}
         >
           <Text size="sm">{prompt}</Text>
