@@ -288,13 +288,13 @@ pub(crate) fn plan_fold(tail: &[Entry], budget: FoldBudget) -> Option<FoldPlan> 
 /// The ledger after folding `folded`: `previous` plus every state-changing call in `folded` that
 /// ran or may have run.
 pub(crate) fn extend_ledger(previous: &[LedgerEntry], folded: &[Entry]) -> Vec<LedgerEntry> {
-    let mut inputs = std::collections::HashMap::new();
+    let mut calls = std::collections::HashMap::new();
     let mut ledger = previous.to_vec();
     for entry in folded {
         match entry {
             Entry::Assistant(round) => {
                 for call in round.tool_calls() {
-                    inputs.insert(call.call_id.as_str(), &call.input);
+                    calls.insert(call.call_id.as_str(), call);
                 }
             }
             Entry::ToolResult(result)
@@ -304,9 +304,14 @@ pub(crate) fn extend_ledger(previous: &[LedgerEntry], folded: &[Entry]) -> Vec<L
                         ToolOutcome::Succeeded | ToolOutcome::Unknown
                     ) =>
             {
-                let input = inputs
+                let input = calls
                     .get(result.call_id.as_str())
-                    .map(|input| clip_chars(&compact_json(input), LEDGER_ARGUMENTS_CHARS))
+                    .map(|call| {
+                        clip_chars(
+                            &compact_json(result.input_run(call)),
+                            LEDGER_ARGUMENTS_CHARS,
+                        )
+                    })
                     .unwrap_or_default();
                 ledger.push(LedgerEntry {
                     tool: result.name.clone(),
@@ -740,6 +745,24 @@ mod tests {
         assert!(text.contains("no summary"));
         assert!(text.contains("save_note({\"title\":\"milk\"}) — done"));
         assert!(text.contains("sync_remote({}) — outcome unknown"));
+    }
+
+    #[test]
+    fn the_ledger_tells_the_input_the_user_approved() {
+        let approved = Interaction::approval("i1", json!({"title": "oat milk"}))
+            .with_answer(InteractionAnswer::Approval(Verdict::Approved));
+        let written = ToolCallBlock {
+            call_id: "c1".into(),
+            name: "save_note".into(),
+            input: json!({"title": "milk"}),
+            provider: None,
+        };
+        let saved = Entry::ToolResult(ToolResultEntry {
+            interactions: vec![approved],
+            ..ToolResultEntry::new(&written, true, ToolOutcome::Succeeded, json!({"ok": true}))
+        });
+        let ledger = extend_ledger(&[], &[call("c1", "save_note", written.input), saved]);
+        assert_eq!(ledger[0].input, r#"{"title":"oat milk"}"#);
     }
 
     #[test]

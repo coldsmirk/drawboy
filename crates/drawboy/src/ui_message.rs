@@ -371,14 +371,12 @@ pub fn derive_ui_messages(
 /// A call as its recorded result left it; one without a result yet is still running.
 fn tool_part(call: &ToolCallBlock, result: Option<&ToolResultEntry>) -> ToolPart {
     let interactions = result.map_or_else(Vec::new, |result| result.interactions.clone());
-    let approved = interactions.iter().rev().find_map(|card| match card {
-        Interaction::Approval { input, .. } => Some(input.clone()),
-        _ => None,
-    });
     ToolPart {
         tool_call_id: call.call_id.clone(),
         name: call.name.clone(),
-        input: approved.unwrap_or_else(|| call.input.clone()),
+        input: result
+            .map_or(&call.input, |result| result.input_run(call))
+            .clone(),
         interactions,
         state: result.map_or(ToolState::InputAvailable, ToolState::settled),
     }

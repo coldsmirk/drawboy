@@ -355,6 +355,19 @@ impl ToolResultEntry {
         }
     }
 
+    /// The input `call`, whose result this is, ran with: what its card asked approval of, where it
+    /// had one — its tool may have made the model's input ready first — else what the model wrote.
+    pub fn input_run<'a>(&'a self, call: &'a ToolCallBlock) -> &'a Value {
+        self.interactions
+            .iter()
+            .rev()
+            .find_map(|card| match card {
+                Interaction::Approval { input, .. } => Some(input),
+                _ => None,
+            })
+            .unwrap_or(&call.input)
+    }
+
     /// What the user said in declining the call, where they said anything.
     pub fn denial_reason(&self) -> Option<&str> {
         self.interactions.iter().rev().find_map(|card| match card {
