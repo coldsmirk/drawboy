@@ -168,10 +168,11 @@ export function ToolSaid({ part }: { part: ToolPartView }) {
 }
 
 /**
- * What a call says of itself in the very words any other of its tool that ended alike does, so that
- * a line naming several says it once; `null` for one whose words are its own.
+ * What tells apart the calls that say the very same of themselves — those of one tool whose words
+ * are fixed, which ended alike — so that a line naming several says it once; `null` for a call
+ * whose words are its own.
  */
-export function commonWords(part: ToolPartView, tools: Record<string, ToolFace>, locale: AssistantLocale): string | null {
+export function repetitionKey(part: ToolPartView, tools: Record<string, ToolFace>, locale: AssistantLocale): string | null {
   const face = tools[part.name];
   const fixed = typeof face?.done === "string" || (face?.done === undefined && face?.label === undefined && locale.builtinTools[part.name] !== undefined);
 

@@ -12,6 +12,7 @@
 
 import type {
   AnswerResponse,
+  AssistantPart,
   AssistantStatus,
   CancelRequest,
   CancelResponse,
@@ -37,7 +38,7 @@ import type { Transport, TransportInit } from "./transport";
 
 import { nanoid } from "nanoid";
 
-import { deliverAnswer } from "./answer-delivery";
+import { deliverAnswer, holdsAnswer } from "./answer-delivery";
 import { parseFrame, PROTOCOL_HEADER, PROTOCOL_VERSION } from "./protocol";
 import {
   appendNotice,
@@ -476,15 +477,15 @@ function usageOf(context: SessionContext): ContextUsage | null {
 }
 
 // The tool part a settled call's frame addresses, searched from the newest message back.
-function toolPartOf(messages: UiMessage[], toolCallId: string): { input: unknown } | undefined {
+function toolPartOf(messages: UiMessage[], toolCallId: string): Extract<AssistantPart, { type: "tool" }> | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
 
     if (message?.role === "assistant") {
       const part = message.parts.findLast(candidate => candidate.type === "tool" && candidate.tool_call_id === toolCallId);
 
-      if (part) {
-        return part as { input: unknown };
+      if (part?.type === "tool") {
+        return part;
       }
     }
   }
@@ -522,6 +523,23 @@ export function createAssistantClient(
     for (const listener of listeners) {
       isolate(listener);
     }
+  }
+
+  // Resolves once the state satisfies `condition`.
+  function until(condition: () => boolean): Promise<void> {
+    return new Promise(resolve => {
+      const check = (): void => {
+        if (!condition()) {
+          return;
+        }
+
+        listeners.delete(check);
+        resolve();
+      };
+
+      listeners.add(check);
+      check();
+    });
   }
 
   // Hand messages back to the user (the composer restores them).
@@ -1201,12 +1219,22 @@ export function createAssistantClient(
 
     setState({ answering: true });
 
+    const turn = running;
+    const generation = view;
+
+    const landed = (): boolean => {
+      const recorded = toolPartOf(state.messages, pending.toolCallId);
+
+      return resolvedInteraction === pending.id || (recorded !== undefined && holdsAnswer(recorded, answer));
+    };
+
     const delivery = await deliverAnswer({
       post: () => call<AnswerResponse>(
         `${sessionPath(sessionId)}/interactions/${encodeURIComponent(pending.id)}`,
         { method: "POST", body: answer }
       ),
-      resolved: () => resolvedInteraction === pending.id,
+      landed,
+      told: () => until(() => landed() || generation !== view || (running !== turn && state.status !== "observing")),
       pause: () => sleep(reconcilePause),
       attempts: ANSWER_ATTEMPTS
     });

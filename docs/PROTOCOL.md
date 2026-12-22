@@ -255,7 +255,9 @@ checks an answer against the same record: the verdicts are the same wherever the
 The acknowledgement that counts is on the stream — `interaction_resolved`, then the call's
 outcome. Until it arrives a client keeps the card as it is, taking no second answer. A request that
 broke off with no verdict says nothing of whether the answer landed: the client may send it again, to
-the same card — which takes one answer — and a `409` to that sending says the one before it landed.
+the same card, which takes one answer. A `409` to that sending says no more than ever — no card waits:
+the one before it landed, or the turn ended with the connection — so the stream tells, or, where it
+broke, the turn's record: the call answered, with the `words` said, or `interrupted`.
 
 ## 6. `UiMessage` — the one message shape
 

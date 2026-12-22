@@ -11,7 +11,7 @@ import { useAssistantLocale, useAssistantSelector, useAssistantUi } from "./cont
 import { IconChevronDown } from "./icons";
 import { Reasoning } from "./reasoning";
 import { useToolDetail } from "./tool-detail";
-import { commonWords, Phrase, ToolEnding, ToolIcon, ToolOutcome, ToolSaid } from "./tool-words";
+import { Phrase, repetitionKey, ToolEnding, ToolIcon, ToolOutcome, ToolSaid } from "./tool-words";
 import { underWay } from "./transcript-blocks";
 import { useViewState, ViewStateScope } from "./view-state";
 import { Working } from "./working";
@@ -45,15 +45,15 @@ function Summary({ calls }: { calls: ToolPart[] }) {
 
   const said = new Set<string>();
   const told = calls.filter(call => {
-    const words = commonWords(call, tools, locale);
+    const key = repetitionKey(call, tools, locale);
 
-    if (words === null) {
+    if (key === null) {
       return true;
     }
 
-    const repeated = said.has(words);
+    const repeated = said.has(key);
 
-    said.add(words);
+    said.add(key);
 
     return !repeated;
   });

@@ -597,12 +597,14 @@ scroll. It never takes the focus from the composer while it asks for an approval
 there answer it; it is announced to assistive technology beside the transcript, whose tail is busy, and
 silent, while it is written — and not while it waits on the user, who has the card to read.
 
-**An answer has landed when the stream says so.** The answer's request can lose its response after the
+**An answer has landed when the stream says so, or the record.** The answer's request can lose its response after the
 server took it, and "it did not go through" would then be false: the words would stand in the
 transcript and in the draft, and a second Enter would decline the next card with them. So the card
 stays, inert, until `interaction_resolved`; a request that broke off is sent again — a card takes one
-answer, so twice is once — and a `409` to that sending says the first had landed (`answer-delivery`).
-Only a verdict that refuses it, or no word at all, gives the card and the words back.
+answer, so twice is once. A `409` to that sending says only that no card waits: a network that cut the
+request may have cut the stream and ended the turn with it. The client waits for what can tell, the
+stream or the record read back once it broke (`answer-delivery`). Where neither says the answer
+landed, the words go back to the draft: said twice they cost a glance, lost they are gone.
 
 **A failed turn is asked again, not resumed.** The record is append-only, so asking again sends the
 latest question as a new message under the failure (`askAgain`). It is offered on the line that says

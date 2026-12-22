@@ -1,7 +1,10 @@
 // An answer's way to the card it is for. The server's word on it is the stream's
-// `interaction_resolved` (docs/PROTOCOL.md §5.3), so a request that broke off says nothing of
-// whether the answer landed: it is sent again, which is safe — a card takes one answer — until the
-// server gives a verdict or the stream has given it.
+// `interaction_resolved` or, where the stream broke, the turn's record (docs/PROTOCOL.md §5.3). A
+// request that broke off says nothing of whether the answer landed: it is sent again, which is safe
+// — a card takes one answer. A refusal of that sending because no card waits says as little: the
+// answer sent before may have been taken, or the turn may have ended with the connection.
+
+import type { AssistantPart, InteractionAnswer, ToolState } from "./protocol";
 
 import { TransportError } from "./transport";
 
@@ -14,15 +17,24 @@ export type AnswerDelivery
   = | { outcome: "landed" }
     | { outcome: "stale" | "failed"; error: unknown };
 
+/**
+ * How a call ended whose card was answered: one still waiting as its turn ended is `interrupted`.
+ */
+const ANSWERED_STATES: ReadonlySet<ToolState> = new Set(["output_available", "output_error", "output_denied", "output_unknown"]);
+
 export interface AnswerRoute {
   /**
    * One request carrying the answer. Rejects with what refused it, or cut it off.
    */
   post: () => Promise<unknown>;
   /**
-   * Whether the stream has said the card is resolved.
+   * Whether the stream, or the turn's record, has said the answer landed.
    */
-  resolved: () => boolean;
+  landed: () => boolean;
+  /**
+   * Resolves once the answer is said to have landed, or the turn is over and its record shown.
+   */
+  told: () => Promise<void>;
   /**
    * The pause before the answer is sent again.
    */
@@ -31,6 +43,16 @@ export interface AnswerRoute {
    * How many times it is sent before it is given up.
    */
   attempts: number;
+}
+
+/**
+ * Whether `call`, as the turn's record holds it, was answered with `answer`: what the user said
+ * instead of approving stands with it, and a verdict without words left it run or denied.
+ */
+export function holdsAnswer(call: Extract<AssistantPart, { type: "tool" }>, answer: InteractionAnswer): boolean {
+  return "words" in answer && answer.words !== undefined
+    ? call.words === answer.words
+    : ANSWERED_STATES.has(call.state);
 }
 
 /**
@@ -46,7 +68,8 @@ function isVerdict(error: unknown): error is TransportError {
  */
 export async function deliverAnswer({
   post,
-  resolved,
+  landed,
+  told,
   pause,
   attempts
 }: AnswerRoute): Promise<AnswerDelivery> {
@@ -61,11 +84,15 @@ export async function deliverAnswer({
           return { outcome: "failed", error };
         }
 
-        // The card this answer was sent to before no longer waits: that sending is what it took.
-        return attempt > 1 ? { outcome: "landed" } : { outcome: "stale", error };
+        // No card waits: it may have taken an earlier sending, which only the turn can tell.
+        if (attempt > 1) {
+          await told();
+        }
+
+        return landed() ? { outcome: "landed" } : { outcome: "stale", error };
       }
 
-      if (resolved()) {
+      if (landed()) {
         return { outcome: "landed" };
       }
 
@@ -76,7 +103,7 @@ export async function deliverAnswer({
 
     await pause();
 
-    if (resolved()) {
+    if (landed()) {
       return { outcome: "landed" };
     }
   }

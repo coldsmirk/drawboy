@@ -76,9 +76,18 @@ const recordedTurn = toolRounds as unknown as { frames: Frame[]; messages: UiMes
 const storedSession = sessionFixture as unknown as SessionDetail;
 
 /**
+ * A stream a test speaks on.
+ */
+interface LiveStream {
+  response: Response;
+  push: (...frames: unknown[]) => void;
+  close: () => void;
+}
+
+/**
  * A chat response whose frames the test pushes one by one.
  */
-function controlledStream(): { response: Response; push: (...frames: unknown[]) => void; close: () => void } {
+function controlledStream(): LiveStream {
   let sink: ReadableStreamDefaultController<Uint8Array> | null = null;
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
@@ -98,6 +107,13 @@ function controlledStream(): { response: Response; push: (...frames: unknown[]) 
       sink?.close();
     }
   };
+}
+
+/**
+ * The refusal of an answer to a card that does not wait.
+ */
+function stale(): Response {
+  return json({ error: { code: "stale_interaction", message: "gone" } }, 409);
 }
 
 /**
@@ -812,11 +828,17 @@ describe("createAssistantClient", () => {
       payload: {}
     };
 
-    // A turn whose approval waits, answered by `respond`.
-    async function parked(respond: () => Response) {
+    // A turn whose approval waits, answered by `respond`, and read back from `record`.
+    async function parked(respond: (live: LiveStream) => Response, record: () => Response = () => json(storedSession)) {
       const live = controlledStream();
-      const wired = wire(path => path.includes("/interactions/") ? respond() : live.response);
-      const client = createAssistantClient(wired.adapters);
+      const wired = wire(path => {
+        if (path.includes("/interactions/")) {
+          return respond(live);
+        }
+
+        return path.startsWith("/sessions/") ? record() : live.response;
+      });
+      const client = createAssistantClient(wired.adapters, { reconcilePauseMs: 5 });
 
       void client.send("save it");
       live.push(recordedTurn.frames[0], card);
@@ -879,23 +901,91 @@ describe("createAssistantClient", () => {
       expect(client.getState().answering).toBe(false);
     });
 
-    it("sends an answer again whose request broke off, and knows by a card gone that it had landed", async () => {
-      const responses = [
+    it("sends an answer again whose request broke off, and takes the stream's word where the card is gone", async () => {
+      const responses: Array<(live: LiveStream) => Response> = [
         () => { throw new TypeError("network error"); },
         () => new Response("bad gateway", { status: 502 }),
-        () => json({ error: { code: "stale_interaction", message: "gone" } }, 409)
+        live => {
+          // The word comes after the refusal, which alone says nothing.
+          setTimeout(() => {
+            live.push({
+              type: "interaction_resolved",
+              id: "i1",
+              tool_call_id: "c1"
+            });
+          }, 20);
+
+          return stale();
+        }
       ];
       const {
         client,
         calls,
         notices
-      } = await parked(() => responses.shift()!());
+      } = await parked(live => responses.shift()!(live));
 
       expect(await client.send("call it Shopping")).toBe("answered");
       expect(calls.filter(call => call.path.includes("/interactions/")).map(call => call.init.body))
         .toEqual(Array.from({ length: 3 }, () => { return { approved: false, words: "call it Shopping" }; }));
       expect(client.getState().handedBack).toEqual([]);
       expect(notices).toEqual([]);
+    });
+
+    // The network cuts the answer's request and the stream at once; a second sending finds no card,
+    // and the turn's record holds the call as `recorded`.
+    async function cutOff(recorded: object) {
+      const responses: Array<(live: LiveStream) => Response> = [
+        live => {
+          live.close();
+
+          throw new TypeError("network error");
+        },
+        stale
+      ];
+      const { client, notices } = await parked(live => responses.shift()!(live), () => json({
+        ...storedSession,
+        turn_active: false,
+        messages: [
+          { role: "user", parts: [{ type: "text", text: "save it" }] },
+          {
+            role: "assistant",
+            parts: [
+              {
+                type: "tool",
+                tool_call_id: "c1",
+                name: "save_note",
+                input: {},
+                asked: "approval",
+                summary: "",
+                ...recorded
+              }
+            ]
+          }
+        ]
+      }));
+      const resolution = await client.send("call it Shopping");
+
+      return {
+        resolution,
+        handedBack: client.takeHandedBack().map(message => message.text),
+        notices: notices.map(notice => notice.code)
+      };
+    }
+
+    it("hands the words back where the turn ended with the connection that carried them", async () => {
+      expect(await cutOff({ state: "interrupted" })).toEqual({
+        resolution: "rolled_back",
+        handedBack: ["call it Shopping"],
+        notices: ["interaction_failed"]
+      });
+    });
+
+    it("takes the record's word for an answer whose stream broke as well", async () => {
+      expect(await cutOff({ state: "output_denied", words: "call it Shopping" })).toEqual({
+        resolution: "answered",
+        handedBack: [],
+        notices: []
+      });
     });
 
     it("gives up an answer no sending of which gets a word", async () => {
@@ -910,7 +1000,7 @@ describe("createAssistantClient", () => {
     });
 
     it("hands the words back when they do not go through", async () => {
-      const { client, notices } = await parked(() => json({ error: { code: "stale_interaction", message: "gone" } }, 409));
+      const { client, notices } = await parked(stale);
 
       expect(await client.send("call it Shopping")).toBe("rolled_back");
       expect(client.takeHandedBack().map(message => message.text)).toEqual(["call it Shopping"]);
