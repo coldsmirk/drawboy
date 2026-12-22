@@ -283,8 +283,7 @@ impl ProviderService {
                 .find(|provider| provider.id == draft.provider)
                 .ok_or_else(|| not_configured(&draft.provider))?;
             let kind = known_kind(provider)?;
-            if let Some(missing) =
-                kind.missing(provider.api_key.expose(), Some(&provider.base_url), &model)
+            if let Some(missing) = kind.missing(&provider.api_key, Some(&provider.base_url), &model)
             {
                 return Err(lacks(&provider.id, missing));
             }
@@ -525,10 +524,7 @@ impl ProviderService {
         draft: &ProviderDraft,
     ) -> Result<ConnectionTest, StoreError> {
         let key = self.draft_key(stored, draft).await?;
-        if let Some(missing) = draft
-            .kind
-            .missing(key.expose(), draft.base_url(), &draft.model())
-        {
+        if let Some(missing) = draft.kind.missing(&key, draft.base_url(), &draft.model()) {
             return Ok(ConnectionTest {
                 ok: false,
                 latency_ms: None,

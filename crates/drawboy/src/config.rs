@@ -188,7 +188,7 @@ impl ModelConfig {
             return None;
         };
 
-        let api_key = var("API_KEY").unwrap_or_default();
+        let api_key = ApiKey::from(var("API_KEY").unwrap_or_default());
         let base_url = var("BASE_URL");
         let model = var("MODEL").unwrap_or_else(|| kind.default_model());
         if let Some(missing) = kind.missing(&api_key, base_url.as_deref(), &model) {

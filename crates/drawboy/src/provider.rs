@@ -5,6 +5,8 @@
 //! [`crate::Transport::connect`]** (each provider is one of rig's wires).
 //! Everything else reads these declarations through [`ProviderKind::profile`].
 
+use crate::api_key::ApiKey;
+
 /// Supported providers — rig's wires (Zai is Zhipu / Z.ai, the GLM models; the name follows
 /// rig's). The lowercase id is the `{PREFIX}_PROVIDER` value (see
 /// [`crate::ModelConfig::from_env`]); renaming one breaks configs.
@@ -355,9 +357,9 @@ impl ProviderKind {
 
     /// What a configuration of this provider still lacks before it can run — `model` being the
     /// model it would run (its own, or the provider's default). `None` when it can run.
-    pub fn missing(self, api_key: &str, base_url: Option<&str>, model: &str) -> Option<Missing> {
+    pub fn missing(self, api_key: &ApiKey, base_url: Option<&str>, model: &str) -> Option<Missing> {
         let profile = self.profile();
-        if api_key.trim().is_empty() && profile.requires_api_key {
+        if api_key.is_empty() && profile.requires_api_key {
             Some(Missing::ApiKey)
         } else if base_url.is_none_or(|url| url.trim().is_empty()) && profile.requires_endpoint {
             Some(Missing::Endpoint)
@@ -461,23 +463,27 @@ mod tests {
     #[test]
     fn a_configuration_names_what_it_still_lacks() {
         let compatible = ProviderKind::OpenaiCompatible;
+        let none = ApiKey::default();
         assert_eq!(
-            compatible.missing("", None, "qwen3"),
+            compatible.missing(&none, None, "qwen3"),
             Some(Missing::Endpoint)
         );
         assert_eq!(
-            compatible.missing("", Some("http://vllm:8000/v1"), " "),
+            compatible.missing(&none, Some("http://vllm:8000/v1"), " "),
             Some(Missing::Model)
         );
         assert_eq!(
-            compatible.missing("", Some("http://vllm:8000/v1"), "qwen3"),
+            compatible.missing(&none, Some("http://vllm:8000/v1"), "qwen3"),
             None
         );
         assert_eq!(
-            ProviderKind::Deepseek.missing("", None, "deepseek-v4-pro"),
+            ProviderKind::Deepseek.missing(&none, None, "deepseek-v4-pro"),
             Some(Missing::ApiKey)
         );
-        assert_eq!(ProviderKind::Ollama.missing("", None, "gpt-oss:20b"), None);
+        assert_eq!(
+            ProviderKind::Ollama.missing(&none, None, "gpt-oss:20b"),
+            None
+        );
         assert_eq!(Missing::Endpoint.code(), "endpoint");
     }
 

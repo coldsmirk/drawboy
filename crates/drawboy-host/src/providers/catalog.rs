@@ -72,7 +72,7 @@ impl Catalog {
         if let Some(missing) =
             config
                 .kind()
-                .missing(config.api_key().expose(), config.base_url(), config.model())
+                .missing(config.api_key(), config.base_url(), config.model())
         {
             tracing::warn!(
                 provider = config.provider(),
@@ -105,7 +105,7 @@ impl Catalog {
                     .filter(|config| {
                         config
                             .kind()
-                            .missing(config.api_key().expose(), config.base_url(), config.model())
+                            .missing(config.api_key(), config.base_url(), config.model())
                             .is_none()
                     })
             };
@@ -183,7 +183,7 @@ pub(super) fn configured_model(kind: ProviderKind, provider: &ProviderConfig) ->
 /// What a stored provider still lacks before it can run.
 pub(super) fn missing(kind: ProviderKind, provider: &ProviderConfig) -> Option<Missing> {
     kind.missing(
-        provider.api_key.expose(),
+        &provider.api_key,
         Some(&provider.base_url),
         &configured_model(kind, provider),
     )

@@ -123,7 +123,7 @@ Assistant::builder(
 | `.memories(store)`, which every host had to give | `.memory(store)`, or `.scoped_memory(store, scopes)` where the host keeps memory by scopes of its own; without either the assistant keeps none |
 | `.http_client(client)` | `Assistant::builder_with_http_client(host, sessions, models, client)` |
 | `AssistantConfig::resolve(kind, key, model, base_url, settings)` and its fields | `ModelConfig::new(kind, key, model).with_base_url(url).with_settings(settings)`; read it by its getters (`config.model()`). `.with_provider(id, label)` names the provider, and answers an `InvalidId` where the id is empty or holds a `/` |
-| an API key as a `String` | `ApiKey`, made from a text by `.into()` and read by `.expose()`; its `Debug` never prints it |
+| an API key as a `String` | `ApiKey`, made from a text by `.into()` and read by `.expose()`; its `Debug` never prints it. `ProviderKind::missing` takes one |
 | `assistant.providers()`, `assistant.memory()` | the same, as an `Option` |
 
 `build()` needs no runtime around it: the relay is listened to from the first turn on.
