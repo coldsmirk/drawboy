@@ -27,8 +27,8 @@ Every response stamps the `x-drawboy-protocol` version header and formats errors
 
 ```toml
 [dependencies]
-drawboy-axum = "0.6.0"
-drawboy-host = "0.6.0"
+drawboy-axum = "0.6.1"
+drawboy-host = "0.6.1"
 ```
 
 ## Documentation

@@ -21,8 +21,8 @@ advisory-locked schema migrations (`migrate`) embedded in the crate.
 
 ```toml
 [dependencies]
-drawboy-host = "0.6.0"
-drawboy-postgres = "0.6.0"
+drawboy-host = "0.6.1"
+drawboy-postgres = "0.6.1"
 ```
 
 ## Documentation
