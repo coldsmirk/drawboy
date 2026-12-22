@@ -14,25 +14,19 @@ import type { ChangeEvent, ClipboardEvent, DragEvent, KeyboardEvent, ReactNode }
 import type { ImageAttachment } from "./image";
 import type { AssistantLocale } from "./locales";
 
-import { answersApproval, currentModel } from "@coldsmirk/drawboy-core";
+import { answersApproval, attachmentDataUrl, attachmentFromDataUrl, currentModel } from "@coldsmirk/drawboy-core";
 import { ActionIcon, CloseButton, Group, Stack, Text, Textarea, Tooltip } from "@mantine/core";
 import { nanoid } from "nanoid";
 import { useEffect, useRef, useState } from "react";
 
-import {
-  useAssistant,
-  useAssistantLocale,
-  useAssistantSelector,
-  useComposerFocus,
-  useSend
-} from "./context";
+import { useComposerFocus } from "./composer-focus";
+import { useAssistant, useAssistantLocale, useAssistantSelector, useSend } from "./context";
 import { IconArrowUp, IconClock, IconPhoto, IconStop } from "./icons";
 import {
   dataUrlBytes,
   extractImageFiles,
   fileToImageAttachment,
   isFileDrag,
-  splitDataUrl,
   SUPPORTED_IMAGE_TYPES
 } from "./image";
 import { answerBytes } from "./interaction-cards";
@@ -68,7 +62,7 @@ function excess(text: string, answers: boolean, limits: ClientLimits, locale: As
   if (answers) {
     const bytes = answerBytes({ approved: false, words: text });
 
-    return bytes > limits.max_answer_bytes ? locale.answerTooLong(bytes, limits.max_answer_bytes) : null;
+    return bytes > limits.max_answer_bytes ? locale.denialTooLong(bytes, limits.max_answer_bytes) : null;
   }
 
   const { length } = [...text];
@@ -107,14 +101,7 @@ export function Composer({ placeholder, toolbar }: ComposerProps) {
   // it: an Enter arriving right after a composition ended is the IME confirm, not a send.
   const compositionEndedAt = useRef(0);
 
-  // The focus seam: a card that took focus hands it back here when it goes.
-  useEffect(() => {
-    composerFocus.current = () => textarea.current?.focus();
-
-    return () => {
-      composerFocus.current = null;
-    };
-  }, [composerFocus]);
+  useEffect(() => composerFocus.stand(() => textarea.current?.focus()), [composerFocus]);
 
   const live = status !== "idle";
   const text = draft.trim();
@@ -142,7 +129,7 @@ export function Composer({ placeholder, toolbar }: ComposerProps) {
 
     const messages = client.takeHandedBack();
     const restoredText = messages.map(message => message.text).filter(message => message !== "").join("\n");
-    const restoredImages = withIds(messages.flatMap(message => message.options.attachmentPreviews ?? []));
+    const restoredImages = withIds(messages.flatMap(message => (message.options.attachments ?? []).map(attachment => attachmentDataUrl(attachment))));
 
     if (restoredText !== "") {
       setDraft(current => current === "" ? restoredText : `${restoredText}\n${current}`);
@@ -187,11 +174,11 @@ export function Composer({ placeholder, toolbar }: ComposerProps) {
 
   function submit(submitted: string, submittedImages: PendingImage[]) {
     const attachments = submittedImages
-      .map(image => splitDataUrl(image.dataUrl))
+      .map(image => attachmentFromDataUrl(image.dataUrl))
       .filter(attachment => attachment !== null);
 
     // A send that never lands is handed back.
-    void send(submitted, { attachments, attachmentPreviews: submittedImages.map(image => image.dataUrl) });
+    void send(submitted, { attachments });
   }
 
   function handleSend() {
@@ -353,7 +340,7 @@ export function Composer({ placeholder, toolbar }: ComposerProps) {
             variant="unstyled"
             placeholder={off
               ? locale.composerPlaceholderOff
-              : approvalWaits
+              : answers
                 ? locale.composerPlaceholderApproval
                 : placeholder ?? locale.composerPlaceholder}
             onChange={event => {

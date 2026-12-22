@@ -375,11 +375,12 @@ heddle**.
 | `ModelChoice` / choice id `provider/model` | `model` alone; minted choice ids; operator slugs (`fast`, `deep`) | What a user picks among, named by its provider and model id: unambiguous across providers, stable while the model is offered, and derivable from a transcript entry's `Origin` — so a conversation's last model is read from its record, not stored beside it. Slugs would survive a model upgrade, at the price of one more thing to configure and no way back from the record. |
 | offered models (`OfferedModel`, `ProviderService::offer`, `PUT /config/offered`) | per-user model settings; a flag on each provider config; the model list in the `Host` trait | The operator's runtime list, beside the default the active provider already names: configuration is runtime state here, and one ordered list, whole-replaced, is what a settings form edits. Each entry rides a provider configuration, so keys stay per endpoint. |
 | `ModelPicker` / `selectModel` / `currentModel` | keeping `ModelChip` (the operator's switcher trigger); a per-send model option only | The composer's model control is the user's now; the operator's switcher (the deployment default) hangs off it. The pick is view state in the client (`model`), and `currentModel` resolves it against what the status offers, falling back to the default — one rule for the chip, the composer's image input, the gauge, and every send. |
-| `Activity` / `ToolFace.doing`, `done`, `found`, `by`, `why` | `ToolGroup`, `Steps`; a `verb` with tenses; one `summary` callback | The line says what the assistant is doing, then what it did: activity is that, and a "tool group" is already the engine's word for deferred tools. The words are the host's sentence by sentence, since no pattern conjugates a verb in every language. |
+| `Activity` / `ToolFace.doing`, `done`, `result`, `criteria`, `failure` | `ToolGroup`, `Steps`; a `verb` with tenses; one `summary` callback; `found`, `by`, `why` | The line says what the assistant is doing, then what it did: activity is that, and a "tool group" is already the engine's word for deferred tools. The words are the host's sentence by sentence, since no pattern conjugates a verb in every language; the nouns name what each holds, where `why` beside a card would read as why it asks. |
 | `CallLine` | `ToolCard` | One call in a line of its own; the card is what waits on the user. |
 | `ToolFace.detail` / `toolDetail` / `ToolJson` | a `debug` flag; `renderInput` + `renderOutput` | What a call asks and left, in full, is one thing the host draws once — for the card that asks and the line that opens. The wire's JSON is one such detail, asked for by name. |
 | `useSend` / provider `getContext` | `getContext` on the panel, the composer and the suggestions each | One seam reads the host's context as a turn is sent, whoever sends it: a question asked again from a failure's line needs it as the composer does. |
 | `askAgain` | `retry` | `retry` is the engine's word for a request tried again within a turn. This is a new turn: the same question, under the record of the first. |
+| `useFocusComposer` | a `focusComposer` on the client; a ref on `Composer` | The cursor is the page's, so the seam is the provider's, not the framework-free client's; a ref would reach only a host that mounts the composer itself. Asked before a composer stands, it is done once one does, as a draft waits. |
 | `fillDraft` | `suggest`, `prefill`, a controlled composer | Words for the user's draft, unsent, through the one way words come back to it (`handedBack`): they merge with what is typed, and wait for a composer that is not mounted yet. |
 | `useViewState` | plain `useState`; `usePersistentState`, `useRetainedState` | It is `useState` for a *view* choice (an opened card, an expanded block), kept per place in the transcript so a message remounted by the virtualizer reads it back; "persistent" would promise storage beyond the transcript. |
 | `--drawboy-*` CSS custom properties | `--dwb-*` | Matches nodeloom's full-name convention. |
@@ -591,15 +592,23 @@ so a restored conversation groups as it streamed.
 about, taking half the panel. At its call it scrolls with the conversation, which costs two promises
 the virtualizer has to keep: the message holding it stays mounted wherever the reader scrolls (what
 they did in the card is in it), and the button that leads back to the latest says that something waits
-there. It never takes the focus from the composer while it asks for an approval, since words typed
-there answer it; it is announced to assistive technology beside the transcript, whose streaming tail is
-busy and announces nothing.
+there — whether the card is on view is observed, since it appears, grows and is shown again without a
+scroll. It never takes the focus from the composer while it asks for an approval, since words typed
+there answer it; it is announced to assistive technology beside the transcript, whose tail is busy, and
+silent, while it is written — and not while it waits on the user, who has the card to read.
+
+**An answer has landed when the stream says so.** The answer's request can lose its response after the
+server took it, and "it did not go through" would then be false: the words would stand in the
+transcript and in the draft, and a second Enter would decline the next card with them. So the card
+stays, inert, until `interaction_resolved`; a request that broke off is sent again — a card takes one
+answer, so twice is once — and a `409` to that sending says the first had landed (`answer-delivery`).
+Only a verdict that refuses it, or no word at all, gives the card and the words back.
 
 **A failed turn is asked again, not resumed.** The record is append-only, so asking again sends the
 latest question as a new message under the failure (`askAgain`). It is offered on the line that says
 why the reply stopped, while that is the conversation's latest word, for a cause that is nobody's
-choice and left nothing unseen: never after a tool ran out of time or an outcome unknown, where
-asking twice may do twice.
+choice and left nothing unseen: never after a tool ran out of time, or where any call of the turn ended
+unknown, since asking twice may do twice.
 
 ## 10. Non-goals
 

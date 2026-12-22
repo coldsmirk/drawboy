@@ -14,13 +14,14 @@ import type {
   SendResolution,
   ToolState
 } from "@coldsmirk/drawboy-core";
-import type { ComponentType, ReactNode, RefObject } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type { Components, Options } from "react-markdown";
 
 import type { AssistantLocale } from "./locales";
 
-import { createContext, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { createContext, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
+import { ComposerFocusContext, createComposerFocus } from "./composer-focus";
 import { en } from "./locales";
 
 /**
@@ -82,9 +83,9 @@ export type InteractionRenderer = (card: InteractionCardProps) => ReactNode;
  * {@link AssistantProviderProps.tools}. Every field is optional.
  *
  * A call that asks nothing of the user is told in the transcript's activity line, where a run of
- * them is one: `doing` while it runs, `done` once it has, `found` beside it, `by` beneath it once
- * the line is opened. A call that asked — an approval, a question — stands in a line of its own:
- * its `label`, its `subject`, how it came out, and `why` where it failed.
+ * them is one: `doing` while it runs, `done` once it has, its `result` beside it, its `criteria`
+ * beneath it once the line is opened. A call that asked — an approval, a question — stands in a line of its own:
+ * its `label`, its `subject`, how it came out, and its `failure` where it did not succeed.
  */
 export interface ToolFace {
   /**
@@ -117,16 +118,16 @@ export interface ToolFace {
   /**
    * What came of a call that succeeded, in a word or two: "3 found". Left out: nothing.
    */
-  found?: ToolPhrase;
+  result?: ToolPhrase;
   /**
    * What the call went by, where that narrows it: "Status is Pending". Left out: nothing.
    */
-  by?: ToolPhrase;
+  criteria?: ToolPhrase;
   /**
-   * Why a call that asked the user did not succeed. Left out: nothing — a tool's error is written
-   * for the model.
+   * What went wrong with a call that asked the user and did not succeed. Left out: nothing — a
+   * tool's error is written for the model.
    */
-  why?: ToolPhrase;
+  failure?: ToolPhrase;
   /**
    * What the call asks and what it left, in full: the body of its approval card, and what its line
    * opens onto once it is answered. Left out: {@link AssistantProviderProps.toolDetail}, then the
@@ -265,12 +266,6 @@ UiContext.displayName = "AssistantUiContext";
 const SendContext = createContext<(() => unknown) | null>(null);
 SendContext.displayName = "AssistantSendContext";
 
-/**
- * Where focus returns when a card it sat in goes away: the composer registers itself here.
- */
-const ComposerFocusContext = createContext<RefObject<(() => void) | null> | null>(null);
-ComposerFocusContext.displayName = "AssistantComposerFocusContext";
-
 export interface AssistantProviderProps {
   client: AssistantClient;
   locale?: AssistantLocale;
@@ -311,7 +306,7 @@ export function AssistantProvider({
   markdown = NO_MARKDOWN_OPTIONS,
   children
 }: AssistantProviderProps) {
-  const composerFocus = useRef<(() => void) | null>(null);
+  const [composerFocus] = useState(createComposerFocus);
   // Hosts write this inline: its identity changes with every render, and nothing re-renders for it.
   const latestContext = useRef(getContext);
   const readContext = useCallback(() => latestContext.current?.(), []);
@@ -432,17 +427,4 @@ export function useAssistantState(): AssistantClientState {
   const client = useAssistant();
 
   return useSyncExternalStore(client.subscribe, client.getState, client.getState);
-}
-
-/**
- * The composer's focus seam (internal).
- */
-export function useComposerFocus(): RefObject<(() => void) | null> {
-  const holder = use(ComposerFocusContext);
-
-  if (!holder) {
-    throw new Error(OUTSIDE_PROVIDER);
-  }
-
-  return holder;
 }

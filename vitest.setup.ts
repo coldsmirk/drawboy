@@ -26,6 +26,16 @@ class ResizeObserverStub {
 
 vi.stubGlobal("ResizeObserver", ResizeObserverStub);
 
+// Nothing is ever on view, or off it, without a layout: a spec that needs either says so itself.
+class IntersectionObserverStub {
+  observe = vi.fn();
+  unobserve = vi.fn();
+  disconnect = vi.fn();
+  takeRecords = vi.fn();
+}
+
+vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
+
 // The font loading API (Mantine's autosizing Textarea re-measures when fonts load).
 Object.defineProperty(document, "fonts", {
   configurable: true,

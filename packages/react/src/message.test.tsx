@@ -1,9 +1,12 @@
+import type { UiMessage } from "@coldsmirk/drawboy-core";
+
 import { act, fireEvent, screen } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
 
 import { describe, expect, it } from "vitest";
 
+import { Composer } from "./composer";
 import { Message } from "./message";
 import { assistantMessage, fakeClient, renderWithAssistant, STATUS, waitingApproval } from "./testing";
 
@@ -218,6 +221,50 @@ describe("a turn that failed", () => {
     expect(offer()).not.toBeInTheDocument();
     act(() => client.setState({ messages: [failed], assistant: { ...STATUS, enabled: false } }));
     expect(offer()).not.toBeInTheDocument();
+  });
+
+  it("is never offered where a call of the turn may have taken effect unseen", () => {
+    const crashed = assistantMessage([
+      {
+        type: "tool",
+        tool_call_id: "c1",
+        name: "sync_remote",
+        input: {},
+        state: "output_unknown",
+        asked: "approval"
+      },
+      {
+        type: "error",
+        code: "overloaded",
+        message: "server wording"
+      }
+    ]);
+    const question: UiMessage = { role: "user", parts: [{ type: "text", text: "Sync." }] };
+    const client = fakeClient({ messages: [question, crashed] });
+    const { rerender } = renderWithAssistant(<Message live={false} message={crashed} />, client);
+
+    expect(offer()).not.toBeInTheDocument();
+
+    // An unknown end in a turn before is not this one's.
+    act(() => client.setState({ messages: [question, crashed, question, failed] }));
+    rerender(<Message live={false} message={failed} />);
+    expect(offer()).toBeInTheDocument();
+  });
+
+  it("hands the focus to the composer as the turn begins", () => {
+    const client = fakeClient({ messages: [failed] });
+
+    renderWithAssistant(
+      <>
+        <Message live={false} message={failed} />
+        <Composer />
+      </>,
+      client
+    );
+    act(() => offer()!.focus());
+    act(() => client.setState({ status: "sending" }));
+
+    expect(screen.getByRole("textbox")).toHaveFocus();
   });
 
   it.each([["cancelled", false], ["tool_timeout", false], ["length", false], ["shutdown", true], ["client_gone", true]] as const)(

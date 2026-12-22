@@ -17,7 +17,7 @@
 }
 
 .drawboy-panel-header {
-  padding: var(--drawboy-pad, 12px) var(--drawboy-pad, 12px) 8px;
+  padding: var(--drawboy-pad, 16px) var(--drawboy-pad, 16px) 8px;
   border-bottom: 1px solid var(--drawboy-line, var(--mantine-color-default-border));
 }
 
@@ -393,6 +393,11 @@
   color: var(--mantine-color-text);
 }
 
+/* Several calls in the line, a separator before each that says something but the first. */
+.drawboy-told:not(:empty) ~ .drawboy-told:not(:empty)::before {
+  content: attr(data-separator);
+}
+
 .drawboy-tool-icon {
   display: inline-flex;
   flex-shrink: 0;
@@ -414,12 +419,12 @@
   padding: 10px 12px;
   margin: 6px 0 0;
   list-style: none;
-  background: var(--drawboy-sunken, var(--mantine-color-gray-0));
+  background: var(--drawboy-surface-sunken, var(--mantine-color-gray-0));
   border-radius: var(--drawboy-radius, var(--mantine-radius-md));
 }
 
 :where([data-mantine-color-scheme="dark"]) .drawboy-steps {
-  background: var(--drawboy-sunken, var(--mantine-color-dark-6));
+  background: var(--drawboy-surface-sunken, var(--mantine-color-dark-6));
 }
 
 .drawboy-step {
@@ -447,7 +452,7 @@
   line-height: inherit;
 }
 
-.drawboy-step-by {
+.drawboy-step-criteria {
   display: block;
   font-size: var(--mantine-font-size-xs);
   line-height: 20px;
@@ -475,6 +480,12 @@
   padding: 10px 14px;
   font-size: inherit;
   line-height: 22px;
+}
+
+/* Inside the line: what holds it clips what is drawn around it. */
+.drawboy-call-line:focus-visible {
+  outline: 2px solid var(--drawboy-accent, var(--mantine-primary-color-filled));
+  outline-offset: -2px;
 }
 
 [aria-expanded].drawboy-call-line:hover {
@@ -520,7 +531,7 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--drawboy-secondary, var(--mantine-color-dimmed));
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
   white-space: nowrap;
 }
 
@@ -531,7 +542,7 @@
 
 .drawboy-call-aside {
   display: block;
-  color: var(--drawboy-secondary, var(--mantine-color-dimmed));
+  color: var(--drawboy-muted, var(--mantine-color-dimmed));
 }
 
 .drawboy-call-detail {
@@ -1238,7 +1249,7 @@
 .drawboy-devtools {
   height: 100%;
   min-height: 0;
-  padding: var(--drawboy-pad, 12px);
+  padding: var(--drawboy-pad, 16px);
 }
 
 .drawboy-devtools-log {

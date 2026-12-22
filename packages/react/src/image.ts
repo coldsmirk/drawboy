@@ -1,8 +1,8 @@
 // Client-side image intake: accept png/jpeg/webp/gif, downscale oversized bitmaps on a canvas
 // before base64-encoding (the server's per-image ceiling, `limits.max_attachment_bytes`, is for
-// clients that don't), and split data URLs into the wire attachment shape.
+// clients that don't).
 
-import type { ChatAttachment } from "@coldsmirk/drawboy-core";
+import { attachmentFromDataUrl } from "@coldsmirk/drawboy-core";
 
 export const SUPPORTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
@@ -13,7 +13,7 @@ const MAX_EDGE = 1568;
 
 export interface ImageAttachment {
   /**
-   * The (possibly downscaled) image as a data URL — the optimistic transcript preview.
+   * The (possibly downscaled) image as a data URL: what the draft draws, and what is sent.
    */
   dataUrl: string;
 }
@@ -107,23 +107,10 @@ export async function fileToImageAttachment(file: File): Promise<ImageAttachment
 }
 
 /**
- * Split a data URL into the wire attachment; null for a malformed one.
- */
-export function splitDataUrl(dataUrl: string): ChatAttachment | null {
-  const match = /^data:(?<mime>[^;]+);base64,(?<data>.+)$/.exec(dataUrl);
-
-  if (!match?.groups) {
-    return null;
-  }
-
-  return { media_type: match.groups.mime ?? "", data: match.groups.data ?? "" };
-}
-
-/**
  * The decoded size of a base64 data URL's payload, in bytes.
  */
 export function dataUrlBytes(dataUrl: string): number {
-  const data = splitDataUrl(dataUrl)?.data ?? "";
+  const data = attachmentFromDataUrl(dataUrl)?.data ?? "";
   const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
 
   return Math.floor((data.length * 3) / 4) - padding;

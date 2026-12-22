@@ -9,6 +9,7 @@ export { CodeBlock, JsonBlock, SummaryBlock } from "./code-block";
 export { CompactionMarker } from "./compaction-marker";
 export type { ComposerProps } from "./composer";
 export { Composer } from "./composer";
+export { useFocusComposer } from "./composer-focus";
 export type {
   AssistantProviderProps,
   AssistantUiConfig,
@@ -46,7 +47,6 @@ export {
   fileToImageAttachment,
   isFileDrag,
   isSupportedImage,
-  splitDataUrl,
   SUPPORTED_IMAGE_TYPES
 } from "./image";
 export { ImageThumb } from "./image-thumb";

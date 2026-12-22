@@ -25,7 +25,7 @@ import "@coldsmirk/drawboy-react/math.css";
   client={client}
   locale={locales.zhCN}
   tools={{
-    find_notes: { label: "查找笔记", doing: "正在查找笔记", done: "查找了笔记", found: part => `${countOf(part)} 条` },
+    find_notes: { label: "查找笔记", doing: "正在查找笔记", done: "查找了笔记", result: part => `${countOf(part)} 条` },
     save_note: { label: "保存笔记", icon: <IconDeviceFloppy />, subject: NoteTitle, detail: part => <Note input={part.input} /> },
     note_stats: { render: part => <NoteStatsCard part={part} /> }
   }}
@@ -44,12 +44,14 @@ import "@coldsmirk/drawboy-react/math.css";
 
 - **What a turn looked at is one line.** A run of calls that ask nothing of the user — with the
   reasoning between them — folds into a line in words: what it is doing, then what it did and what
-  came of it; opened, one line per call. **`tools`** gives the words, per tool: `doing`, `done`,
-  `found` ("3 条"), and `by`, what the call went by. Each is a string, or drawn from the call — as a
-  component, so it may look a record up. Left out, the line says the `label`.
+  came of it; opened, one line per call. **`tools`** gives the words, per tool: `doing`, `done`, the
+  `result` ("3 条"), and the `criteria` the call went by. Each is a string, or drawn from the call — as
+  a component, so it may look a record up. Left out, the line says the `label`. A call that did not
+  succeed says so, in the line as beneath it.
 - **A call that asks the user stands in its own place.** While it waits, its card is there, in the
   transcript; answered, it is one line — `label`, `subject` (what it is about, in the host's own
-  terms: a component given the call's input), how it came out, and `why` where it failed. `detail` is
+  terms: a component given the call's input), how it came out, and the `failure` where it did not
+  succeed. `detail` is
   what the call asks and left in full: the card's body, and what the line opens onto. `label` names
   the card's button too, and may read the act from the input; `icon` is the act's (any icon set —
   size and color are normalized). `interaction` replaces the tool's card, `render` draws the call
@@ -63,7 +65,8 @@ import "@coldsmirk/drawboy-react/math.css";
   under the record of the first.
 - **`getContext`** is the host's context for each turn, read as it is sent — from the composer, a
   suggestion, a question asked again, or a host's own start page through `useSend()`.
-- **Words can be put in the box**, unsent: `client.fillDraft(text)`.
+- **Words can be put in the box**, unsent: `client.fillDraft(text)`; `useFocusComposer()` puts the
+  cursor there. Both wait for a composer that is not mounted yet.
 - **`interactionRenderers`** (by card kind), **`dataRenderers`** (by `data_type`), and
   **`fenceRenderers`** (fenced code by language; a fence no renderer takes is a code block) are
   the other override points. A renderer that throws falls back to the default rendering — it
@@ -150,9 +153,9 @@ slice it reads. Every compound is exported, so hosts can compose their own surfa
 formed one.
 
 **Theming**: set any of these on a container — `--drawboy-surface`, `--drawboy-surface-raised`,
-`--drawboy-surface-hover`, `--drawboy-sunken`, `--drawboy-line`, `--drawboy-line-input`,
+`--drawboy-surface-hover`, `--drawboy-surface-sunken`, `--drawboy-line`, `--drawboy-line-input`,
 `--drawboy-shadow-edge`, `--drawboy-shadow-raised`, `--drawboy-accent`, `--drawboy-muted`,
-`--drawboy-secondary`, `--drawboy-ok`, `--drawboy-failed`, `--drawboy-waiting`, `--drawboy-radius`,
+`--drawboy-ok`, `--drawboy-failed`, `--drawboy-waiting`, `--drawboy-radius`,
 `--drawboy-radius-card`, `--drawboy-radius-bubble`, `--drawboy-radius-input`, `--drawboy-card-width`,
 `--drawboy-pad`, `--drawboy-message-gap`, `--drawboy-user-bubble`, `--drawboy-code-bg`,
 `--drawboy-table-header`, `--drawboy-drop-veil`, `--drawboy-foot-max`, `--drawboy-drawer-z`,

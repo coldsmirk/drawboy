@@ -4,7 +4,7 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { Conversation } from "./conversation";
 import { assistantMessage, fakeClient, renderWithAssistant, waitingApproval } from "./testing";
@@ -49,6 +49,37 @@ function scrollTo(container: HTMLElement, top: number): void {
 
   Object.defineProperty(viewport, "scrollTop", { configurable: true, value: top });
   fireEvent.scroll(viewport);
+}
+
+// jsdom sees nothing: what is on view is said by hand.
+function observeIntersections(): { report: (element: Element, isIntersecting: boolean) => void } {
+  const observers = new Map<Element, IntersectionObserverCallback>();
+
+  vi.stubGlobal("IntersectionObserver", class {
+    readonly #callback: IntersectionObserverCallback;
+
+    constructor(callback: IntersectionObserverCallback) {
+      this.#callback = callback;
+    }
+
+    observe(element: Element) {
+      observers.set(element, this.#callback);
+    }
+
+    disconnect() {
+      for (const [element, callback] of observers) {
+        if (callback === this.#callback) {
+          observers.delete(element);
+        }
+      }
+    }
+  });
+
+  return {
+    report: (element, isIntersecting) => {
+      observers.get(element)?.([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver);
+    }
+  };
 }
 
 describe("Conversation", () => {
@@ -255,7 +286,20 @@ describe("Conversation", () => {
     expect(screen.getByLabelText("Reason")).toHaveValue("half typed");
   });
 
-  it("announces a card that waits, and leads to it from wherever the reader is", async () => {
+  it("lets assistive technology read a card while it waits: a turn parked on the user is not busy", () => {
+    const { pendingInteraction, ...waiting } = waitingApproval({ title: "milk" });
+    const client = fakeClient(waiting);
+    const { container } = renderWithAssistant(<Conversation />, client);
+
+    expect(container.querySelector("[aria-busy=\"true\"]")).not.toBeNull();
+    act(() => client.setState({ pendingInteraction }));
+    expect(container.querySelector("[aria-busy=\"true\"]")).toBeNull();
+    act(() => client.setState({ pendingInteraction: null }));
+    expect(container.querySelector("[aria-busy=\"true\"]")).not.toBeNull();
+  });
+
+  it("announces a card that waits, and leads to it wherever it is out of view", async () => {
+    const observed = observeIntersections();
     const { messages = [], ...waiting } = waitingApproval({ title: "milk" });
     const client = fakeClient({ ...waiting, messages: [...exchanges(20), ...messages] });
     const { container } = renderWithAssistant(
@@ -272,10 +316,17 @@ describe("Conversation", () => {
 
     Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 10_000 });
     act(() => screen.getByLabelText("Elsewhere").focus());
-    // (jsdom's boxes are all empty, so a card is never on view.)
     scrollTo(container, 0);
+    expect(await screen.findByRole("button", { name: "Jump to latest" })).toBeInTheDocument();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Waiting for your confirmation" }));
-    expect(screen.getByRole("region", { name: "Waiting for your confirmation" })).toHaveFocus();
+    // With no scroll of the reader's, as when a card appears below them.
+    const card = screen.getByRole("region", { name: "Waiting for your confirmation" });
+
+    act(() => observed.report(card, false));
+    fireEvent.click(screen.getByRole("button", { name: "Waiting for your confirmation" }));
+    expect(card).toHaveFocus();
+
+    act(() => observed.report(card, true));
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeInTheDocument();
   });
 });

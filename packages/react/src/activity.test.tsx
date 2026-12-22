@@ -31,8 +31,8 @@ const TOOLS: Record<string, ToolFace> = {
     label: "查找记录",
     doing: "正在查找请假申请",
     done: "查找了请假申请",
-    found: ({ summary }) => `${(JSON.parse(summary ?? "{}") as { count: number }).count} 条`,
-    by: "状态为“待审批”"
+    result: ({ summary }) => `${(JSON.parse(summary ?? "{}") as { count: number }).count} 条`,
+    criteria: "状态为“待审批”"
   },
   read_record: {
     label: "查看记录",
@@ -53,6 +53,11 @@ function show(parts: AssistantPart[], live = false, overrides: Parameters<typeof
 
 function line(): HTMLElement {
   return screen.getAllByRole("button")[0]!;
+}
+
+// What the line says of each of several calls (the stylesheet draws the separator between them).
+function told(): string[] {
+  return [...line().querySelectorAll(".drawboy-told")].map(call => call.textContent);
 }
 
 describe("Activity", () => {
@@ -97,7 +102,36 @@ describe("Activity", () => {
     ]);
 
     // What says the same of every call is said once.
-    expect(line()).toHaveTextContent(/^查找了请假申请，查看了陈建国，查看了王敏$/);
+    expect(told()).toEqual(["查找了请假申请", "查看了陈建国", "查看了王敏"]);
+  });
+
+  it("says of a call among several that it did not succeed, never as one with those that did", () => {
+    const { unmount } = show([
+      call("c1", "read_record"),
+      call("c2", "find_records"),
+      call("c3", "find_records", { state: "output_unknown" }),
+      call("c4", "find_records", { state: "output_unknown" }),
+      call("c5", "find_records", { state: "output_error" })
+    ]);
+
+    expect(told()).toEqual(["查看了记录", "查找了请假申请", "查找了请假申请（结果未知）", "查找了请假申请（没有成功）"]);
+    unmount();
+
+    show([call("c1", "read_record"), call("c2", "find_records", { state: "interrupted" })]);
+    expect(told()).toEqual(["查看了记录", "查找记录（未执行）"]);
+  });
+
+  it("leaves a call a host says nothing of out of the line, unless it did not succeed", () => {
+    const tools: Record<string, ToolFace> = { ...TOOLS, quiet: { label: "整理", done: () => null } };
+    const { unmount } = show([call("c1", "read_record"), call("c2", "quiet"), call("c3", "find_records")], false, { tools });
+    const quiet = [...line().querySelectorAll(".drawboy-told")][1];
+
+    // No separator is drawn before what is empty.
+    expect(quiet).toBeEmptyDOMElement();
+    unmount();
+
+    show([call("c1", "read_record"), call("c2", "quiet", { state: "output_error" })], false, { tools });
+    expect(told()).toEqual(["查看了记录", "整理（没有成功）"]);
   });
 
   it("opens onto one line per call: what it did, what came of it, what it went by", async () => {
@@ -135,7 +169,7 @@ describe("Activity", () => {
   it("has words of its own for the kit's tools", () => {
     show([call("c1", "load_tool_group"), call("c2", "remember"), call("c3", "load_tool_group")]);
 
-    expect(line()).toHaveTextContent(/^准备了工具，写入了记忆$/);
+    expect(told()).toEqual(["准备了工具", "写入了记忆"]);
   });
 
   it("never says a call did what it had no time to", () => {
@@ -159,7 +193,7 @@ describe("Activity", () => {
       }
     });
 
-    expect(line()).toHaveTextContent(/^查找了请假申请，broken$/);
+    expect(told()).toEqual(["查找了请假申请", "broken"]);
     fireEvent.click(line());
     const [first] = await screen.findAllByRole("listitem");
 

@@ -104,9 +104,14 @@ export interface AssistantLocale {
    */
   callSeparator: string;
   /**
+   * How a call that did not succeed ended, after its words in a line that says several: set apart,
+   * so that it is read of that call alone.
+   */
+  callEnding: (state: string) => string;
+  /**
    * Between what a call did and what came of it.
    */
-  foundSeparator: string;
+  resultSeparator: string;
   toolInput: string;
   toolOutput: string;
   /**
@@ -126,6 +131,10 @@ export interface AssistantLocale {
   questionOtherPlaceholder: string;
   submitAnswers: string;
   answerTooLong: (bytes: number, max: number) => string;
+  /**
+   * Words that would decline an approval, past what an answer carries.
+   */
+  denialTooLong: (bytes: number, max: number) => string;
   compactionSeams: Record<CompactionMode, string>;
   showSummary: string;
   hideSummary: string;
@@ -159,7 +168,6 @@ export interface AssistantLocale {
   modelSwitcherNeedsModel: string;
   copyMessage: string;
   copiedMessage: string;
-  retryTurn: string;
   /**
    * Asks the question of a failed turn again.
    */
@@ -297,7 +305,8 @@ export const en: AssistantLocale = {
   unknownOutcome: "It may have taken effect. Check before trying again.",
   callUnderWay: label => `${label}…`,
   callSeparator: ", ",
-  foundSeparator: " · ",
+  callEnding: state => ` (${state.toLowerCase()})`,
+  resultSeparator: " · ",
   toolInput: "Input",
   toolOutput: "Result",
   interactionWaiting: {
@@ -312,6 +321,7 @@ export const en: AssistantLocale = {
   questionOtherPlaceholder: "Type your answer…",
   submitAnswers: "Submit answers",
   answerTooLong: (bytes, max) => `The answers are too long (${bytes} of ${max} bytes).`,
+  denialTooLong: (bytes, max) => `Too long to answer the confirmation with (${bytes} of ${max} bytes).`,
   compactionSeams: {
     summary: "Earlier conversation compacted into a summary",
     truncate: "Earlier conversation truncated to fit the context"
@@ -336,7 +346,6 @@ export const en: AssistantLocale = {
   modelSwitcherNeedsModel: "Needs model",
   copyMessage: "Copy",
   copiedMessage: "Copied",
-  retryTurn: "Retry",
   askAgain: "Ask again",
   turnFailed: cause => `${cause}, so the reply stopped.`,
   codeCopy: "Copy code",
@@ -500,7 +509,8 @@ export const zhCN: AssistantLocale = {
   unknownOutcome: "可能已经生效，请核对后再决定是否重试。",
   callUnderWay: label => `${label}…`,
   callSeparator: "，",
-  foundSeparator: " · ",
+  callEnding: state => `（${state}）`,
+  resultSeparator: " · ",
   toolInput: "参数",
   toolOutput: "结果",
   interactionWaiting: {
@@ -515,6 +525,7 @@ export const zhCN: AssistantLocale = {
   questionOtherPlaceholder: "请输入您的回答…",
   submitAnswers: "提交回答",
   answerTooLong: (bytes, max) => `回答过长（${bytes} / ${max} 字节）。`,
+  denialTooLong: (bytes, max) => `用来答复确认的话过长（${bytes} / ${max} 字节）。`,
   compactionSeams: {
     summary: "较早的对话已压缩为摘要",
     truncate: "较早的对话已截断以适应上下文"
@@ -538,7 +549,6 @@ export const zhCN: AssistantLocale = {
   modelSwitcherNeedsModel: "需配置模型",
   copyMessage: "复制",
   copiedMessage: "已复制",
-  retryTurn: "重试",
   askAgain: "重试",
   turnFailed: cause => `${cause}，回答中断了。`,
   codeCopy: "复制代码",

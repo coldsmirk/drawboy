@@ -156,6 +156,8 @@ export interface MessageProps {
 
 function MessageView({ message, live }: MessageProps) {
   const ui = useAssistantUi();
+  // A turn parked on the user is not being written: its card is theirs to read now.
+  const parked = useAssistantSelector(state => state.pendingInteraction !== null);
 
   if (message.role === "compaction") {
     return <CompactionMarker memo={message.memo} mode={message.mode} />;
@@ -181,10 +183,10 @@ function MessageView({ message, live }: MessageProps) {
   const blocks = blocksOf(message.parts, ui);
 
   // Assistant turns render flush — the right-aligned user bubbles already give the transcript
-  // its rhythm. A streaming message is busy, so assistive technology announces it once it settles
+  // its rhythm. A message being written is busy, so assistive technology announces it once it settles
   // rather than token by token.
   return (
-    <Stack aria-busy={live || undefined} className="drawboy-assistant" gap="sm">
+    <Stack aria-busy={(live && !parked) || undefined} className="drawboy-assistant" gap="sm">
       {blocks.map((block, index) => (
         <ViewStateScope key={block.key} id={block.key}>
           <Block block={block} live={live && index === blocks.length - 1} />

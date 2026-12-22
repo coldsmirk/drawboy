@@ -5,13 +5,13 @@ import type { ActivityStep, ToolPart } from "./transcript-blocks";
 
 import { Collapse, UnstyledButton } from "@mantine/core";
 import clsx from "clsx";
-import { Fragment, memo, useId } from "react";
+import { memo, useId } from "react";
 
 import { useAssistantLocale, useAssistantSelector, useAssistantUi } from "./context";
 import { IconChevronDown } from "./icons";
 import { Reasoning } from "./reasoning";
 import { useToolDetail } from "./tool-detail";
-import { Phrase, saysTheSame, ToolFound, ToolIcon, ToolSaid } from "./tool-words";
+import { commonWords, Phrase, ToolEnding, ToolIcon, ToolOutcome, ToolSaid } from "./tool-words";
 import { underWay } from "./transcript-blocks";
 import { useViewState, ViewStateScope } from "./view-state";
 import { Working } from "./working";
@@ -28,33 +28,44 @@ function callsOf(steps: ActivityStep[]): ToolPart[] {
   return steps.map(step => step.part).filter(part => part.type === "tool");
 }
 
-// The calls in a line, each said once, and what came of a lone one.
+// The calls in a line: a lone one with its result; of several, each by what it did — once for those
+// that say and ended the same — and how it ended where it did not succeed.
 function Summary({ calls }: { calls: ToolPart[] }) {
   const { tools, locale } = useAssistantUi();
   const [only, ...others] = calls;
+
+  if (only !== undefined && others.length === 0) {
+    return (
+      <>
+        <ToolSaid part={only} />
+        <ToolOutcome part={only} />
+      </>
+    );
+  }
+
   const said = new Set<string>();
   const told = calls.filter(call => {
-    const repeated = said.has(call.name);
+    const words = commonWords(call, tools, locale);
 
-    if (saysTheSame(call, tools, locale)) {
-      said.add(call.name);
+    if (words === null) {
+      return true;
     }
+
+    const repeated = said.has(words);
+
+    said.add(words);
 
     return !repeated;
   });
 
-  return (
-    <>
-      {told.map((call, index) => (
-        <Fragment key={call.tool_call_id}>
-          {index === 0 ? null : locale.callSeparator}
-          <ToolSaid part={call} />
-        </Fragment>
-      ))}
-
-      {only !== undefined && others.length === 0 ? <ToolFound part={only} /> : null}
-    </>
-  );
+  // A call a host leaves unsaid draws nothing: the separator stands between those that say
+  // something, which the stylesheet can tell and this cannot.
+  return told.map(call => (
+    <span key={call.tool_call_id} className="drawboy-told" data-separator={locale.callSeparator}>
+      <ToolSaid part={call} />
+      <ToolEnding part={call} />
+    </span>
+  ));
 }
 
 function CallStep({ part }: { part: ToolPart }) {
@@ -65,7 +76,7 @@ function CallStep({ part }: { part: ToolPart }) {
   const words = (
     <>
       <ToolSaid part={part} />
-      <ToolFound part={part} />
+      <ToolOutcome part={part} />
     </>
   );
 
@@ -83,8 +94,8 @@ function CallStep({ part }: { part: ToolPart }) {
               </UnstyledButton>
             )}
 
-        <Phrase part={part} phrase={tools[part.name]?.by}>
-          {said => <span className="drawboy-step-by">{said}</span>}
+        <Phrase part={part} phrase={tools[part.name]?.criteria}>
+          {said => <span className="drawboy-step-criteria">{said}</span>}
         </Phrase>
 
         {detail === null

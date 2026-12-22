@@ -43,14 +43,14 @@ function beneath(said: ReactNode): ReactNode {
   return <span className="drawboy-call-aside">{said}</span>;
 }
 
-// What the user should know beneath the line: why it failed, in the host's words; that an unknown
+// What the user should know beneath the line: what went wrong, in the host's words; that an unknown
 // end may have changed something.
 function Aside({ part }: { part: ToolPartView }) {
   const { tools, locale } = useAssistantUi();
 
   switch (part.state) {
     case "output_error": {
-      return <Phrase part={part} phrase={tools[part.name]?.why}>{beneath}</Phrase>;
+      return <Phrase part={part} phrase={tools[part.name]?.failure}>{beneath}</Phrase>;
     }
 
     case "output_unknown": {

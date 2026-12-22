@@ -89,29 +89,33 @@ export function ToolSubject({ name, input }: { name: string; input: unknown }) {
 function Drawn({
   phrase,
   part,
+  silence,
   children
 }: {
   phrase: (part: ToolPartView) => ReactNode;
   part: ToolPartView;
+  silence: ReactNode;
   children: (said: ReactNode) => ReactNode;
 }) {
   const said = phrase(part);
 
-  return said === null || said === undefined || said === "" || said === false ? null : children(said);
+  return said === null || said === undefined || said === "" || said === false ? silence : children(said);
 }
 
 /**
- * One phrase of a face, `children` drawing what it says; nothing where it says nothing.
+ * One phrase of a face, `children` drawing what it says; `silence` where it says nothing.
  */
 export function Phrase({
   phrase,
   part,
   fallback = null,
+  silence = null,
   children = said => said
 }: {
   phrase: ToolPhrase | undefined;
   part: ToolPartView;
   fallback?: ReactNode;
+  silence?: ReactNode;
   children?: (said: ReactNode) => ReactNode;
 }) {
   if (phrase === undefined) {
@@ -122,7 +126,7 @@ export function Phrase({
     ? children(phrase)
     : (
         <RenderBoundary fallback={fallback} resetKey={part}>
-          <Drawn part={part} phrase={phrase}>{children}</Drawn>
+          <Drawn part={part} phrase={phrase} silence={silence}>{children}</Drawn>
         </RenderBoundary>
       );
 }
@@ -147,25 +151,31 @@ export function ToolSaid({ part }: { part: ToolPartView }) {
     return <Phrase fallback={own?.doing ?? locale.callUnderWay(label)} part={part} phrase={face?.doing} />;
   }
 
-  const named = (
-    <>
-      {label}
-      {" "}
-      <ToolSubject input={part.input} name={part.name} />
-    </>
-  );
+  const named = face?.subject === undefined && headlineArgument(part.input) === null
+    ? label
+    : (
+        <>
+          {label}
+          {" "}
+          <ToolSubject input={part.input} name={part.name} />
+        </>
+      );
 
-  return ran(part) ? <Phrase fallback={own?.done ?? named} part={part} phrase={face?.done} /> : named;
+  // A host may leave a call that succeeded unsaid, never one that did not.
+  return ran(part)
+    ? <Phrase fallback={own?.done ?? named} part={part} phrase={face?.done} silence={part.state === "output_available" ? null : named} />
+    : named;
 }
 
 /**
- * Whether every call of the tool says the same of itself, so that a line naming several says it
- * once.
+ * What a call says of itself in the very words any other of its tool that ended alike does, so that
+ * a line naming several says it once; `null` for one whose words are its own.
  */
-export function saysTheSame(part: ToolPartView, tools: Record<string, ToolFace>, locale: AssistantLocale): boolean {
+export function commonWords(part: ToolPartView, tools: Record<string, ToolFace>, locale: AssistantLocale): string | null {
   const face = tools[part.name];
+  const fixed = typeof face?.done === "string" || (face?.done === undefined && face?.label === undefined && locale.builtinTools[part.name] !== undefined);
 
-  return ran(part) && (typeof face?.done === "string" || (face?.done === undefined && face?.label === undefined && locale.builtinTools[part.name] !== undefined));
+  return ran(part) && fixed ? `${part.name}:${part.state}` : null;
 }
 
 function After({ children }: { children: ReactNode }) {
@@ -173,16 +183,16 @@ function After({ children }: { children: ReactNode }) {
 
   return (
     <span className="drawboy-tone-muted">
-      {locale.foundSeparator}
+      {locale.resultSeparator}
       {children}
     </span>
   );
 }
 
 /**
- * What came of a call, after its words: what it found, or how it ended where it did not succeed.
+ * What came of a call, after its words: its result, or how it ended where it did not succeed.
  */
-export function ToolFound({ part }: { part: ToolPartView }) {
+export function ToolOutcome({ part }: { part: ToolPartView }) {
   const { tools } = useAssistantUi();
   const locale = useAssistantLocale();
 
@@ -191,6 +201,17 @@ export function ToolFound({ part }: { part: ToolPartView }) {
   }
 
   return part.state === "output_available"
-    ? <Phrase part={part} phrase={tools[part.name]?.found}>{said => <After>{said}</After>}</Phrase>
+    ? <Phrase part={part} phrase={tools[part.name]?.result}>{said => <After>{said}</After>}</Phrase>
     : <After>{locale.toolStates[part.state]}</After>;
+}
+
+/**
+ * How a call that did not succeed ended, set apart in a line that says several.
+ */
+export function ToolEnding({ part }: { part: ToolPartView }) {
+  const locale = useAssistantLocale();
+
+  return underWay(part.state) || part.state === "output_available"
+    ? null
+    : <span className="drawboy-tone-muted">{locale.callEnding(locale.toolStates[part.state])}</span>;
 }

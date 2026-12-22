@@ -13,19 +13,20 @@ import type { ReactNode } from "react";
 import type { InteractionCardProps, InteractionRenderer, ToolPartView } from "./context";
 
 import { Badge, Button, Checkbox, Group, Radio, Stack, Text, TextInput } from "@mantine/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { RenderBoundary } from "./boundary";
+import { useFocusHandedBack } from "./composer-focus";
 import {
   useAssistant,
   useAssistantLocale,
   useAssistantSelector,
-  useAssistantUi,
-  useComposerFocus
+  useAssistantUi
 } from "./context";
 import { IconCheck } from "./icons";
 import { useToolDetail } from "./tool-detail";
 import { ToolIcon, ToolSubject, useToolLabel } from "./tool-words";
+import { useWaitingCardFrame } from "./waiting-card-view";
 
 /**
  * The free-text sentinel every question offers besides the model's options.
@@ -400,10 +401,9 @@ export function WaitingCard() {
   const { tools, interactionRenderers } = useAssistantUi();
   const pending = useAssistantSelector(state => state.pendingInteraction);
   const answering = useAssistantSelector(state => state.answering);
-  const composerFocus = useComposerFocus();
+  const handedBack = useFocusHandedBack();
+  const reportFrame = useWaitingCardFrame();
   const frame = useRef<HTMLDivElement>(null);
-  // Focus sat in the card when it last moved.
-  const focusInside = useRef(false);
   const pendingId = pending?.id;
   const kind = pending?.kind;
 
@@ -420,15 +420,12 @@ export function WaitingCard() {
     }
   }, [pendingId, kind]);
 
-  // Focus that sat in the card is lost with it (a removed element blurs with no successor): it goes
-  // to the composer.
-  useEffect(() => () => {
-    const active = document.activeElement;
+  // The transcript follows where the card stands.
+  useLayoutEffect(() => {
+    reportFrame(pendingId === undefined ? null : frame.current);
 
-    if (focusInside.current && (active === null || active === document.body)) {
-      composerFocus.current?.();
-    }
-  }, [composerFocus]);
+    return () => reportFrame(null);
+  }, [pendingId, reportFrame]);
 
   if (!pending) {
     return null;
@@ -460,15 +457,7 @@ export function WaitingCard() {
       className="drawboy-card-frame"
       role="region"
       tabIndex={-1}
-      onBlur={event => {
-        // Only a move elsewhere clears it; a card removed under focus blurs with no successor.
-        if (event.relatedTarget !== null && !event.currentTarget.contains(event.relatedTarget)) {
-          focusInside.current = false;
-        }
-      }}
-      onFocus={() => {
-        focusInside.current = true;
-      }}
+      {...handedBack}
     >
       {custom
         ? (

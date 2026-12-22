@@ -13,9 +13,9 @@
 // so history mounting on a scroll is never announced as news — and a card, which appears inside a
 // message still being written, is announced beside it.
 
-import type { AssistantClientState, UiMessage } from "@coldsmirk/drawboy-core";
+import type { UiMessage } from "@coldsmirk/drawboy-core";
 import type { Range, Rect, VirtualItem, Virtualizer } from "@tanstack/react-virtual";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 
 import type { BlockFaces } from "./transcript-blocks";
 
@@ -29,6 +29,7 @@ import { IconArrowDown } from "./icons";
 import { Message } from "./message";
 import { blocksOf, underWay } from "./transcript-blocks";
 import { ViewStateRoot, ViewStateScope } from "./view-state";
+import { useWaitingCard, waitingAt, WaitingCardFrameContext } from "./waiting-card-view";
 import { Working } from "./working";
 
 /**
@@ -49,16 +50,6 @@ const ESTIMATED_SIZE: Record<UiMessage["role"], number> = {
   assistant: 280,
   compaction: 48
 };
-
-/**
- * What stays of the transcript above a card brought to its top (px).
- */
-const CARD_HEADROOM = 12;
-
-/**
- * The frames a card is held at its top for, while the messages above it take their measured sizes.
- */
-const AIMING_FRAMES = 8;
 
 /**
  * Beyond this many viewports the jump back lands at once: a glide would mount every message it
@@ -144,32 +135,33 @@ function awaitingOutput(messages: UiMessage[], faces: BlockFaces): boolean {
   return block.part.type === "tool" || block.part.type === "data" || tail.parts.at(-1)?.type === "step_start";
 }
 
-// The card that waits, wherever it stands in the transcript.
-function waitingCard(scroller: HTMLElement): HTMLElement | null {
-  return scroller.querySelector<HTMLElement>(".drawboy-card-frame");
-}
+// The messages the two ends of the reader's text selection sit in.
+function useSelectedMessages(viewport: RefObject<HTMLElement | null>): readonly number[] {
+  const [selected, setSelected] = useState<readonly number[]>([]);
 
-// Whether any of `card` is on view in `scroller`.
-function onView(scroller: HTMLElement, card: HTMLElement | null): boolean {
-  if (card === null) {
-    return false;
-  }
+  useEffect(() => {
+    const scroller = viewport.current;
 
-  const [view, box] = [scroller.getBoundingClientRect(), card.getBoundingClientRect()];
+    if (!scroller) {
+      return;
+    }
 
-  return box.bottom > view.top && box.top < view.bottom;
-}
+    const onSelectionChange = () => {
+      const selection = document.getSelection();
+      const ends = selection === null || selection.isCollapsed ? [] : [selection.anchorNode, selection.focusNode];
+      const next = [...new Set(ends.map(node => slotOf(scroller, node)))]
+        .filter(index => index !== null)
+        .toSorted((a, b) => a - b);
 
-// The message whose card waits.
-function waitingAt({ messages, pendingInteraction }: AssistantClientState): number | null {
-  if (pendingInteraction === null) {
-    return null;
-  }
+      setSelected(current => current.length === next.length && current.every((index, at) => index === next[at]) ? current : next);
+    };
 
-  const at = messages.findLastIndex(message => message.role === "assistant"
-    && message.parts.some(part => part.type === "tool" && part.tool_call_id === pendingInteraction.toolCallId));
+    document.addEventListener("selectionchange", onSelectionChange);
 
-  return at === -1 ? null : at;
+    return () => document.removeEventListener("selectionchange", onSelectionChange);
+  }, [viewport]);
+
+  return selected;
 }
 
 /**
@@ -291,12 +283,8 @@ function Transcript({ actions }: Required<ConversationProps>) {
   // selection starts and ends in. So does the one whose card waits: what the user did in the card is
   // in it.
   const [focused, setFocused] = useState<number | null>(null);
-  const [selected, setSelected] = useState<readonly number[]>([]);
+  const selected = useSelectedMessages(viewport);
   const waiting = useAssistantSelector(waitingAt);
-  const waitingKind = useAssistantSelector(state => state.pendingInteraction?.kind ?? null);
-  const waitingId = useAssistantSelector(state => state.pendingInteraction?.id ?? null);
-  // Whether any of the card that waits is on view, as of the latest scroll.
-  const [cardShown, setCardShown] = useState(true);
   // Hidden (the drawer stays mounted while closed), the transcript has no geometry to follow by:
   // what arrives meanwhile is followed, or not, once it is shown again.
   const [hidden, setHidden] = useState(false);
@@ -374,6 +362,8 @@ function Transcript({ actions }: Required<ConversationProps>) {
     }
   });
 
+  const card = useWaitingCard(viewport, virtualizer, pinnedRef);
+
   // A transcript opens at its latest message (and stays there while the tail measures).
   useLayoutEffect(() => {
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = keepsReadingPosition;
@@ -429,65 +419,6 @@ function Transcript({ actions }: Required<ConversationProps>) {
     return () => observer.disconnect();
   }, [virtualizer]);
 
-  // A card that appears is read from its top: one taller than the viewport, which following the
-  // transcript would show the end of, is brought to it — again each frame while the messages around
-  // it are still being measured. Through the virtualizer, which would else take a scroll it did not
-  // make for the end moving, and follow it.
-  useEffect(() => {
-    if (waitingId === null) {
-      return;
-    }
-
-    setCardShown(true);
-
-    let frames = 0;
-    let frame = requestAnimationFrame(aim);
-
-    function aim(): void {
-      const scroller = viewport.current;
-      const card = scroller === null ? null : waitingCard(scroller);
-      const following = frames > 0 || pinnedRef.current;
-
-      if (!scroller || !card || !following || card.offsetHeight <= scroller.clientHeight || frames === AIMING_FRAMES) {
-        return;
-      }
-
-      const off = card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - CARD_HEADROOM;
-
-      if (Math.abs(off) > 1) {
-        virtualizer.scrollToOffset(scroller.scrollTop + off);
-      }
-
-      frames += 1;
-      frame = requestAnimationFrame(aim);
-    }
-
-    return () => cancelAnimationFrame(frame);
-  }, [waitingId, virtualizer]);
-
-  // The reader's text selection, by the messages its two ends sit in.
-  useEffect(() => {
-    const scroller = viewport.current;
-
-    if (!scroller) {
-      return;
-    }
-
-    const onSelectionChange = () => {
-      const selection = document.getSelection();
-      const ends = selection === null || selection.isCollapsed ? [] : [selection.anchorNode, selection.focusNode];
-      const next = [...new Set(ends.map(node => slotOf(scroller, node)))]
-        .filter(index => index !== null)
-        .toSorted((a, b) => a - b);
-
-      setSelected(current => current.length === next.length && current.every((index, at) => index === next[at]) ? current : next);
-    };
-
-    document.addEventListener("selectionchange", onSelectionChange);
-
-    return () => document.removeEventListener("selectionchange", onSelectionChange);
-  }, []);
-
   function toLatest() {
     const far = virtualizer.getDistanceFromEnd() > GLIDE_LIMIT * (virtualizer.scrollRect?.height ?? 0);
 
@@ -497,84 +428,76 @@ function Transcript({ actions }: Required<ConversationProps>) {
 
   return (
     <ViewStateRoot>
-      <div className="drawboy-conversation-shell">
-        <ScrollArea
-          className="drawboy-conversation"
-          viewportRef={viewport}
-          // Reaching the end pins at once (the virtualizer reports a scroll only as it settles).
-          onScrollPositionChange={({ y }) => {
-            const element = viewport.current;
+      <WaitingCardFrameContext value={card.report}>
+        <div className="drawboy-conversation-shell">
+          <ScrollArea
+            className="drawboy-conversation"
+            viewportRef={viewport}
+            // Reaching the end pins at once (the virtualizer reports a scroll only as it settles).
+            onScrollPositionChange={({ y }) => {
+              const element = viewport.current;
 
-            if (!element) {
-              return;
-            }
-
-            setCardShown(onView(element, waitingCard(element)));
-
-            if (element.scrollHeight - y - element.clientHeight <= PIN_THRESHOLD) {
-              follow(true);
-            }
-          }}
-        >
-          <div
-            ref={virtualizer.containerRef}
-            aria-label={locale.assistantTitle}
-            className="drawboy-transcript"
-            role="list"
+              if (element && element.scrollHeight - y - element.clientHeight <= PIN_THRESHOLD) {
+                follow(true);
+              }
+            }}
           >
-            {virtualizer.getVirtualItems().map(item => {
-              const message = messages[item.index]!;
-              const tail = item.index === messages.length - 1;
-              const streaming = live && tail;
+            <div
+              ref={virtualizer.containerRef}
+              aria-label={locale.assistantTitle}
+              className="drawboy-transcript"
+              role="list"
+            >
+              {virtualizer.getVirtualItems().map(item => {
+                const message = messages[item.index]!;
+                const tail = item.index === messages.length - 1;
+                const streaming = live && tail;
 
-              // Only the tail is live: a message arriving and the reply settling are announced,
-              // history remounting on a scroll is not. A streaming message is busy, so the reply
-              // is announced once it settles rather than token by token.
-              return (
-                <div
-                  key={item.key}
-                  ref={virtualizer.measureElement}
-                  aria-live={tail ? "polite" : undefined}
-                  aria-posinset={item.index + 1}
-                  aria-setsize={messages.length}
-                  className="drawboy-message-slot"
-                  data-index={item.index}
-                  data-tail={tail || undefined}
-                  role="listitem"
-                  onFocus={() => setFocused(item.index)}
-                >
-                  <ViewStateScope id={String(item.key)}>
-                    <Message live={streaming} message={message} />
-                    {message.role === "assistant" && !streaming ? actions(message) : null}
-                  </ViewStateScope>
+                // Only the tail is live: a message arriving and the reply settling are announced,
+                // history remounting on a scroll is not. A streaming message is busy, so the reply
+                // is announced once it settles rather than token by token.
+                return (
+                  <div
+                    key={item.key}
+                    ref={virtualizer.measureElement}
+                    aria-live={tail ? "polite" : undefined}
+                    aria-posinset={item.index + 1}
+                    aria-setsize={messages.length}
+                    className="drawboy-message-slot"
+                    data-index={item.index}
+                    data-tail={tail || undefined}
+                    role="listitem"
+                    onFocus={() => setFocused(item.index)}
+                  >
+                    <ViewStateScope id={String(item.key)}>
+                      <Message live={streaming} message={message} />
+                      {message.role === "assistant" && !streaming ? actions(message) : null}
+                    </ViewStateScope>
 
-                  {tail ? <TurnActivity /> : null}
-                </div>
-              );
-            })}
-          </div>
-        </ScrollArea>
+                    {tail ? <TurnActivity /> : null}
+                  </div>
+                );
+              })}
+            </div>
+          </ScrollArea>
 
-        {!pinned && messages.length > 0
-          ? (
-              <JumpToLatest
-                waiting={waitingKind === null || cardShown ? null : locale.interactionWaiting[waitingKind]}
-                onJump={() => {
-                  toLatest();
+          {!pinned && messages.length > 0
+            ? (
+                <JumpToLatest
+                  waiting={card.kind !== null && card.outOfView ? locale.interactionWaiting[card.kind] : null}
+                  onJump={() => {
+                    toLatest();
+                    card.focus();
+                  }}
+                />
+              )
+            : null}
 
-                  // To a card that waits, with the focus: the way there is the way to answer it.
-                  if (viewport.current) {
-                    waitingCard(viewport.current)?.focus({ preventScroll: true });
-                  }
-                }}
-              />
-            )
-          : null}
-
-        <VisuallyHidden role="status">
-          {waitingKind === null ? null : locale.interactionWaiting[waitingKind]}
-        </VisuallyHidden>
-      </div>
+          <VisuallyHidden role="status">
+            {card.kind === null ? null : locale.interactionWaiting[card.kind]}
+          </VisuallyHidden>
+        </div>
+      </WaitingCardFrameContext>
     </ViewStateRoot>
   );
 }

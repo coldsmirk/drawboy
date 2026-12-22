@@ -29,7 +29,7 @@ function act(more: Partial<ToolPartView> = {}): ToolPartView {
 function show(part: ToolPartView, tools: Parameters<typeof renderWithAssistant>[2] = {}) {
   return renderWithAssistant(<CallLine part={part} />, fakeClient(), {
     locale: zhCN,
-    tools: { save_note: { label: "保存笔记", why: "标题已经用过" } },
+    tools: { save_note: { label: "保存笔记", failure: "标题已经用过" } },
     ...tools
   });
 }
@@ -46,7 +46,7 @@ describe("CallLine", () => {
     expect(screen.getByRole("button")).toHaveTextContent(`保存笔记买牛奶${words}`);
   });
 
-  it("says why an act failed in the host's words, never in the tool's", () => {
+  it("says what went wrong with an act in the host's words, never in the tool's", () => {
     show(act({ state: "output_error", summary: "{\"error\":\"duplicate key\"}" }));
 
     expect(screen.getByRole("button")).toHaveTextContent("没有成功标题已经用过");

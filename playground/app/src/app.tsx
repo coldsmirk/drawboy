@@ -109,18 +109,18 @@ const TOOLS: Record<LocaleId, Record<string, ToolFace>> = {
       label: "List notes",
       doing: "Listing the notes",
       done: "Listed the notes",
-      found: part => countOf(part, "notes", count => `${count} found`)
+      result: part => countOf(part, "notes", count => `${count} found`)
     },
     find_notes: {
       label: "Search notes",
       doing: part => `Searching notes for “${queryOf(part)}”`,
       done: part => `Searched notes for “${queryOf(part)}”`,
-      found: part => countOf(part, "notes", count => `${count} found`),
-      by: "Titles, most recent first"
+      result: part => countOf(part, "notes", count => `${count} found`),
+      criteria: "Titles, most recent first"
     },
     note_stats: { label: "Note stats", render: noteStatsRenderer },
     save_note: { label: "Save note", icon: SAVE_ICON },
-    sync_remote: { label: "Sync to remote", why: "The remote refused the connection." },
+    sync_remote: { label: "Sync to remote", failure: "The remote refused the connection." },
     web_search: {
       label: "Web search",
       doing: "Searching the web",
@@ -133,18 +133,18 @@ const TOOLS: Record<LocaleId, Record<string, ToolFace>> = {
       label: "查询笔记",
       doing: "正在查询笔记",
       done: "查询了笔记",
-      found: part => countOf(part, "notes", count => `${count} 条`)
+      result: part => countOf(part, "notes", count => `${count} 条`)
     },
     find_notes: {
       label: "查找笔记",
       doing: part => `正在查找“${queryOf(part)}”`,
       done: part => `查找了“${queryOf(part)}”`,
-      found: part => countOf(part, "notes", count => `${count} 条`),
-      by: "按标题查找，最近的在前"
+      result: part => countOf(part, "notes", count => `${count} 条`),
+      criteria: "按标题查找，最近的在前"
     },
     note_stats: { label: "笔记统计", render: noteStatsRenderer },
     save_note: { label: "保存笔记", icon: SAVE_ICON },
-    sync_remote: { label: "远端同步", why: "远端拒绝了连接。" },
+    sync_remote: { label: "远端同步", failure: "远端拒绝了连接。" },
     web_search: {
       label: "网页搜索",
       doing: "正在搜索网页",

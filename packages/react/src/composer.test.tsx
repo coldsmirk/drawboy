@@ -7,6 +7,7 @@ import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
 
 import { Composer } from "./composer";
+import { useFocusComposer } from "./composer-focus";
 import { fakeClient, FLASH, PRO, renderWithAssistant, STATUS, waitingApproval } from "./testing";
 
 function input(): HTMLTextAreaElement {
@@ -19,6 +20,13 @@ function gif(name: string): File {
 
 function type(text: string): void {
   fireEvent.change(input(), { target: { value: text } });
+}
+
+// A host's own way to the box.
+function Ask() {
+  const focusComposer = useFocusComposer();
+
+  return <button type="button" onClick={focusComposer}>Ask</button>;
 }
 
 describe("Composer", () => {
@@ -220,9 +228,52 @@ describe("Composer", () => {
     renderWithAssistant(<Composer />, client);
     type("改成三天，".repeat(5));
 
-    expect(await screen.findByText(/The answers are too long \(\d+ of 60 bytes\)/)).toBeInTheDocument();
+    expect(await screen.findByText(/Too long to answer the confirmation with \(\d+ of 60 bytes\)/)).toBeInTheDocument();
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(client.sent).toEqual([]);
+  });
+
+  it("gives the cursor to a host that asks, once it stands where it does not yet", () => {
+    const { rerender } = renderWithAssistant(<Ask />, fakeClient());
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    rerender(
+      <>
+        <Ask />
+        <Composer />
+      </>
+    );
+    expect(input()).toHaveFocus();
+
+    act(() => screen.getByRole("button", { name: "Ask" }).focus());
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(input()).toHaveFocus();
+  });
+
+  it("says nothing of an answer where an image goes with the words, which none carries", async () => {
+    const client = fakeClient({
+      ...waitingApproval({ title: "milk" }),
+      assistant: {
+        ...STATUS,
+        models: [FLASH],
+        default_model: FLASH.id
+      },
+      handedBack: [
+        {
+          id: "m1",
+          text: "",
+          options: { attachments: [{ media_type: "image/png", data: "iVBORw0KGgo=" }] }
+        }
+      ]
+    }, {
+      ...STATUS,
+      models: [FLASH],
+      default_model: FLASH.id
+    });
+    const { container } = renderWithAssistant(<Composer placeholder="Ask about leave" />, client);
+
+    await vi.waitFor(() => expect(input()).toHaveAttribute("placeholder", "Ask about leave"));
+    expect(container.querySelector(".drawboy-chip-image")).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo=");
   });
 
   it("takes words a host puts in the box, unsent", async () => {
