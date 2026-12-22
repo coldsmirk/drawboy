@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use drawboy::{ModelFacts, ModelSettings};
+use drawboy::{ApiKey, ModelFacts, ModelSettings};
 
 use super::StoreError;
 
@@ -17,8 +17,8 @@ pub struct AssistantState {
     pub active_provider: Option<String>,
 }
 
-/// One stored provider: what an operator set up, by an id of its own. The key is stored as entered
-/// and never leaves the server.
+/// One stored provider: what an operator set up, by an id of its own. The key never leaves the
+/// server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderConfig {
     pub id: String,
@@ -26,7 +26,7 @@ pub struct ProviderConfig {
     pub kind: String,
     /// What people read for it. Empty: the kind's.
     pub label: String,
-    pub api_key: String,
+    pub api_key: ApiKey,
     /// Empty: the provider's default model.
     pub model: String,
     /// Empty: the provider's default endpoint.
@@ -47,7 +47,7 @@ pub enum KeyUpdate {
         base_url: String,
     },
     Clear,
-    Set(String),
+    Set(ApiKey),
 }
 
 /// One provider save.
@@ -138,4 +138,48 @@ pub trait ProviderStore: Send + Sync {
     /// a (provider, model) pair appears once — `Permanent` otherwise, and nothing changes.
     /// Concurrent replacements serialize: one list wins whole.
     async fn set_offered(&self, models: &[OfferedModel]) -> Result<(), StoreError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use drawboy::ProviderKind;
+
+    use super::*;
+    use crate::ProviderDraft;
+
+    #[test]
+    fn nothing_that_holds_a_key_prints_it() {
+        let key = || ApiKey::from("sk-secret");
+        let config = ProviderConfig {
+            id: "ours".to_owned(),
+            kind: "deepseek".to_owned(),
+            label: String::new(),
+            api_key: key(),
+            model: String::new(),
+            base_url: String::new(),
+            settings: ModelSettings::default(),
+            updated_at: Utc::now(),
+        };
+        let update = ProviderUpdate {
+            kind: config.kind.clone(),
+            label: String::new(),
+            api_key: KeyUpdate::Set(key()),
+            model: String::new(),
+            base_url: String::new(),
+            settings: ModelSettings::default(),
+            offered: Vec::new(),
+        };
+        let mut draft = ProviderDraft::new(ProviderKind::Deepseek);
+        draft.api_key = Some(key());
+        for shown in [
+            format!("{config:?}"),
+            format!("{:?}", PutOutcome::Saved(Box::new(config.clone()))),
+            format!("{:?}", update.api_key),
+            format!("{update:?}"),
+            format!("{draft:?}"),
+        ] {
+            assert!(!shown.contains("secret"), "{shown}");
+            assert!(shown.contains("ApiKey(***)"), "{shown}");
+        }
+    }
 }

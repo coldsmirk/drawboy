@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::Json;
 use axum::routing::post;
-use drawboy::ProviderKind;
+use drawboy::{ApiKey, ProviderKind};
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
 use drawboy_host::store::{
     Adoption, AssistantState, KeyUpdate, OfferedModel, ProviderConfig, ProviderStore,
@@ -118,7 +118,7 @@ fn assistant(
 
 fn draft(kind: ProviderKind, api_key: Option<&str>, base_url: &str) -> ProviderDraft {
     let mut draft = ProviderDraft::new(kind);
-    draft.api_key = api_key.map(str::to_owned);
+    draft.api_key = api_key.map(ApiKey::from);
     draft.base_url = base_url.to_owned();
     draft
 }
@@ -143,7 +143,7 @@ async fn a_save_racing_a_move_of_its_provider_carries_no_key_across() {
         update: ProviderUpdate {
             kind: "deepseek".to_owned(),
             label: String::new(),
-            api_key: KeyUpdate::Set("key-b".to_owned()),
+            api_key: KeyUpdate::Set("key-b".into()),
             model: String::new(),
             base_url: "https://b.invalid".to_owned(),
             settings: Default::default(),
@@ -162,7 +162,7 @@ async fn a_save_racing_a_move_of_its_provider_carries_no_key_across() {
     assert!(matches!(resaved, Err(ProviderError::Conflict)));
     let record = store.inner.get("deepseek").await.unwrap().unwrap();
     assert_eq!(
-        (record.base_url.as_str(), record.api_key.as_str()),
+        (record.base_url.as_str(), record.api_key.expose()),
         ("https://b.invalid", "key-b"),
         "B's key stays with B's endpoint"
     );
@@ -184,7 +184,7 @@ async fn a_late_adoption_leaves_the_operators_configuration_alone() {
         update: ProviderUpdate {
             kind: "deepseek".to_owned(),
             label: String::new(),
-            api_key: KeyUpdate::Set("operator-key".to_owned()),
+            api_key: KeyUpdate::Set("operator-key".into()),
             model: "deepseek-v4-flash".to_owned(),
             base_url: String::new(),
             settings: Default::default(),
@@ -196,7 +196,7 @@ async fn a_late_adoption_leaves_the_operators_configuration_alone() {
     assert!(!status.enabled, "the operator switched it off");
     assert_eq!(store.inner.state().await.unwrap(), Some(operator));
     let record = store.inner.get("deepseek").await.unwrap().unwrap();
-    assert_eq!(record.api_key, "operator-key");
+    assert_eq!(record.api_key, ApiKey::from("operator-key"));
     assert_eq!(record.model, "deepseek-v4-flash");
 }
 

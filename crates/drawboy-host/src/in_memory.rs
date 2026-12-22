@@ -13,7 +13,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use drawboy::{
-    FoldRecord, Interaction, MemoryKind, MemoryScope, MemorySettings, Occupancy, StoredEntry,
+    ApiKey, FoldRecord, Interaction, MemoryKind, MemoryScope, MemorySettings, Occupancy,
+    StoredEntry,
 };
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -491,7 +492,7 @@ impl ProviderStore for InMemoryProviderStore {
                 Some(stored) if stored.base_url == *base_url => stored.api_key.clone(),
                 _ => return Ok(PutOutcome::Moved),
             },
-            KeyUpdate::Clear => String::new(),
+            KeyUpdate::Clear => ApiKey::default(),
             KeyUpdate::Set(key) => key.clone(),
         };
         let saved = provider_from(id, update, api_key);
@@ -525,7 +526,7 @@ impl ProviderStore for InMemoryProviderStore {
         if !state.providers.contains_key(id) {
             let api_key = match &update.api_key {
                 KeyUpdate::Set(key) => key.clone(),
-                KeyUpdate::Keep { .. } | KeyUpdate::Clear => String::new(),
+                KeyUpdate::Keep { .. } | KeyUpdate::Clear => ApiKey::default(),
             };
             state
                 .providers
@@ -580,7 +581,7 @@ impl ProviderStore for InMemoryProviderStore {
 }
 
 /// The provider `id` as `update` leaves it.
-fn provider_from(id: &str, update: &ProviderUpdate, api_key: String) -> ProviderConfig {
+fn provider_from(id: &str, update: &ProviderUpdate, api_key: ApiKey) -> ProviderConfig {
     ProviderConfig {
         id: id.to_owned(),
         kind: update.kind.clone(),

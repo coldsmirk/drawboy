@@ -388,6 +388,9 @@ setter takes the name its reading needs, and one half of a pair then has to be c
 | `ToolOutput` / `ToolError` | `Value` for both, told apart by an `error` member; `ToolResult`; `ToolOutcome` returned by the tool | What a call came to stands in the type, so a value may hold a member named `error`, and an error may be of the host's own shape. `ToolOutcome` is the record's word, and says more than a tool can (denied, not executed). |
 | `ToolError::unknown` | a third variant beside `Ok` and `Err`; `timeout` | "It may have taken effect" is a kind of not knowing the end, whichever cause; a tool that waited in vain for a remote change is the one that knows it. |
 | `HostRefusal::unavailable(error)` | `fault`, `internal`; an error type of drawboy's to convert | What the wire already says of it (`503 host_unavailable`), for a host that failed and has only a sentence to say so. `?` says the same of an error it has. |
+| `MemoryTools::detached` / `TurnContext::with_memory_tools` | a memory store that keeps nothing; a whole assistant over the in-memory stores; `TurnContext::new` with the tools in it | As `ToolContext::detached`: the tools as they are, with nothing behind them. A turn is told that it keeps memory, since one that keeps none must be askable too, and a call says that nothing was kept rather than pretend. |
+| `ApiKey` | `SecretString` of a crate; `String`, redacted by hand wherever one is held | It says whose secret it is, and one `Debug` redacts it for every type that holds one. `expose` is what reading it is called everywhere, so each place that does can be found. |
+| `check_provider_id` / `InvalidId` | a `ProviderId` newtype; a panic; a check as the seed is adopted, and none for models named in code | One rule where the id is given. A newtype would stand in every store, view and draft to guard one character. |
 | `ToolContext::detached` | `for_test`, `mock`; `Default`; a trait a test implements | It is detached from a turn, whoever calls: a test, or the rest of the host. `InteractionError::NobodyToAsk` is what asking then finds. |
 | `ToolSet::approval_for(name, input)` | `asks -> bool`; `needs_approval`; the policy handed back | It answers in the policy's own word, and `None` for a tool the set does not have, which a `bool` would call "does not ask". |
 | `MAX_DISPLAY_BYTES` | `VIEW_BUDGET`; `SUMMARY_BUDGET` (0.6); no public name | Named by what it bounds: a display, or what stands in its place. Without it a host whose display must arrive whole had to guess. |
@@ -515,7 +518,7 @@ the server must present verbatim on every request, so encrypting it at rest woul
 secret the same server holds anyway: it protects the key only from someone who has the database
 and not the server, and that copy of the database is the deployment's to protect (access,
 backups, disk encryption). What drawboy does guarantee: no API returns the key (reads carry
-`has_api_key`), no `Debug` prints it (`ModelConfig` redacts it), a request never carries it
+`has_api_key`), no `Debug` prints it (`ApiKey` redacts itself, wherever it is held), a request never carries it
 anywhere but the endpoint it was entered for, and an operator replaces or clears it but never
 reads it back.
 

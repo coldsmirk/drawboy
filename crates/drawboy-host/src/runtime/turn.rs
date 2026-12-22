@@ -32,7 +32,6 @@ use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::host::{HostContext, HostObserver, TurnContext, TurnSetup};
-use crate::id::check_id;
 use crate::principal::Principal;
 use crate::providers::Unchosen;
 use crate::refusal::HostRefusal;
@@ -222,11 +221,11 @@ fn validate(
         )));
     }
     if let Some(id) = &request.session_id {
-        check_id("session_id", id).map_err(TurnRefusal::Invalid)?;
+        drawboy::check_id("session_id", id).map_err(|problem| invalid(problem.to_string()))?;
     }
     let message_id = match request.message_id {
         Some(id) => {
-            check_id("message_id", &id).map_err(TurnRefusal::Invalid)?;
+            drawboy::check_id("message_id", &id).map_err(|problem| invalid(problem.to_string()))?;
             id
         }
         None => Uuid::new_v4().to_string(),

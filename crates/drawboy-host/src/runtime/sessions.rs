@@ -14,7 +14,6 @@ use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::host::{HostContext, TurnContext};
-use crate::id::check_id;
 use crate::principal::Principal;
 use crate::providers::{Unchosen, choice_id};
 use crate::refusal::HostRefusal;
@@ -439,7 +438,8 @@ pub(crate) async fn answer(
     interaction_id: &str,
     answer: InteractionAnswer,
 ) -> Result<AnswerOutcome, AnswerError> {
-    check_id("the interaction id", interaction_id).map_err(AnswerError::Invalid)?;
+    drawboy::check_id("the interaction id", interaction_id)
+        .map_err(|problem| AnswerError::Invalid(problem.to_string()))?;
     if answer_len(&answer) > inner.limits.max_answer_bytes {
         return Err(AnswerError::Invalid(format!(
             "the answer exceeds {} bytes",

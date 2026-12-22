@@ -117,7 +117,7 @@ async fn concurrent_offer_lists_each_land_whole() {
                 &ProviderUpdate {
                     kind: provider.to_owned(),
                     label: String::new(),
-                    api_key: KeyUpdate::Set("sk".to_owned()),
+                    api_key: KeyUpdate::Set("sk".into()),
                     model: String::new(),
                     base_url: String::new(),
                     settings: Default::default(),

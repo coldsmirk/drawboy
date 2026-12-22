@@ -106,7 +106,7 @@ async fn a_database_written_by_0_6_is_read_whole() {
                 provider.id.as_str(),
                 provider.kind.as_str(),
                 provider.label.as_str(),
-                provider.api_key.as_str(),
+                provider.api_key.expose(),
             )
         })
         .collect();

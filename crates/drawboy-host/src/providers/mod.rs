@@ -20,12 +20,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use drawboy::{
-    ManagementError, Missing, ModelConfig, ModelFacts, ModelListing, ModelProbe, ModelProfile,
-    ModelSettings, ModelsEndpoint, ProviderKind, ReasoningEffort, SharedHttpClient, Transport,
-    list_chat_models, probe_model, refresh_model_catalog,
+    ApiKey, ManagementError, Missing, ModelConfig, ModelFacts, ModelListing, ModelProbe,
+    ModelProfile, ModelSettings, ModelsEndpoint, ProviderKind, ReasoningEffort, SharedHttpClient,
+    Transport, check_provider_id, list_chat_models, probe_model, refresh_model_catalog,
 };
 
-use crate::id::check_id;
 use crate::store::{
     Adoption, AssistantState, KeyUpdate, MeasuredModel, OfferedModel, ProviderConfig,
     ProviderStore, ProviderUpdate, PutOutcome, StoreError,
@@ -124,8 +123,8 @@ pub struct ProviderDraft {
     /// Empty: the kind's.
     pub label: String,
     /// `None`: the key stored for the provider the draft is of (for its stored endpoint only);
-    /// `Some("")`: no key.
-    pub api_key: Option<String>,
+    /// an empty one: no key.
+    pub api_key: Option<ApiKey>,
     /// Empty: the provider's default model.
     pub model: String,
     /// Empty: the provider's default endpoint.
@@ -257,12 +256,11 @@ impl ProviderService {
             );
             return Ok(Catalog::default());
         }
+        let Some(default) = configured(kind, provider) else {
+            return Ok(Catalog::default());
+        };
         let offered = self.store.offered().await?;
-        Ok(Catalog::managed(
-            configured(kind, provider),
-            &offered,
-            &stored,
-        ))
+        Ok(Catalog::managed(default, &offered, &stored))
     }
 
     /// Replace the models offered to users beside the default, measuring each one's facts at
@@ -285,7 +283,8 @@ impl ProviderService {
                 .find(|provider| provider.id == draft.provider)
                 .ok_or_else(|| not_configured(&draft.provider))?;
             let kind = known_kind(provider)?;
-            if let Some(missing) = kind.missing(&provider.api_key, Some(&provider.base_url), &model)
+            if let Some(missing) =
+                kind.missing(provider.api_key.expose(), Some(&provider.base_url), &model)
             {
                 return Err(lacks(&provider.id, missing));
             }
@@ -301,7 +300,7 @@ impl ProviderService {
                 &self.http,
                 kind,
                 base_url,
-                provider.api_key.trim(),
+                provider.api_key.expose(),
                 &model,
             )
             .await
@@ -380,7 +379,7 @@ impl ProviderService {
         draft: ProviderDraft,
     ) -> Result<SavedProvider, ProviderError> {
         self.state().await?;
-        check_provider_id(id).map_err(ProviderError::Invalid)?;
+        check_provider_id(id).map_err(|problem| ProviderError::Invalid(problem.to_string()))?;
         if draft.context_window == Some(0) {
             return Err(ProviderError::Invalid(
                 "context_window must be a positive number of tokens".to_owned(),
@@ -400,7 +399,9 @@ impl ProviderService {
         let (api_key, key) = key_to_save(&draft, stored.as_ref())?;
         let model = draft.model();
         let mut probe_errors = Vec::new();
-        let facts = match probe_model(&self.http, kind, draft.base_url(), &key, &model).await {
+        let facts = match probe_model(&self.http, kind, draft.base_url(), key.expose(), &model)
+            .await
+        {
             Ok(facts) => facts,
             Err(error) => {
                 tracing::warn!(provider = id, %error, "the model probe failed; saving without facts");
@@ -449,7 +450,7 @@ impl ProviderService {
         &self,
         id: &str,
         draft: &ProviderDraft,
-        key: &str,
+        key: &ApiKey,
         probe_errors: &mut Vec<String>,
     ) -> Result<Vec<MeasuredModel>, ProviderError> {
         let model = draft.model();
@@ -458,8 +459,14 @@ impl ProviderService {
             if entry.provider != id || entry.model == model {
                 continue;
             }
-            let probed =
-                probe_model(&self.http, draft.kind, draft.base_url(), key, &entry.model).await;
+            let probed = probe_model(
+                &self.http,
+                draft.kind,
+                draft.base_url(),
+                key.expose(),
+                &entry.model,
+            )
+            .await;
             let facts = probed.unwrap_or_else(|error| {
                 let id = choice_id(id, &entry.model);
                 tracing::warn!(model = %id, %error, "the model probe failed; offering it without facts");
@@ -518,7 +525,10 @@ impl ProviderService {
         draft: &ProviderDraft,
     ) -> Result<ConnectionTest, StoreError> {
         let key = self.draft_key(stored, draft).await?;
-        if let Some(missing) = draft.kind.missing(&key, draft.base_url(), &draft.model()) {
+        if let Some(missing) = draft
+            .kind
+            .missing(key.expose(), draft.base_url(), &draft.model())
+        {
             return Ok(ConnectionTest {
                 ok: false,
                 latency_ms: None,
@@ -558,9 +568,15 @@ impl ProviderService {
         refresh_model_catalog(&self.http).await;
         let key = self.draft_key(stored, draft).await?;
         let model = draft.model();
-        let facts = probe_model(&self.http, draft.kind, draft.base_url(), &key, &model)
-            .await
-            .unwrap_or_default();
+        let facts = probe_model(
+            &self.http,
+            draft.kind,
+            draft.base_url(),
+            key.expose(),
+            &model,
+        )
+        .await
+        .unwrap_or_default();
         let settings = ModelSettings {
             vision: draft.vision,
             facts,
@@ -584,7 +600,7 @@ impl ProviderService {
             .await
             .map_err(|error| ManagementError::Unreachable(error.to_string()))?;
         refresh_model_catalog(&self.http).await;
-        list_chat_models(&self.http, draft.kind, draft.base_url(), &key).await
+        list_chat_models(&self.http, draft.kind, draft.base_url(), key.expose()).await
     }
 
     /// The stored state — adopting the seed first while nothing was ever saved. Every operation
@@ -600,17 +616,13 @@ impl ProviderService {
             return Ok(None);
         };
         let id = seed.provider();
-        if let Err(problem) = check_provider_id(id) {
-            tracing::error!(%problem, "the model the assistant was started with is not adopted");
-            return Ok(None);
-        }
         // Measured only for a configuration the adoption would store.
         let facts = if self.store.get(id).await?.is_none() {
             probe_model(
                 &self.http,
                 seed.kind(),
                 seed.base_url(),
-                seed.api_key(),
+                seed.api_key().expose(),
                 seed.model(),
             )
             .await
@@ -625,7 +637,7 @@ impl ProviderService {
         let update = ProviderUpdate {
             kind: seed.kind().id().to_owned(),
             label: seed.provider_label().to_owned(),
-            api_key: KeyUpdate::Set(seed.api_key().to_owned()),
+            api_key: KeyUpdate::Set(seed.api_key().clone()),
             model: seed.model().to_owned(),
             base_url: seed.base_url().unwrap_or_default().to_owned(),
             settings: ModelSettings {
@@ -652,13 +664,13 @@ impl ProviderService {
         &self,
         stored: Option<&str>,
         draft: &ProviderDraft,
-    ) -> Result<String, StoreError> {
+    ) -> Result<ApiKey, StoreError> {
         self.state().await?;
-        if let Some(key) = draft.api_key.as_deref() {
-            return Ok(key.trim().to_owned());
+        if let Some(key) = &draft.api_key {
+            return Ok(key.clone());
         }
         let Some(id) = stored else {
-            return Ok(String::new());
+            return Ok(ApiKey::default());
         };
         Ok(self
             .store
@@ -681,15 +693,6 @@ fn known_kind(provider: &ProviderConfig) -> Result<ProviderKind, ProviderError> 
     })
 }
 
-/// Check an id an operator or a host gives a provider.
-fn check_provider_id(id: &str) -> Result<(), String> {
-    check_id("a provider's id", id)?;
-    if id.contains('/') {
-        return Err("a provider's id holds no '/': it ends where a model's begins".to_owned());
-    }
-    Ok(())
-}
-
 fn not_configured(id: &str) -> ProviderError {
     ProviderError::Invalid(format!("provider '{id}' is not configured"))
 }
@@ -702,7 +705,7 @@ fn lacks(id: &str, missing: Missing) -> ProviderError {
 }
 
 /// A draft as it would run (unmeasured: a connection test needs no facts).
-fn draft_config(draft: &ProviderDraft, key: String) -> ModelConfig {
+fn draft_config(draft: &ProviderDraft, key: ApiKey) -> ModelConfig {
     ModelConfig::new(draft.kind, key, draft.model())
         .with_base_url(&draft.base_url)
         .with_settings(ModelSettings {
@@ -722,9 +725,9 @@ fn view(provider: &ProviderConfig) -> Option<ProviderView> {
         model: provider.model.clone(),
         base_url: provider.base_url.clone(),
         settings: provider.settings.clone(),
-        has_api_key: !provider.api_key.trim().is_empty(),
+        has_api_key: !provider.api_key.is_empty(),
         missing: missing(kind, provider),
-        profile: configured(kind, provider).profile().clone(),
+        profile: configured(kind, provider)?.profile().clone(),
     })
 }
 
@@ -732,10 +735,10 @@ fn view(provider: &ProviderConfig) -> Option<ProviderView> {
 fn key_to_save(
     draft: &ProviderDraft,
     stored: Option<&ProviderConfig>,
-) -> Result<(KeyUpdate, String), ProviderError> {
-    match draft.api_key.as_deref().map(str::trim) {
-        Some("") => Ok((KeyUpdate::Clear, String::new())),
-        Some(key) => Ok((KeyUpdate::Set(key.to_owned()), key.to_owned())),
+) -> Result<(KeyUpdate, ApiKey), ProviderError> {
+    match &draft.api_key {
+        Some(key) if key.is_empty() => Ok((KeyUpdate::Clear, ApiKey::default())),
+        Some(key) => Ok((KeyUpdate::Set(key.clone()), key.clone())),
         None => match stored {
             Some(stored) if !stored.api_key.is_empty() => {
                 if !same_endpoint(draft.kind, &stored.base_url, &draft.base_url) {
@@ -750,7 +753,7 @@ fn key_to_save(
                 Ok((kept, stored.api_key.clone()))
             }
             // No key is stored: there is nothing to keep.
-            _ => Ok((KeyUpdate::Clear, String::new())),
+            _ => Ok((KeyUpdate::Clear, ApiKey::default())),
         },
     }
 }

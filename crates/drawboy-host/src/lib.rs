@@ -22,7 +22,6 @@
 //! every chat-side call takes the [`Principal`] the host's middleware established.
 
 mod host;
-mod id;
 mod memory;
 mod models;
 mod principal;

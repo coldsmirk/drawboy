@@ -99,7 +99,7 @@ impl Transport {
     /// endpoint or a refused key is a request's failure.
     pub fn connect(config: &ModelConfig, http: &SharedHttpClient) -> Self {
         let http = RigHttpClient::from(http.clone());
-        let key = config.api_key();
+        let key = config.api_key().expose();
         let base = config.base_url();
         let model = config.model();
         let openai = |dialect: &Dialect| {
@@ -127,7 +127,7 @@ impl Transport {
                 if let Some(base) = base {
                     daemon = daemon.with_base_url(base);
                 }
-                if !key.trim().is_empty() {
+                if !key.is_empty() {
                     daemon = daemon.with_api_key(key);
                 }
                 // The native `/api/chat`: the only route that takes `num_ctx`.

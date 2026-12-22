@@ -16,6 +16,7 @@
 //! `drawboy-axum`) supplies the tools, the system prompt, the durable
 //! [`TurnJournal`], and adapts the frame stream onto its transport.
 
+mod api_key;
 mod catalog;
 mod clip;
 mod compaction;
@@ -24,6 +25,7 @@ mod engine;
 mod failure;
 mod frame;
 mod http_client;
+mod id;
 mod interact;
 mod json;
 mod management;
@@ -45,6 +47,7 @@ mod transport;
 mod ui_message;
 mod usage;
 
+pub use api_key::ApiKey;
 /// The attribute tool and journal implementations take (hosts need no dependency of their own).
 pub use async_trait::async_trait;
 pub use catalog::refresh_model_catalog;
@@ -64,6 +67,7 @@ pub use frame::{
     AbortReason, CommitFailure, CompactionMode, FinishReason, Frame, TurnErrorCode, UsageSource,
 };
 pub use http_client::{HttpClient, HttpError, HttpErrorKind, ResponseBody, SharedHttpClient};
+pub use id::{InvalidId, check_id, check_provider_id};
 pub use interact::{
     Answer, AskQuestion, Interaction, InteractionAnswer, InteractionBroker, InteractionError,
     InvalidAnswer, PendingInteraction, Question, QuestionAnswer, QuestionOption, Resolution,

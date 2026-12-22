@@ -4,7 +4,7 @@
 mod common;
 
 use drawboy::mock::{ScriptedResponse, completion, start_mock};
-use drawboy::{FinishReason, ModelSettings, ProviderKind};
+use drawboy::{ApiKey, FinishReason, ModelSettings, ProviderKind};
 use drawboy_host::{
     ChatRequest, CompactError, CompactRequest, OfferDraft, ProviderDraft, ProviderError,
     SessionError, TurnRefusal,
@@ -52,7 +52,7 @@ async fn a_stored_key_never_travels_to_another_endpoint() {
     // With its own key the draft may go anywhere.
     let own = {
         let mut draft = draft;
-        draft.api_key = Some("another-key".to_owned());
+        draft.api_key = Some("another-key".into());
         draft
     };
     assert!(
@@ -360,7 +360,7 @@ async fn an_offer_names_usable_providers_once() {
         .unwrap()
         .save("openai", {
             let mut draft = ProviderDraft::new(ProviderKind::Openai);
-            draft.api_key = Some(String::new());
+            draft.api_key = Some(ApiKey::default());
             draft
         })
         .await

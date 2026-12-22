@@ -728,13 +728,13 @@ where
                 "openai",
                 &ProviderUpdate {
                     settings: settings.clone(),
-                    ..provider_update(KeyUpdate::Set("sk-1".to_owned()), "gpt-5.6", "")
+                    ..provider_update(KeyUpdate::Set("sk-1".into()), "gpt-5.6", "")
                 },
             )
             .await
             .unwrap(),
     );
-    assert_eq!(first.api_key, "sk-1");
+    assert_eq!(first.api_key.expose(), "sk-1");
     assert_eq!(first.settings, settings, "put: the settings round-trip");
     let keep = || KeyUpdate::Keep {
         base_url: String::new(),
@@ -746,7 +746,8 @@ where
             .unwrap(),
     );
     assert_eq!(
-        kept.api_key, "sk-1",
+        kept.api_key.expose(),
+        "sk-1",
         "put: Keep keeps the key stored with its endpoint"
     );
     assert_eq!(kept.model, "gpt-6-sol");
@@ -760,7 +761,7 @@ where
         ("openai", "openai_compatible", "Our vLLM"),
         "put: a provider is kept by its id, with its kind and its label"
     );
-    for api_key in [keep(), KeyUpdate::Clear, KeyUpdate::Set("sk-x".to_owned())] {
+    for api_key in [keep(), KeyUpdate::Clear, KeyUpdate::Set("sk-x".into())] {
         let of_another_kind = ProviderUpdate {
             kind: "anthropic".to_owned(),
             ..provider_update(api_key, "", "")
@@ -783,7 +784,7 @@ where
         store
             .put(
                 "openai",
-                &provider_update(KeyUpdate::Set("sk-other".to_owned()), "gpt-6-sol", other),
+                &provider_update(KeyUpdate::Set("sk-other".into()), "gpt-6-sol", other),
             )
             .await
             .unwrap(),
@@ -799,7 +800,7 @@ where
     let record = store.get("openai").await.unwrap().unwrap();
     assert_eq!(
         (
-            record.api_key.as_str(),
+            record.api_key.expose(),
             record.base_url.as_str(),
             record.model.as_str()
         ),
@@ -821,12 +822,12 @@ where
             .await
             .unwrap(),
     );
-    assert_eq!(cleared.api_key, "", "put: Clear clears the key");
+    assert_eq!(cleared.api_key.expose(), "", "put: Clear clears the key");
     saved(
         store
             .put(
                 "deepseek",
-                &provider_update(KeyUpdate::Set("sk-2".to_owned()), "", ""),
+                &provider_update(KeyUpdate::Set("sk-2".into()), "", ""),
             )
             .await
             .unwrap(),
@@ -907,7 +908,7 @@ where
                         model: "deepseek-v4-flash".to_owned(),
                         facts: flash.clone(),
                     }],
-                    ..provider_update(KeyUpdate::Set("sk-2".to_owned()), "", moved_to)
+                    ..provider_update(KeyUpdate::Set("sk-2".into()), "", moved_to)
                 },
             )
             .await
@@ -954,7 +955,7 @@ where
 }
 
 async fn adoptions_initialize_only_what_was_never_saved(store: &impl ProviderStore) {
-    let env = provider_update(KeyUpdate::Set("env-key".to_owned()), "deepseek-v4-pro", "");
+    let env = provider_update(KeyUpdate::Set("env-key".into()), "deepseek-v4-pro", "");
     let adopted = AssistantState {
         enabled: true,
         active_provider: Some("deepseek".to_owned()),
@@ -964,7 +965,7 @@ async fn adoptions_initialize_only_what_was_never_saved(store: &impl ProviderSto
         store
             .put(
                 "deepseek",
-                &provider_update(KeyUpdate::Set("operator-key".to_owned()), "", ""),
+                &provider_update(KeyUpdate::Set("operator-key".into()), "", ""),
             )
             .await
             .unwrap(),
@@ -975,7 +976,13 @@ async fn adoptions_initialize_only_what_was_never_saved(store: &impl ProviderSto
     );
     assert_eq!(store.state().await.unwrap(), Some(adopted.clone()));
     assert_eq!(
-        store.get("deepseek").await.unwrap().unwrap().api_key,
+        store
+            .get("deepseek")
+            .await
+            .unwrap()
+            .unwrap()
+            .api_key
+            .expose(),
         "operator-key",
         "adopt: a stored configuration stays"
     );

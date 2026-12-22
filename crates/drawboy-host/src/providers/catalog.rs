@@ -72,7 +72,7 @@ impl Catalog {
         if let Some(missing) =
             config
                 .kind()
-                .missing(config.api_key(), config.base_url(), config.model())
+                .missing(config.api_key().expose(), config.base_url(), config.model())
         {
             tracing::warn!(
                 provider = config.provider(),
@@ -105,7 +105,7 @@ impl Catalog {
                     .filter(|config| {
                         config
                             .kind()
-                            .missing(config.api_key(), config.base_url(), config.model())
+                            .missing(config.api_key().expose(), config.base_url(), config.model())
                             .is_none()
                     })
             };
@@ -183,27 +183,32 @@ pub(super) fn configured_model(kind: ProviderKind, provider: &ProviderConfig) ->
 /// What a stored provider still lacks before it can run.
 pub(super) fn missing(kind: ProviderKind, provider: &ProviderConfig) -> Option<Missing> {
     kind.missing(
-        &provider.api_key,
+        provider.api_key.expose(),
         Some(&provider.base_url),
         &configured_model(kind, provider),
     )
 }
 
-/// `model` on a stored provider's endpoint, key, and name, under `settings`.
+/// `model` on a stored provider's endpoint, key, and name, under `settings`; `None` (logged) for a
+/// provider stored by an id that can be none.
 fn config_on(
     kind: ProviderKind,
     provider: &ProviderConfig,
     model: String,
     settings: ModelSettings,
-) -> ModelConfig {
-    ModelConfig::new(kind, provider.api_key.trim(), model)
+) -> Option<ModelConfig> {
+    ModelConfig::new(kind, provider.api_key.clone(), model)
         .with_base_url(&provider.base_url)
-        .with_provider(&provider.id, label_of(provider, kind))
         .with_settings(settings)
+        .with_provider(&provider.id, label_of(provider, kind))
+        .inspect_err(|problem| {
+            tracing::warn!(provider = %provider.id, %problem, "a stored provider's id is wrong; it is left out");
+        })
+        .ok()
 }
 
 /// A stored provider's own model as it runs.
-pub(super) fn configured(kind: ProviderKind, provider: &ProviderConfig) -> ModelConfig {
+pub(super) fn configured(kind: ProviderKind, provider: &ProviderConfig) -> Option<ModelConfig> {
     let model = configured_model(kind, provider);
     config_on(kind, provider, model, provider.settings.clone())
 }
@@ -229,7 +234,7 @@ pub(super) fn offered_config(
         facts,
         ..provider.settings.clone()
     };
-    Some(config_on(kind, provider, offered.model.clone(), settings))
+    config_on(kind, provider, offered.model.clone(), settings)
 }
 
 /// Whether two stored base URLs address the same API.

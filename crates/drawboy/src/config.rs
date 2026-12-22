@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::api_key::ApiKey;
+use crate::id::{InvalidId, check_provider_id};
 use crate::model::{ModelFacts, ModelProfile, ModelSettings, resolve_model};
 use crate::provider::{Missing, ProviderKind};
 
@@ -56,38 +58,22 @@ impl ReasoningEffort {
 /// endpoint, the stored [`ModelSettings`], and the model's [`ModelProfile`] — resolved once when
 /// the configuration is built and frozen here, so a catalog refresh never changes a running
 /// deployment's requests.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ModelConfig {
     provider: String,
     provider_label: String,
     kind: ProviderKind,
-    api_key: String,
+    api_key: ApiKey,
     model: String,
     base_url: Option<String>,
     settings: ModelSettings,
     profile: ModelProfile,
 }
 
-/// Redacted: this config threads through host state into every handler — a future
-/// `tracing::debug!(?config)` must not print the provider key.
-impl std::fmt::Debug for ModelConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ModelConfig")
-            .field("provider", &self.provider)
-            .field("kind", &self.kind)
-            .field("api_key", &if self.api_key.is_empty() { "" } else { "***" })
-            .field("model", &self.model)
-            .field("base_url", &self.base_url)
-            .field("settings", &self.settings)
-            .field("profile", &self.profile)
-            .finish()
-    }
-}
-
 impl ModelConfig {
     /// The model `model` of a provider of `kind`, at that kind's own endpoint. `api_key` is empty
     /// where the provider needs none.
-    pub fn new(kind: ProviderKind, api_key: impl Into<String>, model: impl Into<String>) -> Self {
+    pub fn new(kind: ProviderKind, api_key: impl Into<ApiKey>, model: impl Into<String>) -> Self {
         let model = model.into();
         let settings = ModelSettings::default();
         Self {
@@ -118,11 +104,18 @@ impl ModelConfig {
     }
 
     /// Name the provider: its id, which a model's choice id and a reply's origin hold, and what
-    /// people read for it. Without this, both are its kind's.
-    pub fn with_provider(mut self, id: impl Into<String>, label: impl Into<String>) -> Self {
-        self.provider = id.into();
+    /// people read for it. Without this, both are its kind's. Refused where `id` can be no
+    /// provider's ([`check_provider_id`]).
+    pub fn with_provider(
+        mut self,
+        id: impl Into<String>,
+        label: impl Into<String>,
+    ) -> Result<Self, InvalidId> {
+        let id = id.into();
+        check_provider_id(&id)?;
+        self.provider = id;
         self.provider_label = label.into();
-        self
+        Ok(self)
     }
 
     /// The provider's id.
@@ -140,8 +133,8 @@ impl ModelConfig {
         self.kind
     }
 
-    /// The provider's API key, empty where it needs none. A secret: no answer and no log holds it.
-    pub fn api_key(&self) -> &str {
+    /// The provider's API key, empty where it needs none.
+    pub fn api_key(&self) -> &ApiKey {
         &self.api_key
     }
 
@@ -249,4 +242,22 @@ fn env_trimmed(name: &str) -> Option<String> {
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_provider_is_named_by_an_id_a_choice_can_hold() {
+        let config = || ModelConfig::new(ProviderKind::OpenaiCompatible, "", "qwen3-32b");
+        let named = config().with_provider("gateway", "Our gateway").unwrap();
+        assert_eq!(
+            (named.provider(), named.provider_label()),
+            ("gateway", "Our gateway")
+        );
+        for id in ["", "our/gateway", "gate\nway", &"g".repeat(129)] {
+            assert!(config().with_provider(id, "Our gateway").is_err(), "{id:?}");
+        }
+    }
 }

@@ -2,7 +2,7 @@
 //! `assistant_state` key of `drawboy_settings`.
 
 use async_trait::async_trait;
-use drawboy::{ModelFacts, ModelSettings};
+use drawboy::{ApiKey, ModelFacts, ModelSettings};
 use drawboy_host::store::{
     Adoption, AssistantState, KeyUpdate, OfferedModel, ProviderConfig, ProviderStore,
     ProviderUpdate, PutOutcome, StoreError,
@@ -45,7 +45,7 @@ fn provider_from(row: &PgRow) -> Result<ProviderConfig, StoreError> {
             id: row.try_get("id")?,
             kind: row.try_get("kind")?,
             label: row.try_get("label")?,
-            api_key: row.try_get("api_key")?,
+            api_key: ApiKey::new(row.try_get::<String, _>("api_key")?),
             model: row.try_get("model")?,
             base_url: row.try_get("base_url")?,
             settings,
@@ -152,7 +152,7 @@ impl ProviderStore for PostgresProviderStore {
             .bind(id)
             .bind(&update.kind)
             .bind(match &update.api_key {
-                KeyUpdate::Set(key) => key.as_str(),
+                KeyUpdate::Set(key) => key.expose(),
                 KeyUpdate::Keep { .. } | KeyUpdate::Clear => "",
             }),
         }
@@ -224,7 +224,7 @@ impl ProviderStore for PostgresProviderStore {
             };
         }
         let key = match &update.api_key {
-            KeyUpdate::Set(key) => key.as_str(),
+            KeyUpdate::Set(key) => key.expose(),
             KeyUpdate::Keep { .. } | KeyUpdate::Clear => "",
         };
         sqlx::query(

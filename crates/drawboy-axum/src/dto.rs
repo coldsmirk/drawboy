@@ -5,8 +5,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use drawboy::{
-    CompactionMode, MemoryKind, MemoryScope, Missing, ModelOption, ModelProfile, ProviderKind,
-    ReasoningEffort, UiMessage, UsageSource,
+    ApiKey, CompactionMode, MemoryKind, MemoryScope, Missing, ModelOption, ModelProfile,
+    ProviderKind, ReasoningEffort, UiMessage, UsageSource,
 };
 use drawboy_host::store::MemoryRecord;
 use drawboy_host::{
@@ -413,7 +413,7 @@ impl ProviderBody {
     pub(crate) fn draft(self) -> Result<ProviderDraft, ApiError> {
         let mut draft = ProviderDraft::new(provider_kind(&self.kind)?);
         draft.label = self.label;
-        draft.api_key = self.api_key;
+        draft.api_key = self.api_key.map(ApiKey::from);
         draft.model = self.model;
         draft.base_url = self.base_url;
         draft.context_window = self.context_window;
