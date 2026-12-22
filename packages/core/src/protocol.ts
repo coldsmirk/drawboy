@@ -305,7 +305,7 @@ export interface SessionContext {
 }
 
 /**
- * `GET /sessions/{id}?since=` (PROTOCOL.md §7.2).
+ * `GET /sessions/{id}?since=` (PROTOCOL.md §7.3).
  */
 export interface SessionDetail {
   id: string;

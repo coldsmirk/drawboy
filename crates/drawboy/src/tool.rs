@@ -348,7 +348,7 @@ impl ToolContext {
         }
     }
 
-    /// Stream a host extension part (PROTOCOL.md §3.5 `data`) to the client and record it with
+    /// Stream a host extension part (PROTOCOL.md §3.6 `data`) to the client and record it with
     /// this call's result, so a restored session renders it in the same place. Best-effort toward
     /// the client: a gone client just misses it.
     pub async fn emit_data(&self, data_type: impl Into<String>, payload: Value) {

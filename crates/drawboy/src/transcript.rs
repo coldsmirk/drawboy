@@ -291,7 +291,7 @@ pub enum InterruptReason {
 }
 
 impl InterruptReason {
-    /// The machine-readable code the wire and the UI use (PROTOCOL.md §3.1).
+    /// The machine-readable code the wire and the UI use (PROTOCOL.md §3.2).
     pub fn code(self) -> &'static str {
         match self {
             InterruptReason::ClientGone => "client_gone",
@@ -384,7 +384,7 @@ pub enum ToolOutcome {
     NotExecuted,
 }
 
-/// One host extension part (PROTOCOL.md §3.5 `data`).
+/// One host extension part (PROTOCOL.md §3.6 `data`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DataPart {
     pub data_type: String,

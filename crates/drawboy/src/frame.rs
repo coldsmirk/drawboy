@@ -228,7 +228,7 @@ pub enum CompactionMode {
     Truncate,
 }
 
-/// Why the runtime terminated a turn (PROTOCOL.md §3.1) — distinct from a provider `error`.
+/// Why the runtime terminated a turn (PROTOCOL.md §3.2) — distinct from a provider `error`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -247,7 +247,7 @@ pub enum AbortReason {
     Internal,
 }
 
-/// How a turn ended (PROTOCOL.md §3.1 `finish`).
+/// How a turn ended (PROTOCOL.md §3.2 `finish`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
