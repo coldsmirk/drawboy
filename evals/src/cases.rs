@@ -154,9 +154,9 @@ impl Tool for DeleteNote {
 fn notes_app() -> ToolSet {
     ToolSet::new()
         .tool(ListNotes)
-        .tool_requiring_approval(SaveNote)
-        .tool_requiring_approval(RenameNote)
-        .tool_requiring_approval(DeleteNote)
+        .tool(SaveNote)
+        .tool(RenameNote)
+        .tool(DeleteNote)
 }
 
 fn text_of(value: &Value) -> &str {

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 /// What kind of failure a provider request met.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum FailureClass {
     /// The request exceeded the model's context window.
     ContextOverflow,
@@ -114,6 +115,7 @@ impl FailureClass {
 
 /// One failed provider request.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ProviderFailure {
     pub class: FailureClass,
     /// The HTTP status, when the failure came with one.

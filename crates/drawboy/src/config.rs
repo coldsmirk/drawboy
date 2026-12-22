@@ -1,11 +1,7 @@
-//! Provider configuration: everything the assistant needs to reach its LLM vendor.
+//! The model a turn runs on: everything the assistant needs to reach it.
 //!
-//! Hosts usually assemble this from their own stored configuration (the drawboy-axum provider
-//! suite does); [`AssistantConfig::from_env`] is the env bootstrap for fresh installs and small
-//! hosts, reading `{PREFIX}_PROVIDER` / `_API_KEY` / `_MODEL` / `_BASE_URL` / `_CONTEXT_WINDOW`
-//! / `_VISION` / `_REASONING_EFFORT` under a host-chosen prefix (heddle passes
-//! `HEDDLE_ASSISTANT`, the example host `DRAWBOY`) — the "configured → enabled, unset → off"
-//! pattern.
+//! A host names one in code or reads it from the environment ([`ModelConfig::from_env`]); a
+//! deployment whose operator manages providers assembles it from what they stored.
 
 use serde::{Deserialize, Serialize};
 
@@ -61,28 +57,23 @@ impl ReasoningEffort {
 /// the configuration is built and frozen here, so a catalog refresh never changes a running
 /// deployment's requests.
 #[derive(Clone)]
-pub struct AssistantConfig {
-    /// Which vendor to speak to.
-    pub kind: ProviderKind,
-    /// The provider API key. Empty for providers that need none (Ollama). Never serialized,
-    /// never returned by any API.
-    pub api_key: String,
-    /// The model id sent on every request (defaulting to the provider's flagship).
-    pub model: String,
-    /// Endpoint override; `None` uses the provider's default.
-    pub base_url: Option<String>,
-    /// What the deployment stores about the model: the operator's choices and the provider's
-    /// report.
-    pub settings: ModelSettings,
-    /// The model's resolved capabilities, limits, and prices.
-    pub profile: ModelProfile,
+pub struct ModelConfig {
+    provider: String,
+    provider_label: String,
+    kind: ProviderKind,
+    api_key: String,
+    model: String,
+    base_url: Option<String>,
+    settings: ModelSettings,
+    profile: ModelProfile,
 }
 
 /// Redacted: this config threads through host state into every handler — a future
 /// `tracing::debug!(?config)` must not print the provider key.
-impl std::fmt::Debug for AssistantConfig {
+impl std::fmt::Debug for ModelConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AssistantConfig")
+        f.debug_struct("ModelConfig")
+            .field("provider", &self.provider)
             .field("kind", &self.kind)
             .field("api_key", &if self.api_key.is_empty() { "" } else { "***" })
             .field("model", &self.model)
@@ -93,34 +84,86 @@ impl std::fmt::Debug for AssistantConfig {
     }
 }
 
-impl AssistantConfig {
-    /// Build a configuration, resolving the model's profile from `settings` and the model data
-    /// now (see [`resolve_model`]).
-    pub fn resolve(
-        kind: ProviderKind,
-        api_key: impl Into<String>,
-        model: impl Into<String>,
-        base_url: Option<String>,
-        settings: ModelSettings,
-    ) -> Self {
+impl ModelConfig {
+    /// The model `model` of a provider of `kind`, at that kind's own endpoint. `api_key` is empty
+    /// where the provider needs none.
+    pub fn new(kind: ProviderKind, api_key: impl Into<String>, model: impl Into<String>) -> Self {
         let model = model.into();
-        let profile = resolve_model(kind, &model, &settings);
+        let settings = ModelSettings::default();
         Self {
+            provider: kind.id().to_owned(),
+            provider_label: kind.label().to_owned(),
             kind,
             api_key: api_key.into(),
+            profile: resolve_model(kind, &model, &settings),
             model,
-            base_url: base_url
-                .map(|url| url.trim().trim_end_matches('/').to_owned())
-                .filter(|url| !url.is_empty()),
+            base_url: None,
             settings,
-            profile,
         }
     }
 
-    /// The same configuration under new settings — the operator's edit, or the provider's
-    /// fresh report ([`crate::probe_model`]) — re-resolved.
-    pub fn with_settings(self, settings: ModelSettings) -> Self {
-        Self::resolve(self.kind, self.api_key, self.model, self.base_url, settings)
+    /// Reach the provider at `base_url`; a blank one is the kind's own endpoint.
+    pub fn with_base_url(mut self, base_url: impl AsRef<str>) -> Self {
+        let base_url = base_url.as_ref().trim().trim_end_matches('/');
+        self.base_url = (!base_url.is_empty()).then(|| base_url.to_owned());
+        self
+    }
+
+    /// Run the model under `settings` — the operator's choices, and what the provider reported
+    /// ([`crate::probe_model`]) — its profile resolved anew.
+    pub fn with_settings(mut self, settings: ModelSettings) -> Self {
+        self.profile = resolve_model(self.kind, &self.model, &settings);
+        self.settings = settings;
+        self
+    }
+
+    /// Name the provider: its id, which a model's choice id and a reply's origin hold, and what
+    /// people read for it. Without this, both are its kind's.
+    pub fn with_provider(mut self, id: impl Into<String>, label: impl Into<String>) -> Self {
+        self.provider = id.into();
+        self.provider_label = label.into();
+        self
+    }
+
+    /// The provider's id.
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    /// What people read for the provider.
+    pub fn provider_label(&self) -> &str {
+        &self.provider_label
+    }
+
+    /// What the provider speaks.
+    pub fn kind(&self) -> ProviderKind {
+        self.kind
+    }
+
+    /// The provider's API key, empty where it needs none. A secret: no answer and no log holds it.
+    pub fn api_key(&self) -> &str {
+        &self.api_key
+    }
+
+    /// The model id sent on every request.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// The endpoint, where it is not the kind's own.
+    pub fn base_url(&self) -> Option<&str> {
+        self.base_url.as_deref()
+    }
+
+    /// What the deployment stores about the model: the operator's choices and the provider's
+    /// report.
+    pub fn settings(&self) -> &ModelSettings {
+        &self.settings
+    }
+
+    /// The model's resolved capabilities, limits, and prices.
+    pub fn profile(&self) -> &ModelProfile {
+        &self.profile
     }
 
     /// The reasoning effort requests carry: the operator's, where the model accepts that level
@@ -130,9 +173,7 @@ impl AssistantConfig {
             .reasoning_effort
             .filter(|effort| self.profile.supports_effort(*effort))
     }
-}
 
-impl AssistantConfig {
     /// Read the configuration from `{prefix}_*` env vars. `None` (feature off) when
     /// `{prefix}_PROVIDER` is unset or blank; an unknown provider id or a missing required API
     /// key also disables the feature, with a warning naming the fix (misconfig must be visible,
@@ -191,19 +232,14 @@ impl AssistantConfig {
             }
             parsed
         });
-        Some(Self::resolve(
-            kind,
-            api_key,
-            model,
-            base_url,
-            ModelSettings {
-                context_window,
-                vision: var("VISION")
-                    .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes")),
-                reasoning_effort,
-                facts: ModelFacts::default(),
-            },
-        ))
+        let config = Self::new(kind, api_key, model).with_settings(ModelSettings {
+            context_window,
+            vision: var("VISION")
+                .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes")),
+            reasoning_effort,
+            facts: ModelFacts::default(),
+        });
+        Some(config.with_base_url(base_url.unwrap_or_default()))
     }
 }
 

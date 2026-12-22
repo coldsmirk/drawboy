@@ -8,11 +8,12 @@ as two routers that a host mounts behind its own authentication and authorizatio
 
 - `chat_router` — SSE turns, sessions, cancels, interaction answers, and status for the
   `Principal` attached to each request, with the `HostContext` the host attached beside it
-  handed to its hooks and its lexicon.
-- `admin_router` — provider configuration, offered models, and durable memory management for
-  operators.
+  handed to its hooks.
+- `admin_router` — for operators: the providers and the models offered to users, where the assistant's
+  models are an operator's to manage, and durable memory, where it keeps one.
 
-Every response stamps the `x-drawboy-protocol` version header and formats errors uniformly.
+Every response stamps the `x-drawboy-protocol` version header and formats errors uniformly; a host's own
+refusal of a turn goes out in its own code and words.
 
 ## Where it sits among the four crates
 

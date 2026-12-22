@@ -1,15 +1,19 @@
 //! Every failure in the protocol's one error shape — `{"error": {"code", "message"}}` — and the
 //! extractors whose rejections answer in it.
 
+use std::borrow::Cow;
+use std::time::Duration;
+
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{FromRequest, FromRequestParts, OptionalFromRequest, Query, Request};
-use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use drawboy_host::store::StoreError;
 use drawboy_host::{
-    AnswerError, CompactError, MemoryError, ProviderError, SessionError, TurnRefusal,
+    AnswerError, CompactError, HostRefusal, HostRefusalKind, MemoryError, ProviderError,
+    SessionError, TurnRefusal,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -18,16 +22,19 @@ use serde_json::json;
 #[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
-    code: &'static str,
+    code: Cow<'static, str>,
     message: String,
+    /// What `Retry-After` says, where a host said when to ask again.
+    retry_after: Option<Duration>,
 }
 
 impl ApiError {
     pub(crate) fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
-            code,
+            code: code.into(),
             message: message.into(),
+            retry_after: None,
         }
     }
 
@@ -43,7 +50,17 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = Json(json!({ "error": { "code": self.code, "message": self.message } }));
-        (self.status, body).into_response()
+        let mut response = (self.status, body).into_response();
+        if let Some(delay) = self.retry_after {
+            // Whole seconds, never fewer than asked for.
+            let seconds = delay
+                .as_secs()
+                .saturating_add(u64::from(delay.subsec_nanos() > 0));
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+        }
+        response
     }
 }
 
@@ -106,6 +123,26 @@ fn internal(message: &str) -> ApiError {
     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
 }
 
+/// A host's refusal goes out in its own code and words; its fault as `503 host_unavailable`, which
+/// says nothing of what failed.
+impl From<HostRefusal> for ApiError {
+    fn from(refusal: HostRefusal) -> Self {
+        let status = match refusal.kind() {
+            HostRefusalKind::Invalid => StatusCode::UNPROCESSABLE_ENTITY,
+            HostRefusalKind::Forbidden => StatusCode::FORBIDDEN,
+            HostRefusalKind::Conflict => StatusCode::CONFLICT,
+            HostRefusalKind::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        Self {
+            status,
+            code: refusal.code().to_owned().into(),
+            message: refusal.message().to_owned(),
+            retry_after: refusal.retry_delay(),
+        }
+    }
+}
+
 impl From<TurnRefusal> for ApiError {
     fn from(refusal: TurnRefusal) -> Self {
         match refusal {
@@ -117,7 +154,18 @@ impl From<TurnRefusal> for ApiError {
             TurnRefusal::Busy => busy("a turn is already running for this session"),
             TurnRefusal::Unreadable(detail) => unreadable(&detail),
             TurnRefusal::Store(error) => error.into(),
-            TurnRefusal::Internal => internal("the turn failed to start"),
+            TurnRefusal::Host(refusal) => refusal.into(),
+            TurnRefusal::InvalidTools(_) => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "invalid_tools",
+                "the turn's tools are invalid; the server's log says which",
+            ),
+            TurnRefusal::Cancelled => Self::new(
+                StatusCode::CONFLICT,
+                "cancelled",
+                "the turn was stopped before it began",
+            ),
+            _ => internal("the turn failed to start"),
         }
     }
 }
@@ -131,6 +179,7 @@ impl From<SessionError> for ApiError {
             }
             SessionError::Unreadable(detail) => unreadable(&detail),
             SessionError::Store(error) => error.into(),
+            _ => internal("the session could not be read"),
         }
     }
 }
@@ -145,7 +194,8 @@ impl From<CompactError> for ApiError {
             CompactError::Busy => busy("a turn is running for this session"),
             CompactError::Unreadable(detail) => unreadable(&detail),
             CompactError::Store(error) => error.into(),
-            CompactError::Internal => internal("the compaction failed unexpectedly"),
+            CompactError::Host(refusal) => refusal.into(),
+            _ => internal("the compaction failed unexpectedly"),
         }
     }
 }
@@ -161,6 +211,7 @@ impl From<AnswerError> for ApiError {
             ),
             AnswerError::Invalid(message) => Self::invalid(message),
             AnswerError::Store(error) => error.into(),
+            _ => internal("the answer could not be delivered"),
         }
     }
 }
@@ -173,6 +224,7 @@ impl From<ProviderError> for ApiError {
                 Self::new(StatusCode::CONFLICT, "config_conflict", error.to_string())
             }
             ProviderError::Store(error) => error.into(),
+            _ => internal("the configuration could not be changed"),
         }
     }
 }
@@ -189,7 +241,9 @@ impl From<MemoryError> for ApiError {
                 ),
             ),
             MemoryError::NotFound => Self::not_found("no such memory entry"),
+            MemoryError::Host(refusal) => refusal.into(),
             MemoryError::Store(error) => error.into(),
+            _ => internal("the memory could not be changed"),
         }
     }
 }

@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use drawboy::InteractionAnswer;
-use drawboy_host::{AnswerOutcome, Assistant, CancelOutcome, DeleteOutcome};
+use drawboy_host::{AnswerOutcome, Assistant, CancelOutcome, CompactRequest, DeleteOutcome};
 use futures::StreamExt;
 use serde_json::{Value, json};
 
@@ -107,20 +107,24 @@ pub(crate) async fn delete(
     }
 }
 
-/// `POST /sessions/{id}/compact`, with an optional `{"model": …}`: the model the fold is for.
+/// `POST /sessions/{id}/compact`, with an optional body: the model the fold is for, and the client's
+/// context.
 pub(crate) async fn compact(
     State(assistant): State<Assistant>,
-    Caller { principal, .. }: Caller,
+    Caller {
+        principal,
+        host_context,
+    }: Caller,
     Path(id): Path<String>,
     body: Option<Body<CompactBody>>,
 ) -> Result<Json<CompactionBody>, ApiError> {
-    let model = body.and_then(|Body(body)| body.model);
-    Ok(Json(
-        assistant
-            .compact(&principal, &id, model.as_deref())
-            .await?
-            .into(),
-    ))
+    let mut request = CompactRequest::new(id);
+    request.host_context = host_context;
+    if let Some(Body(body)) = body {
+        request.model = body.model;
+        request.context = body.context;
+    }
+    Ok(Json(assistant.compact(&principal, request).await?.into()))
 }
 
 /// `POST /sessions/{id}/cancel`: stop the turn `{"message_id": …}` started, wherever it runs.
@@ -145,7 +149,8 @@ pub(crate) async fn answer(
     Path((session_id, interaction_id)): Path<(String, String)>,
     Body(body): Body<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let answer = InteractionAnswer::parse(&body).map_err(ApiError::invalid)?;
+    let answer =
+        InteractionAnswer::parse(&body).map_err(|error| ApiError::invalid(error.to_string()))?;
     let delivery = match assistant
         .answer(&principal, &session_id, &interaction_id, answer)
         .await?

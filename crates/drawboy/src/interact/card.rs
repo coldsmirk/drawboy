@@ -60,19 +60,19 @@ impl Interaction {
 
     /// Whether `given` answers this card: it is of the card's kind and, for questions, holds one
     /// entry a question in the card's order, each choosing among what that question offers — one
-    /// option where it takes one — or typing a text, or both. `Err` says what is wrong with it.
-    pub fn check_answer(&self, given: &InteractionAnswer) -> Result<(), String> {
+    /// option where it takes one — or typing a text, or both.
+    pub fn check_answer(&self, given: &InteractionAnswer) -> Result<(), InvalidAnswer> {
         match (self, given) {
             (Interaction::Approval { .. }, InteractionAnswer::Approval(_)) => Ok(()),
             (Interaction::Question { questions, .. }, InteractionAnswer::Question(given)) => {
                 given.check(questions)
             }
-            (Interaction::Approval { .. }, _) => {
-                Err("the card asks an approval: answer it with 'approved'".into())
-            }
-            (Interaction::Question { .. }, _) => {
-                Err("the card asks questions: answer it with 'answers'".into())
-            }
+            (Interaction::Approval { .. }, _) => Err(InvalidAnswer::new(
+                "the card asks an approval: answer it with 'approved'",
+            )),
+            (Interaction::Question { .. }, _) => Err(InvalidAnswer::new(
+                "the card asks questions: answer it with 'answers'",
+            )),
         }
     }
 
@@ -218,6 +218,17 @@ pub(super) fn check_questions(questions: &[Question]) -> Result<(), String> {
     Ok(())
 }
 
+/// Why an answer is none, or none to its card: a sentence for whoever sent it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct InvalidAnswer(String);
+
+impl InvalidAnswer {
+    fn new(problem: impl Into<String>) -> Self {
+        Self(problem.into())
+    }
+}
+
 /// The user's answer to a card, as the answer endpoint receives it: `{"approved": …}` or
 /// `{"answers": […]}`, read strictly — a stringly `"true"` is never a denial, nor a misspelled
 /// field an answer.
@@ -229,23 +240,25 @@ pub enum InteractionAnswer {
 }
 
 impl InteractionAnswer {
-    /// Read an answer's body; `Err` says what is wrong with it.
-    pub fn parse(body: &Value) -> Result<Self, String> {
+    /// Read an answer's body.
+    pub fn parse(body: &Value) -> Result<Self, InvalidAnswer> {
         let answer = if body.get("approved").is_some() {
             Verdict::deserialize(body).map(InteractionAnswer::Approval)
         } else if body.get("answers").is_some() {
             QuestionAnswer::deserialize(body).map(InteractionAnswer::Question)
         } else {
-            return Err("an answer holds either 'approved' or 'answers'".into());
+            return Err(InvalidAnswer::new(
+                "an answer holds either 'approved' or 'answers'",
+            ));
         };
-        answer.map_err(|error| format!("the answer is malformed: {error}"))
+        answer.map_err(|error| InvalidAnswer::new(format!("the answer is malformed: {error}")))
     }
 }
 
 impl TryFrom<Value> for InteractionAnswer {
-    type Error = String;
+    type Error = InvalidAnswer;
 
-    fn try_from(body: Value) -> Result<Self, String> {
+    fn try_from(body: Value) -> Result<Self, InvalidAnswer> {
         Self::parse(&body)
     }
 }
@@ -311,13 +324,13 @@ pub struct QuestionAnswer {
 }
 
 impl QuestionAnswer {
-    fn check(&self, questions: &[Question]) -> Result<(), String> {
+    fn check(&self, questions: &[Question]) -> Result<(), InvalidAnswer> {
         if self.answers.len() != questions.len() {
-            return Err(format!(
+            return Err(InvalidAnswer::new(format!(
                 "the card asks {} questions and the answer holds {}",
                 questions.len(),
                 self.answers.len()
-            ));
+            )));
         }
         questions
             .iter()
@@ -366,33 +379,39 @@ impl Answer {
         self
     }
 
-    fn check(&self, question: &Question) -> Result<(), String> {
+    fn check(&self, question: &Question) -> Result<(), InvalidAnswer> {
         let id = &question.id;
         if self.question_id != *id {
-            return Err(format!(
+            return Err(InvalidAnswer::new(format!(
                 "the answer names the question '{}' where the card asks '{id}'",
                 self.question_id
-            ));
+            )));
         }
         let mut chosen = HashSet::new();
         for option in &self.selected {
             if !question.options.iter().any(|offered| offered.id == *option) {
-                return Err(format!("the question '{id}' offers no option '{option}'"));
+                return Err(InvalidAnswer::new(format!(
+                    "the question '{id}' offers no option '{option}'"
+                )));
             }
             if !chosen.insert(option.as_str()) {
-                return Err(format!(
+                return Err(InvalidAnswer::new(format!(
                     "the question '{id}' is answered twice with '{option}'"
-                ));
+                )));
             }
         }
         if chosen.len() > 1 && !question.multi_select {
-            return Err(format!("the question '{id}' takes one option"));
+            return Err(InvalidAnswer::new(format!(
+                "the question '{id}' takes one option"
+            )));
         }
         match &self.text {
-            Some(text) if text.trim().is_empty() => {
-                Err(format!("the text answering the question '{id}' is blank"))
-            }
-            None if chosen.is_empty() => Err(format!("the question '{id}' has no answer")),
+            Some(text) if text.trim().is_empty() => Err(InvalidAnswer::new(format!(
+                "the text answering the question '{id}' is blank"
+            ))),
+            None if chosen.is_empty() => Err(InvalidAnswer::new(format!(
+                "the question '{id}' has no answer"
+            ))),
             _ => Ok(()),
         }
     }

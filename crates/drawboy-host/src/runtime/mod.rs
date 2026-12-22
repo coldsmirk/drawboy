@@ -6,27 +6,27 @@ mod relay;
 mod sessions;
 mod turn;
 
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
-use drawboy::{
-    AssistantConfig, InteractionBroker, SharedHttpClient, SummaryDirectives, TurnPolicy,
-};
+use drawboy::{InteractionBroker, SharedHttpClient};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::host::Host;
-use crate::memory::MemoryService;
+use crate::memory::{MemoryScopes, MemoryService};
+use crate::models::{ModelSource, Models};
 use crate::principal::Principal;
 use crate::providers::{ModelChoice, ProviderService};
 use crate::store::{
-    CancelOutcome, DeleteOutcome, LocalRelay, MemoryStore, NoUsage, ProviderStore, Relay,
-    SessionCursor, SessionSearchHit, SessionStore, SessionSummary, StoreError, UsageRecorder,
+    CancelOutcome, DeleteOutcome, LocalRelay, MemoryStore, NoUsage, Relay, SessionCursor,
+    SessionSearchHit, SessionStore, SessionSummary, StoreError, UsageRecorder,
 };
 
 pub use relay::RelaySink;
 pub use sessions::{
-    AnswerError, AnswerOutcome, CompactError, Compaction, ContextGauge, SessionError, SessionView,
+    AnswerError, AnswerOutcome, CompactError, CompactRequest, Compaction, ContextGauge,
+    SessionError, SessionView,
 };
 pub use turn::{Attachment, ChatRequest, TurnRefusal, TurnStream};
 
@@ -64,8 +64,11 @@ impl Limits {
     /// attachment base64-encoded at its ceiling, the message at four bytes a character, and
     /// room for the rest of the request.
     pub fn max_chat_body_bytes(&self) -> usize {
-        let attachment = self.max_attachment_bytes.div_ceil(3) * 4;
-        self.max_attachments * attachment + self.max_message_chars * 4 + 64 * 1024
+        let attachment = self.max_attachment_bytes.div_ceil(3).saturating_mul(4);
+        self.max_attachments
+            .saturating_mul(attachment)
+            .saturating_add(self.max_message_chars.saturating_mul(4))
+            .saturating_add(64 * 1024)
     }
 }
 
@@ -92,6 +95,7 @@ impl Default for LeaseConfig {
 
 /// Whether the assistant answers, and with which models.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Status {
     pub enabled: bool,
     /// The models users may choose — the default among them. Empty while the assistant is off.
@@ -109,8 +113,9 @@ pub struct Assistant {
 pub(crate) struct Inner {
     pub(crate) host: Arc<dyn Host>,
     pub(crate) sessions: Arc<dyn SessionStore>,
-    pub(crate) providers: ProviderService,
-    pub(crate) memory: MemoryService,
+    pub(crate) models: ModelSource,
+    /// `None`: the assistant keeps no memory.
+    pub(crate) memory: Option<MemoryService>,
     pub(crate) relay: Arc<dyn Relay>,
     pub(crate) usage: Arc<dyn UsageRecorder>,
     pub(crate) broker: Arc<InteractionBroker>,
@@ -122,23 +127,65 @@ pub(crate) struct Inner {
     pub(crate) limits: Limits,
     pub(crate) lease: LeaseConfig,
     pub(crate) http: SharedHttpClient,
-    pub(crate) directives: SummaryDirectives,
-    pub(crate) policy: TurnPolicy,
+    listening: Once,
+}
+
+impl Inner {
+    /// Listen to the other replicas from the first turn on: what they send — an answer to a card, a
+    /// cancel — is for a turn that runs here. Every answer recorded before is collected as the
+    /// listener connects, and a cancel stands in the session, which the turn's renewal reads.
+    pub(crate) fn start_listening(&self) {
+        self.listening.call_once(|| {
+            let sink = RelaySink::new(
+                self.broker.clone(),
+                self.turns.clone(),
+                self.relay.clone(),
+                self.shutdown.clone(),
+            );
+            self.relay.listen(sink.clone());
+            tokio::spawn(resync_parked(
+                sink,
+                self.lease.renew_every,
+                self.shutdown.clone(),
+            ));
+        });
+    }
 }
 
 impl Assistant {
-    pub fn builder(host: impl Host) -> AssistantBuilder {
+    /// Build an assistant for `host`: its conversations kept in `sessions`, its turns run on
+    /// `models` — one [`ModelConfig`](drawboy::ModelConfig), or those an operator manages
+    /// ([`Models::managed`]). Every provider call rides a client of the crate's own
+    /// ([`SharedHttpClient::reqwest`]): it connects within ten seconds and sets no overall timeout,
+    /// since a streaming reply may run for minutes and the turn's policy bounds silences instead.
+    #[cfg(feature = "reqwest")]
+    pub fn builder(
+        host: impl Host,
+        sessions: impl SessionStore + 'static,
+        models: impl Into<Models>,
+    ) -> AssistantBuilder {
+        Self::builder_with_http_client(host, sessions, models, SharedHttpClient::reqwest())
+    }
+
+    /// Build an assistant whose provider calls ride `client`, the host's own (its pool, proxy, and
+    /// TLS settings).
+    pub fn builder_with_http_client(
+        host: impl Host,
+        sessions: impl SessionStore + 'static,
+        models: impl Into<Models>,
+        client: SharedHttpClient,
+    ) -> AssistantBuilder {
         AssistantBuilder {
             host: Arc::new(host),
-            sessions: None,
-            providers: None,
-            memories: None,
+            sessions: Arc::new(sessions),
+            models: models.into(),
+            memory: None,
+            scopes: None,
             relay: Arc::new(LocalRelay),
             usage: Arc::new(NoUsage),
             limits: Limits::default(),
             lease: LeaseConfig::default(),
-            env: None,
-            http: None,
+            http: client,
         }
     }
 
@@ -216,15 +263,14 @@ impl Assistant {
         self.inner.sessions.delete(principal, session_id).await
     }
 
-    /// Fold a session's context now, between turns, for the model its next turn runs on (the
-    /// one `model` names, or the default), in the span this is called in.
+    /// Fold a session's context now, between turns, in the span this is called in. The
+    /// conversation is sent as a turn's is, so the host is asked first ([`Host::prepare`]).
     pub async fn compact(
         &self,
         principal: &Principal,
-        session_id: &str,
-        model: Option<&str>,
+        request: CompactRequest,
     ) -> Result<Compaction, CompactError> {
-        sessions::compact(&self.inner, principal, session_id, model).await
+        sessions::compact(&self.inner, principal, request).await
     }
 
     /// Stop the session's turn `message_id` started, on whichever replica runs it — `Idle` when
@@ -251,7 +297,7 @@ impl Assistant {
 
     /// Whether the assistant answers now, and with which models.
     pub async fn status(&self) -> Result<Status, StoreError> {
-        let catalog = self.inner.providers.catalog().await?;
+        let catalog = self.inner.models.catalog().await?;
         Ok(Status {
             enabled: catalog.default_id().is_some(),
             default_model: catalog.default_id().map(str::to_owned),
@@ -259,14 +305,17 @@ impl Assistant {
         })
     }
 
-    /// Provider configuration.
-    pub fn providers(&self) -> &ProviderService {
-        &self.inner.providers
+    /// The providers an operator manages; `None` where the host names its model.
+    pub fn providers(&self) -> Option<&ProviderService> {
+        match &self.inner.models {
+            ModelSource::Managed(providers) => Some(providers),
+            ModelSource::Named(_) => None,
+        }
     }
 
-    /// Durable memory.
-    pub fn memory(&self) -> &MemoryService {
-        &self.inner.memory
+    /// Durable memory; `None` where the assistant keeps none.
+    pub fn memory(&self) -> Option<&MemoryService> {
+        self.inner.memory.as_ref()
     }
 
     pub fn limits(&self) -> &Limits {
@@ -285,33 +334,32 @@ impl Assistant {
     }
 }
 
-/// Builds an [`Assistant`].
+/// Builds an [`Assistant`]: what the process stands on, beside what [`Assistant::builder`] took.
 pub struct AssistantBuilder {
     host: Arc<dyn Host>,
-    sessions: Option<Arc<dyn SessionStore>>,
-    providers: Option<Arc<dyn ProviderStore>>,
-    memories: Option<Arc<dyn MemoryStore>>,
+    sessions: Arc<dyn SessionStore>,
+    models: Models,
+    memory: Option<Arc<dyn MemoryStore>>,
+    scopes: Option<Arc<dyn MemoryScopes>>,
     relay: Arc<dyn Relay>,
     usage: Arc<dyn UsageRecorder>,
     limits: Limits,
     lease: LeaseConfig,
-    env: Option<AssistantConfig>,
-    http: Option<SharedHttpClient>,
+    http: SharedHttpClient,
 }
 
 impl AssistantBuilder {
-    pub fn sessions(mut self, store: impl SessionStore + 'static) -> Self {
-        self.sessions = Some(Arc::new(store));
+    /// Keep durable memory in `store`: what every later conversation reads. Without one the
+    /// assistant keeps none.
+    pub fn memory(mut self, store: impl MemoryStore + 'static) -> Self {
+        self.memory = Some(Arc::new(store));
         self
     }
 
-    pub fn providers(mut self, store: impl ProviderStore + 'static) -> Self {
-        self.providers = Some(Arc::new(store));
-        self
-    }
-
-    pub fn memories(mut self, store: impl MemoryStore + 'static) -> Self {
-        self.memories = Some(Arc::new(store));
+    /// Keep memory by the host's `scopes` beside the global one. Without them every entry is
+    /// global.
+    pub fn memory_scopes(mut self, scopes: impl MemoryScopes) -> Self {
+        self.scopes = Some(Arc::new(scopes));
         self
     }
 
@@ -337,68 +385,29 @@ impl AssistantBuilder {
         self
     }
 
-    /// The environment's configuration ([`AssistantConfig::from_env`]): adopted into the store
-    /// while nothing was ever saved there.
-    pub fn env_bootstrap(mut self, config: Option<AssistantConfig>) -> Self {
-        self.env = config;
-        self
-    }
-
-    /// The HTTP client every provider call rides (its pool, proxy, and TLS settings). Without
-    /// one, the `reqwest` feature's default serves ([`SharedHttpClient::reqwest`]): it connects
-    /// within ten seconds and sets no overall timeout — a streaming reply may legitimately run
-    /// for minutes; the turn policy bounds silences instead.
-    pub fn http_client(mut self, http: SharedHttpClient) -> Self {
-        self.http = Some(http);
-        self
-    }
-
-    /// Assemble the assistant and start its relay listener, and the collection of parked cards'
-    /// answers on a clock — inside a Tokio runtime.
-    ///
-    /// # Panics
-    ///
-    /// When a store is missing, or the HTTP client where the `reqwest` feature gives no default:
-    /// wiring is boot code, and a missing part is a programming error.
+    /// Assemble the assistant.
     pub fn build(self) -> Assistant {
-        let http = self
-            .http
-            .or_else(default_http_client)
-            .expect("AssistantBuilder needs an HTTP client");
-        let sessions = self
-            .sessions
-            .expect("AssistantBuilder needs a SessionStore");
-        let providers = self
-            .providers
-            .expect("AssistantBuilder needs a ProviderStore");
-        let memories = self.memories.expect("AssistantBuilder needs a MemoryStore");
-        let broker = Arc::new(InteractionBroker::new());
-        let turns = Arc::new(TurnRegistry::default());
-        let inner = Arc::new(Inner {
-            directives: self.host.summary_directives(),
-            policy: self.host.turn_policy(),
-            memory: MemoryService::new(memories, self.host.clone()),
-            providers: ProviderService::new(providers, self.env, http.clone()),
-            host: self.host,
-            sessions,
-            relay: self.relay,
-            usage: self.usage,
-            broker: broker.clone(),
-            turns: turns.clone(),
-            tasks: TaskTracker::new(),
-            shutdown: CancellationToken::new(),
-            limits: self.limits,
-            lease: self.lease,
-            http,
-        });
-        let sink = RelaySink::new(broker, turns, inner.relay.clone(), inner.shutdown.clone());
-        inner.relay.listen(sink.clone());
-        tokio::spawn(resync_parked(
-            sink,
-            inner.lease.renew_every,
-            inner.shutdown.clone(),
-        ));
-        Assistant { inner }
+        let memory = self
+            .memory
+            .map(|store| MemoryService::new(store, self.scopes));
+        Assistant {
+            inner: Arc::new(Inner {
+                host: self.host,
+                sessions: self.sessions,
+                models: self.models.into_source(&self.http),
+                memory,
+                relay: self.relay,
+                usage: self.usage,
+                broker: Arc::new(InteractionBroker::new()),
+                turns: Arc::new(TurnRegistry::default()),
+                tasks: TaskTracker::new(),
+                shutdown: CancellationToken::new(),
+                limits: self.limits,
+                lease: self.lease,
+                http: self.http,
+                listening: Once::new(),
+            }),
+        }
     }
 }
 
@@ -406,7 +415,8 @@ impl AssistantBuilder {
 /// announcing them, until shutdown: a signal is a wakeup — a missed one, or a collection that
 /// failed, delays an answer and never loses it.
 async fn resync_parked(sink: RelaySink, period: Duration, shutdown: CancellationToken) {
-    let mut every = tokio::time::interval(period);
+    // An interval of nothing is none.
+    let mut every = tokio::time::interval(period.max(Duration::from_millis(1)));
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
@@ -414,12 +424,4 @@ async fn resync_parked(sink: RelaySink, period: Duration, shutdown: Cancellation
             () = shutdown.cancelled() => return,
         }
     }
-}
-
-/// The HTTP client a host that names none takes: reqwest's, where the feature gives one.
-fn default_http_client() -> Option<SharedHttpClient> {
-    #[cfg(feature = "reqwest")]
-    return Some(SharedHttpClient::reqwest());
-    #[cfg(not(feature = "reqwest"))]
-    return None;
 }

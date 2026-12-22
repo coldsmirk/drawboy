@@ -494,21 +494,28 @@ impl SessionStore for PostgresSessionStore {
     }
 
     async fn release(&self, lease: &Lease) -> Result<LeaseStatus, StoreError> {
-        let released: Option<(bool,)> = sqlx::query_as(
+        let mut transaction = self.begin().await?;
+        let Some(locked) = lock(&mut transaction, &lease.session_id).await? else {
+            return Ok(LeaseStatus::Lost);
+        };
+        if locked.token != Some(lease.token) {
+            return Ok(LeaseStatus::Lost);
+        }
+        let release = if locked.length == 0 {
+            // Nothing was ever recorded: no conversation began.
+            "DELETE FROM drawboy_sessions WHERE id = $1"
+        } else {
             "UPDATE drawboy_sessions SET turn_token = NULL, locked_until = NULL, \
                  turn_message_id = NULL, cancel_requested = false, parked = NULL \
-             WHERE id = $1 AND turn_token = $2 RETURNING true",
-        )
-        .bind(&lease.session_id)
-        .bind(lease.token)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(store_error)?;
-        Ok(if released.is_some() {
-            LeaseStatus::Held
-        } else {
-            LeaseStatus::Lost
-        })
+             WHERE id = $1"
+        };
+        sqlx::query(release)
+            .bind(&lease.session_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(store_error)?;
+        transaction.commit().await.map_err(store_error)?;
+        Ok(status(&locked, lease.token))
     }
 
     async fn request_cancel(

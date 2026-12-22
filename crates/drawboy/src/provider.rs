@@ -7,8 +7,9 @@
 
 /// Supported providers — rig's wires (Zai is Zhipu / Z.ai, the GLM models; the name follows
 /// rig's). The lowercase id is the `{PREFIX}_PROVIDER` value (see
-/// [`crate::AssistantConfig::from_env`]); renaming one breaks configs.
+/// [`crate::ModelConfig::from_env`]); renaming one breaks configs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ProviderKind {
     Deepseek,
     Openai,
@@ -24,6 +25,7 @@ pub enum ProviderKind {
 
 /// What a provider configuration still lacks before it can run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Missing {
     /// The provider requires a key and none is stored.
     ApiKey,
@@ -97,8 +99,9 @@ pub enum ModelsEndpoint {
 /// Every static fact about one provider. The fields are the docs: read a profile and you know
 /// this provider's personality.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ProviderProfile {
-    /// The `{PREFIX}_PROVIDER` value (see [`crate::AssistantConfig::from_env`]) and the status API's `provider` field.
+    /// The `{PREFIX}_PROVIDER` value (see [`crate::ModelConfig::from_env`]) and the status API's `provider` field.
     pub id: &'static str,
     pub label: &'static str,
     /// The flagship anchor: the default model is the newest model of this id's family the
@@ -327,7 +330,7 @@ impl ProviderKind {
         }
     }
 
-    /// Parse a `{PREFIX}_PROVIDER` value (see [`crate::AssistantConfig::from_env`]) (case-insensitive).
+    /// Parse a `{PREFIX}_PROVIDER` value (see [`crate::ModelConfig::from_env`]) (case-insensitive).
     pub fn from_id(id: &str) -> Option<Self> {
         let id = id.trim().to_ascii_lowercase();
         Self::ALL.into_iter().find(|kind| kind.id() == id)

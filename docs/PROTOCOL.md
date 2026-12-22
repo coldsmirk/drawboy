@@ -348,18 +348,27 @@ Every error answers
 { "error": { "code": "session_busy", "message": "a turn is already running for this session" } }
 ```
 
-with a conventional status. `code` is stable and machine-readable; `message` is for humans.
+with a conventional status. `code` is stable and machine-readable; `message` says the same to whoever
+reads a log, in English — but for a host's own refusal, whose words are written for the user.
 
 | status | codes |
 | --- | --- |
 | `400` / `415` | `invalid_request` (malformed JSON), `unsupported_media_type` |
 | `401` | `unauthenticated` — no principal on a chat request |
 | `404` | `not_found` |
-| `409` | `session_busy`, `stale_interaction`, `memory_full`, `model_unavailable` (a model that is not offered — any longer), `config_conflict` (a provider save that raced another one — §7.5) |
+| `409` | `session_busy`, `stale_interaction`, `memory_full`, `model_unavailable` (a model that is not offered — any longer), `config_conflict` (a provider save that raced another one — §7.5), `cancelled` (a turn stopped before it began) |
 | `413` | `payload_too_large` |
 | `422` | `invalid_request` — validation (limits, ids, unknown fields, answer shapes) |
-| `500` | `internal`, `storage_error`, `unreadable_session` (a transcript this server version cannot read) |
-| `503` | `not_configured`, `storage_unavailable`, `shutting_down` |
+| `500` | `internal`, `storage_error`, `unreadable_session` (a transcript this server version cannot read), `invalid_tools` (the host's tools cannot serve a turn) |
+| `503` | `not_configured`, `storage_unavailable`, `shutting_down`, `host_unavailable` (the host failed to decide on the request) |
+
+<a id="host-refusals"></a>**A host's own refusal.** The host decides on every turn and every manual
+compaction before anything is recorded or sent, and may refuse: `422` (the client's `context` makes
+no sense to it), `403` (the caller may not), `409` (the state it keeps does not allow it), or `429`
+(done too often, or used up). Such an answer carries **the host's code, which is none of the
+above**, and the host's words; it may carry `Retry-After`, in seconds. So a client shows the
+`message` of a code it does not know as it stands. A scoped memory entry may be refused in the same
+way (§7.6).
 
 ### 7.2 Chat
 
@@ -378,8 +387,8 @@ with a conventional status. `code` is stable and machine-readable; `message` is 
 
 - `session_id` names an existing session of the caller's, or — when no such session exists — the
   new session to create under that id. An id another principal holds is `404`.
-- `context` is opaque to drawboy: it goes to the host's hooks (its per-turn context document, its
-  memory scope).
+- `context` is opaque to drawboy: the host reads it as it prepares the turn, and trusts nothing it
+  says.
 - `model` names one of the models `GET /status` lists (§7.4); one that is not offered — never
   was, or was withdrawn after the client read the status — is `409 model_unavailable`, and the
   client reads the status again. Absent, the turn runs on the default.
@@ -392,11 +401,13 @@ with a conventional status. `code` is stable and machine-readable; `message` is 
   never text — before deciding the send was lost; when neither names its message (another tab's
   turn may have followed it), it asks `GET /sessions/{id}/messages/{message_id}` (§7.3): only a
   `404` there says the message was never recorded.
-- **Refusals** happen before the turn exists — nothing of it is recorded (the turn's first act,
-  once its stream has started, is to record the message) — and carry the protocol header: `401`,
-  `404`, `409 session_busy` (a turn, or a manual compaction, holds the session), `409
-  model_unavailable`, `413`, `422`, `500`, `503`. A `5xx` *without* the header came from something in front of drawboy and says
-  nothing about the turn: the client reads the session back.
+- **Refusals** happen before the turn exists — nothing of it is recorded, and a session it would have
+  created does not exist (the turn's first act, once its stream has started, is to record the
+  message) — and carry the protocol header: `401`, `403`, `404`, `409`, `413`, `422`, `429`, `500`,
+  `503` (§7.1). `409 session_busy` says that a turn, or a manual compaction, holds the session. The
+  answer may take as long as the host takes to decide; a client that goes away meanwhile ends the
+  wait. A `5xx` *without* the header came from something in front of drawboy and says nothing about
+  the turn: the client reads the session back.
 
 ### 7.3 Sessions
 
@@ -406,8 +417,8 @@ with a conventional status. `code` is stable and machine-readable; `message` is 
 | `GET /sessions/{id}?since=` | `{id, title, created_at, updated_at, length, since, turn_active, turn_message_id, last_message_id, model, messages: UiMessage[], context: {tokens, window, source}}`. `since` (a `turn_start` position, default `0`) reads the transcript from that turn on; any other position is `422`. `length` counts the entries recorded — a running turn's checkpoints included (each one whole: a call the turn has not run yet reads as not executed until a later checkpoint says otherwise). `model` is the id of the model the latest reply the read holds ran on — whether or not it is still offered; `null` when the read holds no reply: a client opening the conversation picks it again while it is offered. |
 | `GET /sessions/{id}/messages/{message_id}` | `{"position": number}` — where the user message was recorded; `404` when the session does not hold it (or there is no such session). |
 | `DELETE /sessions/{id}` | `204`; `409 session_busy` while a turn runs. |
-| `POST /sessions/{id}/compact` | Fold the context now: `{compacted, mode, memo, context}` — `compacted: false` (nothing to fold) with `mode`/`memo` `null`. `409` while a turn runs. An optional JSON body `{"model": string}` names the model the fold is sized for (and that writes the memo) — the one the session's next turn runs on; without one (no body, or no `model`), the default. `409 model_unavailable` when it is not offered. |
-| `POST /sessions/{id}/cancel` | Body `{"message_id": string}`: the turn to stop, named by the message that started it (the send's own id, or `turn_message_id` for a turn the client watches). Stops that turn on whichever replica runs it: `{"status": "requested"}`, or `{"status": "idle"}` when it does not run — it ended, or another turn runs now: a late stop never stops the next turn. The turn ends with `abort: cancelled`. A client stopping a send whose `turn_start` has not arrived keeps reading and sends the cancel once it has — a dropped stream reads as a client that left (`client_gone`), not a stop. |
+| `POST /sessions/{id}/compact` | Fold the context now: `{compacted, mode, memo, context}` — `compacted: false` (nothing to fold) with `mode`/`memo` `null`. `409` while a turn runs. The optional JSON body is `{"model"?: string, "context"?: any}`: `model` names the model the fold is sized for (and that writes the memo) — the one the session's next turn runs on; without it, the default; `context` is for the host, as a chat request's is. `409 model_unavailable` when it is not offered. The host may refuse it as it refuses a turn (§7.1). |
+| `POST /sessions/{id}/cancel` | Body `{"message_id": string}`: the turn to stop, named by the message that started it (the send's own id, or `turn_message_id` for a turn the client watches). Stops that turn on whichever replica runs it: `{"status": "requested"}`, or `{"status": "idle"}` when it does not run — it ended, or another turn runs now: a late stop never stops the next turn. The turn ends with `abort: cancelled`. It finds a turn the host is still deciding on as well (§7.2): `/chat` then answers `409 cancelled`. So a client that minted both ids stops a send at once, before its `turn_start`; `idle` or `404` then says only that the turn is not there yet, and the client asks again as `turn_start` arrives. It keeps reading meanwhile: a dropped stream reads as a client that left (`client_gone`), not a stop. |
 | `POST /sessions/{id}/interactions/{interaction_id}` | Answer a card — §5.3. |
 
 `context.tokens` is the occupancy after the latest turn (`source` says reported or estimated);
@@ -422,54 +433,77 @@ models the user may choose, the one a request naming none runs on, and the limit
 before sending (§8): `{max_message_chars, max_attachments, max_attachment_bytes,
 max_answer_bytes}`.
 
-`models` is `[{id, label, provider, model, vision, context_window}]`: the deployment's default —
-the active provider's configured model — and the models the operator offers beside it (§7.5), in
-the operator's order (the default first when the operator did not list it). `id` is
-`provider/model` (the first slash separates them: provider ids hold none); `label` is what users
-see (the operator's, or the model id); `vision` whether the model accepts images; `context_window`
-its window. While the assistant is off, `enabled` is `false`, `models` empty, and `default_model`
+`models` is `[{id, label, provider, provider_label, model, vision, context_window}]`: the
+deployment's default — the active provider's configured model — and the models the operator offers
+beside it (§7.5), in the operator's order (the default first when the operator did not list it);
+where the host names its model in code, that one alone. `id` is `provider/model` (the first slash
+separates them: provider ids hold none); `label` is what users see (the operator's, or the model
+id); `provider_label` what they read for its provider, which tells apart two providers offering one
+model; `vision` whether the model accepts images; `context_window` its window. While the assistant is off, `enabled` is `false`, `models` empty, and `default_model`
 `null`.
 
 ### 7.5 Admin: providers
 
-Several providers side by side, one active: its configured model is the deployment's default.
-Beside it the operator may offer users more models, each riding a configured provider — that
-provider's endpoint, key, and settings, with the model's own facts measured at that endpoint
-when the list is saved — and again when a save moves the provider to another endpoint (facts from
-another endpoint are not used). API keys never leave the server — reads carry `has_api_key` only.
+These routes stand where an operator manages the models; where the host names its model in code there
+are none (`404`).
+
+A provider is what an operator set up, by an `id` of its own; its `kind` is what it speaks
+(`anthropic`, `openai_compatible`, …), and several may be of one kind. An id is at most 128
+characters, not empty, and holds no `/`. A stored provider's kind never changes. Several providers
+stand side by side, one active: its configured model is the deployment's default. Beside it the
+operator may offer users more models, each riding a configured provider — that provider's endpoint,
+key, and settings, with the model's own facts measured at that endpoint when the list is saved — and
+again when a save moves the provider to another endpoint (facts from another endpoint are not used).
+API keys never leave the server — reads carry `has_api_key` only.
 
 | route | behavior |
 | --- | --- |
-| `GET /config` | `{providers: [ProviderInfo], enabled, active, configs: {<provider>: ProviderConfig}, offered: [OfferedModel]}`. `ProviderInfo` = `{id, label, default_model, requires_api_key, requires_endpoint, default_context_window, local, probes}` — `default_model` empty and `requires_endpoint` true for a provider with no models or endpoint of its own (`openai_compatible`: any server speaking OpenAI's Chat Completions API), `local` true where the models are listed from the operator's own server; `ProviderConfig` = `{model, base_url, context_window, vision, reasoning_effort, has_api_key, missing, profile}`, `missing` being what the configuration still lacks before it can run — `"api_key"`, `"endpoint"`, or `"model"` — or `null`, `profile` being the resolved model profile (window, max output, vision — with `vision_declared` true where the configuration's `vision` decided it, neither the provider's report nor the model data saying —, reasoning, effort levels, pricing, source); `OfferedModel` = `{id, provider, model, label, profile}`, in the operator's order. |
-| `PUT /config` | Save one provider (`ProviderDraft`); saving measures the model's facts at the provider where it reports them (`probes`) — and those of the models offered on it, when the save moves it to another endpoint. Answers the `GET /config` shape, plus `probe_error` when measuring failed (the save stands). `409 config_conflict` when a save keeping the stored key finds the provider moved by another save meanwhile: nothing was written. |
-| `PUT /config/state` | `{enabled?, active?}` — the switch and the active provider. |
-| `PUT /config/offered` | `{"models": [{provider, model, label?}]}` — replace the models offered to users beside the default, in order; `[]` offers the default alone. Each names a configured provider that has its key (where it needs one), once; an absent or empty `label` is the model id. Saving measures each model's facts at its provider where it reports them. Answers the `GET /config` shape, plus `probe_error` when measuring failed (the save stands). |
-| `DELETE /config/providers/{provider}` | Remove one provider's configuration — and the models offered on it. |
+| `GET /config` | `{kinds: [ProviderKind], enabled, active, providers: [Provider], offered: [OfferedModel]}`; `active` is a provider's id, or `null`. |
+| `PUT /config/providers/{id}` | Save one provider, new or stored, from a `ProviderDraft`; saving measures the model's facts at the provider where it reports them (`probes`) — and those of the models offered on it, when the save moves it to another endpoint. Answers the `GET /config` shape, plus `probe_error` when measuring failed (the save stands). `409 config_conflict` when a save keeping the stored key finds the provider changed by another save meanwhile: nothing was written. |
+| `DELETE /config/providers/{id}` | Remove one provider's configuration — and the models offered on it. Answers the `GET /config` shape. |
+| `PUT /config/state` | `{enabled?, active?}` — the switch, and the active provider's id. |
+| `PUT /config/offered` | `{"models": [{provider, model, label?}]}` — replace the models offered to users beside the default, in order; `[]` offers the default alone. Each names, by its id, a configured provider that has its key (where it needs one), once; an absent or empty `label` is the model id. Saving measures each model's facts at its provider where it reports them. Answers the `GET /config` shape, plus `probe_error` when measuring failed (the save stands). |
 | `POST /config/test` | One real completion with a (possibly unsaved) draft: `{ok, latency_ms, error}` — a verdict, never an HTTP error. |
 | `POST /config/resolve` | `{model, profile}` — what a draft resolves to. |
 | `POST /config/models` | `{models: [{id, name?, context?, release_date?}] \| null, source: "provider" \| "catalog" \| null, error}` — a listing, or why there is none. |
 
-`ProviderDraft` = `{provider, api_key?, model?, base_url?, context_window?, vision?,
-reasoning_effort?}` — the whole configuration: `PUT /config` replaces it, and an absent field
-takes its default (`model`/`base_url` `""` = the provider's, `context_window`/`reasoning_effort`
-`null` = no override, `vision` `false`). The one exception is the key, which a client can never
-read back: `api_key` absent = the stored key, `""` = none, anything else = that key. **The stored
-key is only ever sent to the stored endpoint**: a draft that changes `base_url` must bring its own
-key (`422` otherwise).
+- `ProviderKind` = `{kind, label, default_model, requires_api_key, requires_endpoint,
+  default_context_window, local, probes}` — `default_model` empty and `requires_endpoint` true for a
+  kind with no models or endpoint of its own (`openai_compatible`: any server speaking OpenAI's Chat
+  Completions API), `local` true where the models are listed from the operator's own server.
+- `Provider` = `{id, kind, label, model, base_url, context_window, vision, reasoning_effort,
+  has_api_key, missing, profile}` — `label` being the operator's, or the kind's where they gave none;
+  `missing` what the configuration still lacks before it can run — `"api_key"`, `"endpoint"`, or
+  `"model"` — or `null`; `profile` the resolved model profile (window, max output, vision — with
+  `vision_declared` true where the configuration's `vision` decided it, neither the provider's report
+  nor the model data saying —, reasoning, effort levels, pricing, source).
+- `OfferedModel` = `{id, provider, model, label, profile}`, in the operator's order.
+- `ProviderDraft` = `{kind, label?, api_key?, model?, base_url?, context_window?, vision?,
+  reasoning_effort?}` — the whole configuration: a save replaces it, and an absent field takes its
+  default (`label` `""` = the kind's, `model`/`base_url` `""` = the kind's,
+  `context_window`/`reasoning_effort` `null` = no override, `vision` `false`). The one exception is
+  the key, which a client can never read back: `api_key` absent = the stored key, `""` = none,
+  anything else = that key. The three trials (`test`, `resolve`, `models`) take the same draft with an
+  optional `id`: the stored provider it is of, whose key it may use. **The stored key is only ever
+  sent to the stored endpoint**: a draft that changes `base_url` must bring its own key (`422`
+  otherwise).
 
 ### 7.6 Admin: memory
 
+These routes stand where the assistant keeps memory (`404` otherwise).
+
 | route | behavior |
 | --- | --- |
-| `GET /memory/policy` / `PUT /memory/policy` | `{enabled, platform_cap, scoped_cap, entry_max_chars, inject_budget_bytes}`; `PUT` validates, never clamps. |
+| `GET /memory/policy` / `PUT /memory/policy` | `{enabled, global_cap, scoped_cap, entry_max_chars, inject_budget_bytes}`; `PUT` validates, never clamps. |
 | `GET /memories?scope=&scope_key=` | `{"memories": [MemoryEntry]}` — disabled entries included. |
-| `POST /memories` | `{scope, scope_key?, kind, content}` → `201` + the entry; `409 memory_full` when the scope is at its cap. |
+| `POST /memories` | `{scope, scope_key?, kind, content}` → `201` + the entry; `409 memory_full` when the scope is at its cap; a `scope_key` that names no scope of the host's is refused in the host's own code and words (§7.1). |
 | `PUT /memories/{id}` | `{kind, content, disabled}` → the entry. |
 | `DELETE /memories/{id}` | `204`. (The assistant's own `forget_memory` tool only disables.) |
 
-`MemoryEntry` = `{id, scope: "platform" | "scoped", scope_key, kind: "fact" | "preference" |
-"lesson", content, source_session, disabled, created_at, updated_at}`. `platform` entries apply to
-the whole deployment; `scoped` ones to one `scope_key` (the host's business scope).
+`MemoryEntry` = `{id, scope: "global" | "scoped", scope_key, kind: "fact" | "preference" |
+"lesson", content, source_session, disabled, created_at, updated_at}`. `global` entries are
+read by every conversation; `scoped` ones by those of one `scope_key`, which the host names (a
+workspace, a tenant, a project).
 
 ## 8. Limits
 
@@ -494,7 +528,9 @@ base64-encoded); every other route accepts 64 KiB.
   was never observed is `output_unknown`, where `interrupted` meant that and a call that never ran
   alike, and a denial may carry the user's words; v5: outputs and errors are JSON values, a card is
   one `Interaction` with its answer wherever it is spoken of, questions and options have ids, a call
-  that never ran is `not_executed`, a session may have no title, and every code is a closed set).
+  that never ran is `not_executed`, a session may have no title, every code is a closed set, a
+  provider is named by an id apart from its kind, and the memory every conversation reads is
+  `global`).
 - **Client-executed tools**: never. Tools run server-side under the record-before-execute
   invariant.
 - **Client-owned history**: never (§2).

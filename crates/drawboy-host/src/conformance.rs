@@ -25,7 +25,7 @@ use crate::principal::Principal;
 use crate::store::{
     Adoption, AssistantState, CancelOutcome, ClaimOutcome, ClaimRequest, CompleteOutcome,
     DeleteOutcome, FoldRow, InsertOutcome, KeyUpdate, Lease, LeaseStatus, MeasuredModel,
-    MemoryStore, NewMemory, NewSession, OfferedModel, ProviderRecord, ProviderStore,
+    MemoryStore, NewMemory, NewSession, OfferedModel, ProviderConfig, ProviderStore,
     ProviderUpdate, PutOutcome, Relay, RelayedAnswer, SessionCursor, SessionStart, SessionStore,
     StoreError, TurnCommit,
 };
@@ -155,6 +155,7 @@ where
     releases_keep_the_entries(&make().await).await;
     cancels_reach_the_running_turn(&make().await).await;
     parked_cards_are_fenced_and_cleared(&make().await).await;
+    a_release_leaves_no_conversation_that_never_began(&make().await).await;
     reads_start_where_asked(&make().await).await;
     lists_page_and_search_per_owner(&make().await).await;
     deletes_respect_the_lease_and_the_owner(&make().await).await;
@@ -531,6 +532,50 @@ async fn parked_cards_are_fenced_and_cleared(store: &impl SessionStore) {
     assert_eq!(start.meta.parked, None, "{}", parked("a claim clears it"));
 }
 
+async fn a_release_leaves_no_conversation_that_never_began(store: &impl SessionStore) {
+    let refused = Uuid::new_v4();
+    store
+        .create(&new_session("s1", refused, LEASE))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.release(&lease("s1", Uuid::new_v4())).await.unwrap(),
+        LeaseStatus::Lost,
+        "release: fenced on the token"
+    );
+    assert!(store.meta(&owner(), "s1").await.unwrap().is_some());
+    assert_eq!(
+        store.release(&lease("s1", refused)).await.unwrap(),
+        LeaseStatus::Held
+    );
+    assert!(
+        store.meta(&owner(), "s1").await.unwrap().is_none(),
+        "release: a session in which nothing was recorded is removed"
+    );
+    assert!(store.list(&owner(), None, 10).await.unwrap().is_empty());
+    assert_eq!(
+        store.release(&lease("s1", refused)).await.unwrap(),
+        LeaseStatus::Lost,
+        "release: replayed, it finds the session gone"
+    );
+
+    // Its id is free again; once a turn recorded anything, a release keeps the session.
+    let token = Uuid::new_v4();
+    store
+        .create(&new_session("s1", token, LEASE))
+        .await
+        .unwrap()
+        .expect("the id is free");
+    store
+        .checkpoint(&lease("s1", token), 0, &entries(&["u1"]))
+        .await
+        .unwrap();
+    store.release(&lease("s1", token)).await.unwrap();
+    let meta = store.meta(&owner(), "s1").await.unwrap().unwrap();
+    assert_eq!((meta.length, meta.turn_active), (1, false));
+}
+
 async fn reads_start_where_asked(store: &impl SessionStore) {
     session_with_turn(store, "s1").await;
     let token = Uuid::new_v4();
@@ -637,7 +682,7 @@ async fn deletes_respect_the_lease_and_the_owner(store: &impl SessionStore) {
 }
 
 /// A put that saved.
-fn saved(outcome: PutOutcome) -> ProviderRecord {
+fn saved(outcome: PutOutcome) -> ProviderConfig {
     match outcome {
         PutOutcome::Saved(record) => record,
         PutOutcome::Moved => panic!("expected the put to save"),
@@ -646,6 +691,8 @@ fn saved(outcome: PutOutcome) -> ProviderRecord {
 
 fn provider_update(api_key: KeyUpdate, model: &str, base_url: &str) -> ProviderUpdate {
     ProviderUpdate {
+        kind: "openai_compatible".to_owned(),
+        label: String::new(),
         api_key,
         model: model.to_owned(),
         base_url: base_url.to_owned(),
@@ -699,6 +746,32 @@ where
         "put: Keep keeps the key stored with its endpoint"
     );
     assert_eq!(kept.model, "gpt-6-sol");
+    let named = ProviderUpdate {
+        label: "Our vLLM".to_owned(),
+        ..provider_update(keep(), "gpt-6-sol", "")
+    };
+    let named = saved(store.put("openai", &named).await.unwrap());
+    assert_eq!(
+        (named.id.as_str(), named.kind.as_str(), named.label.as_str()),
+        ("openai", "openai_compatible", "Our vLLM"),
+        "put: a provider is kept by its id, with its kind and its label"
+    );
+    for api_key in [keep(), KeyUpdate::Clear, KeyUpdate::Set("sk-x".to_owned())] {
+        let of_another_kind = ProviderUpdate {
+            kind: "anthropic".to_owned(),
+            ..provider_update(api_key, "", "")
+        };
+        assert_eq!(
+            store.put("openai", &of_another_kind).await.unwrap(),
+            PutOutcome::Moved,
+            "put: a provider's kind never changes"
+        );
+    }
+    assert_eq!(
+        store.get("openai").await.unwrap(),
+        Some(named),
+        "put: an update of another kind changes nothing"
+    );
     // Another save moved the provider meanwhile, with a key of its own: the key a save validated
     // for the old endpoint never lands on the new one, nor the new key on the old endpoint.
     let other = "https://other.example/v1";
@@ -759,7 +832,7 @@ where
         .await
         .unwrap()
         .into_iter()
-        .map(|record| record.provider)
+        .map(|provider| provider.id)
         .collect();
     assert_eq!(listed.len(), 2);
 
@@ -933,7 +1006,7 @@ where
     let store = make().await;
     assert_eq!(store.policy().await.unwrap(), None);
     let policy = MemorySettings {
-        platform_cap: 2,
+        global_cap: 2,
         ..MemorySettings::default()
     };
     store.put_policy(&policy).await.unwrap();
@@ -950,7 +1023,7 @@ where
     for id in ["p1", "p2"] {
         assert!(matches!(
             store
-                .insert(&draft(id, MemoryScope::Platform, None), 2)
+                .insert(&draft(id, MemoryScope::Global, None), 2)
                 .await
                 .unwrap(),
             InsertOutcome::Inserted(_)
@@ -958,7 +1031,7 @@ where
     }
     assert_eq!(
         store
-            .insert(&draft("p3", MemoryScope::Platform, None), 2)
+            .insert(&draft("p3", MemoryScope::Global, None), 2)
             .await
             .unwrap(),
         InsertOutcome::CapExceeded { count: 2, cap: 2 },
@@ -980,7 +1053,7 @@ where
     assert_eq!(
         ids(store.for_turn(Some("ws-1")).await.unwrap()),
         ["p1", "p2", "w1"],
-        "for_turn: the platform bucket and the turn's scope"
+        "for_turn: the global bucket and the turn's scope"
     );
     assert_eq!(ids(store.for_turn(None).await.unwrap()), ["p1", "p2"]);
 
@@ -999,7 +1072,7 @@ where
     assert!(
         matches!(
             store
-                .insert(&draft("p3", MemoryScope::Platform, None), 2)
+                .insert(&draft("p3", MemoryScope::Global, None), 2)
                 .await
                 .unwrap(),
             InsertOutcome::Inserted(_)
@@ -1007,7 +1080,7 @@ where
         "insert: disabled entries do not count against the cap"
     );
     assert_eq!(
-        ids(store.list(Some(MemoryScope::Platform), None).await.unwrap()),
+        ids(store.list(Some(MemoryScope::Global), None).await.unwrap()),
         ["p1", "p2", "p3"],
         "list: disabled entries are listed"
     );

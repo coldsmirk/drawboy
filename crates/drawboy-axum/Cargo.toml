@@ -25,7 +25,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 drawboy = { workspace = true, features = ["mock-provider"] }
-drawboy-host = { workspace = true, features = ["in-memory"] }
+drawboy-host = { workspace = true, features = ["in-memory", "reqwest"] }
 reqwest = { workspace = true, features = ["stream"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 uuid = { workspace = true }

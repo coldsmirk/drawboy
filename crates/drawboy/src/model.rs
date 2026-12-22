@@ -69,6 +69,7 @@ pub(crate) static MODEL_WINDOWS: LazyLock<HashMap<String, TableEntry>> = LazyLoc
 /// Where a profile's window came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ModelSource {
     /// The operator's stored window.
     Manual,
@@ -139,7 +140,7 @@ pub struct ModelSettings {
     #[serde(default)]
     pub vision: bool,
     /// How hard a reasoning model thinks; kept only where the model accepts the level
-    /// ([`crate::AssistantConfig::reasoning_effort`]).
+    /// ([`crate::ModelConfig::reasoning_effort`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// The provider's report, measured when the configuration was saved.
@@ -149,6 +150,7 @@ pub struct ModelSettings {
 
 /// Everything drawboy knows about a configured model (see the module docs).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ModelProfile {
     /// The effective context window (tokens): the gauge denominator and compaction basis.
     pub window: u32,

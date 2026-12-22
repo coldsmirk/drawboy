@@ -3,10 +3,13 @@
 
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
+use drawboy::Frame;
 use drawboy::mock::{finish_chunk, sse, start_mock, text_chunk};
-use drawboy::{Frame, ToolSet};
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
-use drawboy_host::{Assistant, ChatRequest, Host, MemoryTools, Principal, TurnContext};
+use drawboy_host::{
+    Assistant, ChatRequest, Host, HostRefusal, Models, Principal, TurnContext, TurnSetup,
+};
 use futures::StreamExt;
 use tracing::Instrument as _;
 
@@ -16,13 +19,10 @@ struct SpanHost {
     spans: Arc<Mutex<Vec<Option<&'static str>>>>,
 }
 
+#[async_trait]
 impl Host for SpanHost {
-    fn system_prompt(&self) -> &str {
-        "You answer."
-    }
-
-    fn tools(&self, _turn: &TurnContext, _memory: &MemoryTools) -> ToolSet {
-        ToolSet::new()
+    async fn prepare(&self, _turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
+        Ok(TurnSetup::new("You answer."))
     }
 
     fn observe(&self, _turn: &TurnContext, _frame: &Frame) {
@@ -41,16 +41,14 @@ async fn a_turn_runs_in_the_span_it_was_started_in_though_its_frames_are_read_ou
     let spans = host.spans.clone();
     let (_provider, config) =
         start_mock(vec![sse(&[text_chunk("Hello."), finish_chunk("stop")])]).await;
-    let assistant = Assistant::builder(host)
-        .sessions(InMemorySessionStore::default())
-        .providers(InMemoryProviderStore::default())
-        .memories(InMemoryMemoryStore::default())
-        .env_bootstrap(Some(config))
-        .build();
-    let request = ChatRequest {
-        message: "hi".to_owned(),
-        ..ChatRequest::default()
-    };
+    let assistant = Assistant::builder(
+        host,
+        InMemorySessionStore::default(),
+        Models::managed(InMemoryProviderStore::default()).seeded_by(config),
+    )
+    .memory(InMemoryMemoryStore::default())
+    .build();
+    let request = ChatRequest::new("hi");
 
     let stream = assistant
         .start_turn(&Principal::new("alice"), request)

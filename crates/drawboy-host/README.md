@@ -4,7 +4,8 @@ The framework-agnostic host runtime of the [drawboy](https://github.com/coldsmir
 embeddable AI-assistant framework.
 
 `drawboy-host` owns everything between an authenticated request and the [`drawboy`](https://crates.io/crates/drawboy)
-turn engine: the storage port traits (`store`), the `Host` and `Principal` seams, the fenced
+turn engine: the storage port traits (`store`), the `Host` seam (`prepare` decides what each turn runs
+with, or refuses it), `Principal`, `Models` (one named in code, or an operator's), the fenced
 multi-replica turn lifecycle (`Assistant::start_turn`), session reads and cancellation,
 `ProviderService` (configuration, probes, offered models), `MemoryService` (`remember` /
 `forget_memory`), and the cross-replica `Relay`.
@@ -27,6 +28,8 @@ drawboy-host = "0.6.1"
 
 ## Features
 
+- `reqwest` (on by default) — `Assistant::builder`, whose provider calls ride a `reqwest` client. A
+  host with an HTTP stack of its own turns it off and calls `Assistant::builder_with_http_client`.
 - `in-memory` (off by default) — exposes `drawboy_host::in_memory`, single-process in-memory store
   implementations with fenced-lease semantics for tests and demos.
 - `conformance` (off by default, implies `in-memory`) — exposes `drawboy_host::conformance`, the

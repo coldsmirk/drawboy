@@ -7,26 +7,24 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::Json;
 use axum::routing::post;
-use drawboy::{ProviderKind, ToolSet};
+use drawboy::ProviderKind;
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
 use drawboy_host::store::{
-    Adoption, AssistantState, KeyUpdate, OfferedModel, ProviderRecord, ProviderStore,
+    Adoption, AssistantState, KeyUpdate, OfferedModel, ProviderConfig, ProviderStore,
     ProviderUpdate, PutOutcome, StoreError,
 };
 use drawboy_host::{
-    Assistant, Host, MemoryTools, OfferDraft, ProviderDraft, ProviderError, TurnContext,
+    Assistant, Host, HostRefusal, Models, OfferDraft, ProviderDraft, ProviderError, TurnContext,
+    TurnSetup,
 };
 use serde_json::{Value, json};
 
 struct Plain;
 
+#[async_trait]
 impl Host for Plain {
-    fn system_prompt(&self) -> &str {
-        "You help."
-    }
-
-    fn tools(&self, _turn: &TurnContext, _memory: &MemoryTools) -> ToolSet {
-        ToolSet::new()
+    async fn prepare(&self, _turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
+        Ok(TurnSetup::new("You help."))
     }
 }
 
@@ -69,31 +67,31 @@ impl ProviderStore for Interleaved {
         self.inner.set_state(state).await
     }
 
-    async fn list(&self) -> Result<Vec<ProviderRecord>, StoreError> {
+    async fn list(&self) -> Result<Vec<ProviderConfig>, StoreError> {
         self.inner.list().await
     }
 
-    async fn get(&self, provider: &str) -> Result<Option<ProviderRecord>, StoreError> {
-        self.inner.get(provider).await
+    async fn get(&self, id: &str) -> Result<Option<ProviderConfig>, StoreError> {
+        self.inner.get(id).await
     }
 
-    async fn put(&self, provider: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError> {
+    async fn put(&self, id: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError> {
         self.let_in().await;
-        self.inner.put(provider, update).await
+        self.inner.put(id, update).await
     }
 
     async fn adopt(
         &self,
-        provider: &str,
+        id: &str,
         update: &ProviderUpdate,
         state: &AssistantState,
     ) -> Result<Adoption, StoreError> {
         self.let_in().await;
-        self.inner.adopt(provider, update, state).await
+        self.inner.adopt(id, update, state).await
     }
 
-    async fn delete(&self, provider: &str) -> Result<bool, StoreError> {
-        self.inner.delete(provider).await
+    async fn delete(&self, id: &str) -> Result<bool, StoreError> {
+        self.inner.delete(id).await
     }
 
     async fn offered(&self) -> Result<Vec<OfferedModel>, StoreError> {
@@ -107,26 +105,22 @@ impl ProviderStore for Interleaved {
 
 fn assistant(
     providers: impl ProviderStore + 'static,
-    env: Option<drawboy::AssistantConfig>,
+    env: Option<drawboy::ModelConfig>,
 ) -> Assistant {
-    Assistant::builder(Plain)
-        .sessions(InMemorySessionStore::new())
-        .providers(providers)
-        .memories(InMemoryMemoryStore::new())
-        .env_bootstrap(env)
-        .build()
+    Assistant::builder(
+        Plain,
+        InMemorySessionStore::new(),
+        Models::managed(providers).seeded_by(env),
+    )
+    .memory(InMemoryMemoryStore::new())
+    .build()
 }
 
 fn draft(kind: ProviderKind, api_key: Option<&str>, base_url: &str) -> ProviderDraft {
-    ProviderDraft {
-        kind,
-        api_key: api_key.map(str::to_owned),
-        model: String::new(),
-        base_url: base_url.to_owned(),
-        context_window: None,
-        vision: false,
-        reasoning_effort: None,
-    }
+    let mut draft = ProviderDraft::new(kind);
+    draft.api_key = api_key.map(str::to_owned);
+    draft.base_url = base_url.to_owned();
+    draft
 }
 
 #[tokio::test]
@@ -135,11 +129,11 @@ async fn a_save_racing_a_move_of_its_provider_carries_no_key_across() {
     let assistant = assistant(store.clone(), None);
     assistant
         .providers()
-        .save(draft(
-            ProviderKind::Deepseek,
-            Some("key-a"),
-            "https://a.invalid",
-        ))
+        .unwrap()
+        .save(
+            "deepseek",
+            draft(ProviderKind::Deepseek, Some("key-a"), "https://a.invalid"),
+        )
         .await
         .unwrap();
     // While the first operator re-saves endpoint A without re-entering its key, another moves
@@ -147,6 +141,8 @@ async fn a_save_racing_a_move_of_its_provider_carries_no_key_across() {
     *store.meanwhile.lock().unwrap() = Some(Meanwhile {
         provider: "deepseek".to_owned(),
         update: ProviderUpdate {
+            kind: "deepseek".to_owned(),
+            label: String::new(),
             api_key: KeyUpdate::Set("key-b".to_owned()),
             model: String::new(),
             base_url: "https://b.invalid".to_owned(),
@@ -157,7 +153,11 @@ async fn a_save_racing_a_move_of_its_provider_carries_no_key_across() {
     });
     let resaved = assistant
         .providers()
-        .save(draft(ProviderKind::Deepseek, None, "https://a.invalid"))
+        .unwrap()
+        .save(
+            "deepseek",
+            draft(ProviderKind::Deepseek, None, "https://a.invalid"),
+        )
         .await;
     assert!(matches!(resaved, Err(ProviderError::Conflict)));
     let record = store.inner.get("deepseek").await.unwrap().unwrap();
@@ -182,6 +182,8 @@ async fn a_late_adoption_leaves_the_operators_configuration_alone() {
     *store.meanwhile.lock().unwrap() = Some(Meanwhile {
         provider: "deepseek".to_owned(),
         update: ProviderUpdate {
+            kind: "deepseek".to_owned(),
+            label: String::new(),
             api_key: KeyUpdate::Set("operator-key".to_owned()),
             model: "deepseek-v4-flash".to_owned(),
             base_url: String::new(),
@@ -222,24 +224,21 @@ async fn ollama(window: u64, vision: bool) -> String {
 async fn an_offered_models_facts_follow_its_provider_to_a_new_endpoint() {
     let (a, b) = (ollama(131_072, true).await, ollama(8_192, false).await);
     let assistant = assistant(InMemoryProviderStore::new(), None);
-    let providers = assistant.providers();
+    let providers = assistant.providers().unwrap();
     providers
-        .save(ProviderDraft {
-            model: "base".to_owned(),
-            ..draft(ProviderKind::Ollama, None, &a)
+        .save("ollama", {
+            let mut draft = draft(ProviderKind::Ollama, None, &a);
+            draft.model = "base".to_owned();
+            draft
         })
         .await
         .unwrap();
     providers
-        .set_state(Some(true), Some(ProviderKind::Ollama))
+        .set_state(Some(true), Some("ollama"))
         .await
         .unwrap();
     providers
-        .offer(vec![OfferDraft {
-            kind: ProviderKind::Ollama,
-            model: "alt".to_owned(),
-            label: String::new(),
-        }])
+        .offer(vec![OfferDraft::new("ollama", "alt")])
         .await
         .unwrap();
     let alt = |status: &drawboy_host::Status| {
@@ -256,9 +255,10 @@ async fn an_offered_models_facts_follow_its_provider_to_a_new_endpoint() {
     // The provider moves to endpoint B, whose deployment is smaller and blind: the offered model
     // is measured again there, not left advertising A's.
     providers
-        .save(ProviderDraft {
-            model: "base".to_owned(),
-            ..draft(ProviderKind::Ollama, None, &b)
+        .save("ollama", {
+            let mut draft = draft(ProviderKind::Ollama, None, &b);
+            draft.model = "base".to_owned();
+            draft
         })
         .await
         .unwrap();

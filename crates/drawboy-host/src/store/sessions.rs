@@ -260,8 +260,10 @@ pub trait SessionStore: Send + Sync {
     ) -> Result<CompleteOutcome, StoreError>;
 
     /// Release the lease without writing anything else: the entries stay as the turn's last
-    /// checkpoint left them (a turn refused after its claim, or one whose commit cannot land);
-    /// the parked card is cleared. `Lost` when the token no longer holds it.
+    /// checkpoint left them (a turn refused after its claim, or one whose commit cannot land); the
+    /// parked card is cleared. A session in which nothing was ever recorded is removed: it was
+    /// created for the turn refused, and no conversation began. `Lost` when the token no longer
+    /// holds it.
     async fn release(&self, lease: &Lease) -> Result<LeaseStatus, StoreError>;
 
     /// Ask the running turn to stop — only when it is the turn `message_id` started, so a late

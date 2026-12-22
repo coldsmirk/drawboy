@@ -5,11 +5,13 @@
 //!   acts for the [`Principal`](drawboy_host::Principal) the host's middleware put on the
 //!   request as an extension, and touches only that principal's sessions; a request without
 //!   one is refused with `401`.
-//! - [`admin_router`] — provider configuration and durable memory: operator territory, mounted
-//!   behind the host's operator authorization.
+//! - [`admin_router`] — the providers an operator manages, and durable memory: operator territory,
+//!   mounted behind the host's operator authorization.
 //!
 //! ```ignore
-//! let assistant = Assistant::builder(MyHost).sessions(...).providers(...).memories(...).build();
+//! let assistant = Assistant::builder(MyHost, sessions, Models::managed(providers))
+//!     .memory(memories)
+//!     .build();
 //! let app = Router::new()
 //!     .nest("/assistant", drawboy_axum::chat_router(assistant.clone()).layer(my_auth))
 //!     .nest("/assistant/admin", drawboy_axum::admin_router(assistant).layer(my_admin_auth));
@@ -31,7 +33,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::HeaderValue;
 use axum::middleware::map_response;
 use axum::response::Response;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{get, post};
 use drawboy_host::Assistant;
 
 pub use caller::Caller;
@@ -74,28 +76,20 @@ pub fn chat_router(assistant: Assistant) -> Router {
         .with_state(assistant)
 }
 
-/// Provider configuration, the models offered to users, and durable memory — for operators.
+/// What an operator manages of the assistant, as far as it has it: the providers and the models
+/// offered to users, where the host leaves them to an operator, and durable memory, where it is
+/// kept. Routes of what the assistant does not have are not there.
 pub fn admin_router(assistant: Assistant) -> Router {
-    Router::new()
-        .route("/config", get(admin::config).put(admin::save_provider))
-        .route("/config/state", put(admin::set_state))
-        .route("/config/offered", put(admin::offer_models))
-        .route(
-            "/config/providers/{provider}",
-            delete(admin::delete_provider),
-        )
-        .route("/config/test", post(admin::test_provider))
-        .route("/config/resolve", post(admin::resolve_model))
-        .route("/config/models", post(admin::list_models))
-        .route("/memory/policy", get(admin::policy).put(admin::put_policy))
-        .route("/memories", get(admin::memories).post(admin::create_memory))
-        .route(
-            "/memories/{id}",
-            put(admin::update_memory).delete(admin::delete_memory),
-        )
+    let mut router = Router::new();
+    if let Some(providers) = assistant.providers() {
+        router = router.merge(admin::provider_routes(providers.clone()));
+    }
+    if let Some(memory) = assistant.memory() {
+        router = router.merge(admin::memory_routes(memory.clone()));
+    }
+    router
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         .layer(map_response(stamp_protocol))
-        .with_state(assistant)
 }
 
 async fn stamp_protocol(mut response: Response) -> Response {

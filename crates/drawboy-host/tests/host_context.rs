@@ -2,11 +2,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use drawboy::ToolSet;
+use async_trait::async_trait;
 use drawboy::mock::{finish_chunk, sse, start_mock, text_chunk};
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
 use drawboy_host::{
-    Assistant, ChatRequest, Host, HostContext, MemoryTools, Principal, TurnContext,
+    Assistant, ChatRequest, Host, HostContext, HostRefusal, Models, Principal, TurnContext,
+    TurnSetup,
 };
 use futures::StreamExt;
 
@@ -19,17 +20,14 @@ struct TenantHost {
     seen: Arc<Mutex<Vec<Option<Tenant>>>>,
 }
 
+#[async_trait]
 impl Host for TenantHost {
-    fn system_prompt(&self) -> &str {
-        "You answer."
-    }
-
-    fn tools(&self, turn: &TurnContext, _memory: &MemoryTools) -> ToolSet {
+    async fn prepare(&self, turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
         self.seen
             .lock()
             .expect("the record of hooks")
             .push(turn.host_context().get::<Tenant>().copied());
-        ToolSet::new()
+        Ok(TurnSetup::new("You answer."))
     }
 }
 
@@ -38,16 +36,17 @@ async fn a_turns_hooks_are_handed_what_the_host_established_of_its_request() {
     let (_provider, config) =
         start_mock(vec![sse(&[text_chunk("Hello."), finish_chunk("stop")])]).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let assistant = Assistant::builder(TenantHost { seen: seen.clone() })
-        .sessions(InMemorySessionStore::default())
-        .providers(InMemoryProviderStore::default())
-        .memories(InMemoryMemoryStore::default())
-        .env_bootstrap(Some(config))
-        .build();
-    let request = ChatRequest {
-        message: "hi".to_owned(),
-        host_context: HostContext::new(Tenant(7)),
-        ..ChatRequest::default()
+    let assistant = Assistant::builder(
+        TenantHost { seen: seen.clone() },
+        InMemorySessionStore::default(),
+        Models::managed(InMemoryProviderStore::default()).seeded_by(config),
+    )
+    .memory(InMemoryMemoryStore::default())
+    .build();
+    let request = {
+        let mut request = ChatRequest::new("hi");
+        request.host_context = HostContext::new(Tenant(7));
+        request
     };
     assistant
         .start_turn(&Principal::new("alice"), request)

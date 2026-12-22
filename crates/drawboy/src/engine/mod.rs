@@ -42,7 +42,7 @@ use crate::frame::{AbortReason, CompactionMode, FinishReason, Frame, TurnErrorCo
 use crate::interact::{Interaction, InteractionBroker};
 use crate::replay::{ReplayInput, ReplayTarget, estimate_request_tokens, replay, request_bytes};
 use crate::sink::{FrameSink, TurnCancel};
-use crate::tool::{LOAD_TOOL_GROUP, ToolSet};
+use crate::tool_set::{LOAD_TOOL_GROUP, ToolSet};
 use crate::transcript::{
     AssistantEntry, Entry, InterruptReason, Origin, RoundEnd, ToolCallBlock, UserEntry, WireOrigin,
 };
@@ -275,7 +275,13 @@ pub struct TurnOutcome {
 /// Run one user turn to its end. Content frames and the failure frames flow to
 /// `channels.frames`; the host emits `turn_start` before and `finish` after (once the outcome is
 /// committed).
+///
+/// A tool set that has a fault ([`ToolSet::check`]) runs without the tool at fault: a host that
+/// would refuse the turn checks first.
 pub async fn run_turn(request: TurnRequest, channels: TurnChannels) -> TurnOutcome {
+    if let Err(fault) = request.tools.check() {
+        tracing::error!(session_id = %request.session_id, %fault, "a tool is left out of the turn");
+    }
     let mut turn = Turn::new(request, channels);
     let end = turn.drive().await;
     turn.finish(end).await
@@ -377,7 +383,7 @@ impl Turn {
     /// terminal record named (a round that never got one replays canonically).
     fn origin(&self, wire: Option<WireOrigin>) -> Origin {
         Origin {
-            provider: self.transport.kind().id().to_owned(),
+            provider: self.transport.provider().to_owned(),
             model: self.transport.model_id().to_owned(),
             wire,
         }
@@ -504,8 +510,8 @@ impl Turn {
             )
             .map(|tool| {
                 ToolDefinition::new(
-                    ToolName::new(tool.name()).expect("a ToolSet refuses an empty tool name"),
-                    tool.description.clone(),
+                    ToolName::new(&tool.name).expect("a ToolSet leaves out a tool with no name"),
+                    self.tools.description(tool),
                     tool.schema.schema().clone(),
                 )
             })
@@ -560,7 +566,7 @@ impl Turn {
             native_from: self.native_from,
             context_document: self.context_document.as_deref(),
             target: ReplayTarget {
-                kind: self.transport.kind(),
+                provider: self.transport.provider(),
                 model: self.transport.model_id(),
                 vision: self.transport.profile().supports_vision,
             },
@@ -1051,7 +1057,7 @@ pub async fn compact(
         native_from: remaining.len(),
         context_document: None,
         target: ReplayTarget {
-            kind: transport.kind(),
+            provider: transport.provider(),
             model: transport.model_id(),
             vision: transport.profile().supports_vision,
         },

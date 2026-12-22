@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use drawboy::{ModelFacts, ModelSettings};
 use drawboy_host::store::{
-    Adoption, AssistantState, KeyUpdate, OfferedModel, ProviderRecord, ProviderStore,
+    Adoption, AssistantState, KeyUpdate, OfferedModel, ProviderConfig, ProviderStore,
     ProviderUpdate, PutOutcome, StoreError,
 };
 use serde::{Deserialize, Serialize};
@@ -33,15 +33,18 @@ impl PostgresProviderStore {
     }
 }
 
-const COLUMNS: &str = "provider, api_key, model, base_url, settings::text AS settings, updated_at";
+const COLUMNS: &str =
+    "id, kind, label, api_key, model, base_url, settings::text AS settings, updated_at";
 
-fn record_from(row: &PgRow) -> Result<ProviderRecord, StoreError> {
+fn provider_from(row: &PgRow) -> Result<ProviderConfig, StoreError> {
     let settings: String = row.try_get("settings").map_err(store_error)?;
     let settings: ModelSettings =
         serde_json::from_str(&settings).map_err(|error| corrupt("provider setting", error))?;
-    let read = || -> Result<ProviderRecord, sqlx::Error> {
-        Ok(ProviderRecord {
-            provider: row.try_get("provider")?,
+    let read = || -> Result<ProviderConfig, sqlx::Error> {
+        Ok(ProviderConfig {
+            id: row.try_get("id")?,
+            kind: row.try_get("kind")?,
+            label: row.try_get("label")?,
             api_key: row.try_get("api_key")?,
             model: row.try_get("model")?,
             base_url: row.try_get("base_url")?,
@@ -98,71 +101,68 @@ impl ProviderStore for PostgresProviderStore {
         Ok(())
     }
 
-    async fn list(&self) -> Result<Vec<ProviderRecord>, StoreError> {
+    async fn list(&self) -> Result<Vec<ProviderConfig>, StoreError> {
         sqlx::query(AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM drawboy_providers ORDER BY provider"
+            "SELECT {COLUMNS} FROM drawboy_providers ORDER BY id"
         )))
         .fetch_all(&self.pool)
         .await
         .map_err(store_error)?
         .iter()
-        .map(record_from)
+        .map(provider_from)
         .collect()
     }
 
-    async fn get(&self, provider: &str) -> Result<Option<ProviderRecord>, StoreError> {
+    async fn get(&self, id: &str) -> Result<Option<ProviderConfig>, StoreError> {
         sqlx::query(AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM drawboy_providers WHERE provider = $1"
+            "SELECT {COLUMNS} FROM drawboy_providers WHERE id = $1"
         )))
-        .bind(provider)
+        .bind(id)
         .fetch_optional(&self.pool)
         .await
         .map_err(store_error)?
-        .map(|row| record_from(&row))
+        .map(|row| provider_from(&row))
         .transpose()
     }
 
-    async fn put(&self, provider: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError> {
+    async fn put(&self, id: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError> {
         let mut transaction = self.pool.begin().await.map_err(store_error)?;
+        // Neither write touches a provider of another kind: the row is then not returned.
         let row = match &update.api_key {
             // The key stays only where it was entered: the row must still name that endpoint.
             KeyUpdate::Keep { base_url } => sqlx::query(AssertSqlSafe(format!(
-                "UPDATE drawboy_providers SET model = $3, base_url = $4, settings = $5::json, \
-                     updated_at = now() \
-                 WHERE provider = $1 AND base_url = $2 RETURNING {COLUMNS}"
+                "UPDATE drawboy_providers SET label = $4, model = $5, base_url = $6, \
+                     settings = $7::json, updated_at = now() \
+                 WHERE id = $1 AND kind = $2 AND base_url = $3 RETURNING {COLUMNS}"
             )))
-            .bind(provider)
-            .bind(base_url)
-            .bind(&update.model)
-            .bind(&update.base_url)
-            .bind(settings_text(&update.settings))
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(store_error)?,
-            KeyUpdate::Clear | KeyUpdate::Set(_) => {
-                let key = match &update.api_key {
-                    KeyUpdate::Set(key) => key.as_str(),
-                    _ => "",
-                };
-                sqlx::query(AssertSqlSafe(format!(
-                    "INSERT INTO drawboy_providers (provider, api_key, model, base_url, settings) \
-                     VALUES ($1, $2, $3, $4, $5::json) \
-                     ON CONFLICT (provider) DO UPDATE SET \
-                         api_key = EXCLUDED.api_key, model = EXCLUDED.model, \
-                         base_url = EXCLUDED.base_url, settings = EXCLUDED.settings, \
-                         updated_at = now() \
-                     RETURNING {COLUMNS}"
-                )))
-                .bind(provider)
-                .bind(key)
-                .bind(&update.model)
-                .bind(&update.base_url)
-                .bind(settings_text(&update.settings))
-                .fetch_optional(&mut *transaction)
-                .await
-                .map_err(store_error)?
-            }
-        };
+            .bind(id)
+            .bind(&update.kind)
+            .bind(base_url),
+            KeyUpdate::Clear | KeyUpdate::Set(_) => sqlx::query(AssertSqlSafe(format!(
+                "INSERT INTO drawboy_providers \
+                     (id, kind, api_key, label, model, base_url, settings) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7::json) \
+                 ON CONFLICT (id) DO UPDATE SET \
+                     api_key = EXCLUDED.api_key, label = EXCLUDED.label, \
+                     model = EXCLUDED.model, base_url = EXCLUDED.base_url, \
+                     settings = EXCLUDED.settings, updated_at = now() \
+                 WHERE drawboy_providers.kind = EXCLUDED.kind \
+                 RETURNING {COLUMNS}"
+            )))
+            .bind(id)
+            .bind(&update.kind)
+            .bind(match &update.api_key {
+                KeyUpdate::Set(key) => key.as_str(),
+                KeyUpdate::Keep { .. } | KeyUpdate::Clear => "",
+            }),
+        }
+        .bind(&update.label)
+        .bind(&update.model)
+        .bind(&update.base_url)
+        .bind(settings_text(&update.settings))
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(store_error)?;
         let Some(row) = row else {
             return Ok(PutOutcome::Moved);
         };
@@ -185,7 +185,7 @@ impl ProviderStore for PostgresProviderStore {
                  FROM UNNEST($3::text[], $4::text[]) AS measured(model, facts) \
                  WHERE offered.provider = $1 AND offered.model = measured.model",
             )
-            .bind(provider)
+            .bind(id)
             .bind(&update.base_url)
             .bind(models)
             .bind(facts)
@@ -194,12 +194,12 @@ impl ProviderStore for PostgresProviderStore {
             .map_err(store_error)?;
         }
         transaction.commit().await.map_err(store_error)?;
-        record_from(&row).map(PutOutcome::Saved)
+        provider_from(&row).map(PutOutcome::Saved)
     }
 
     async fn adopt(
         &self,
-        provider: &str,
+        id: &str,
         update: &ProviderUpdate,
         state: &AssistantState,
     ) -> Result<Adoption, StoreError> {
@@ -228,10 +228,12 @@ impl ProviderStore for PostgresProviderStore {
             KeyUpdate::Keep { .. } | KeyUpdate::Clear => "",
         };
         sqlx::query(
-            "INSERT INTO drawboy_providers (provider, api_key, model, base_url, settings) \
-             VALUES ($1, $2, $3, $4, $5::json) ON CONFLICT (provider) DO NOTHING",
+            "INSERT INTO drawboy_providers (id, kind, label, api_key, model, base_url, settings) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7::json) ON CONFLICT (id) DO NOTHING",
         )
-        .bind(provider)
+        .bind(id)
+        .bind(&update.kind)
+        .bind(&update.label)
         .bind(key)
         .bind(&update.model)
         .bind(&update.base_url)
@@ -243,10 +245,10 @@ impl ProviderStore for PostgresProviderStore {
         Ok(Adoption::Adopted)
     }
 
-    async fn delete(&self, provider: &str) -> Result<bool, StoreError> {
+    async fn delete(&self, id: &str) -> Result<bool, StoreError> {
         let mut transaction = self.pool.begin().await.map_err(store_error)?;
-        let deleted = sqlx::query("DELETE FROM drawboy_providers WHERE provider = $1")
-            .bind(provider)
+        let deleted = sqlx::query("DELETE FROM drawboy_providers WHERE id = $1")
+            .bind(id)
             .execute(&mut *transaction)
             .await
             .map_err(store_error)?
@@ -260,7 +262,7 @@ impl ProviderStore for PostgresProviderStore {
              WHERE key = $1 AND value->>'active_provider' = $2",
         )
         .bind(STATE_KEY)
-        .bind(provider)
+        .bind(id)
         .execute(&mut *transaction)
         .await
         .map_err(store_error)?;

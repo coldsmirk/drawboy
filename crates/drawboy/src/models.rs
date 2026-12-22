@@ -32,6 +32,7 @@ use crate::catalog::{CatalogModel, catalog_lookup, catalog_models};
 use crate::http_client::SharedHttpClient;
 use crate::management::{ManagementError, ManagementRequest, fetch_json};
 use crate::model::{MODEL_WINDOWS, table_lookup};
+use crate::probe::list_ollama_models;
 use crate::provider::{ModelsEndpoint, ProviderKind};
 
 /// Anthropic pages at up to 1000 models; more pages than this means a runaway loop, not a
@@ -49,6 +50,7 @@ static TABLE_FAMILIES: LazyLock<HashSet<String>> = LazyLock::new(|| {
 
 /// One picker entry: the callable id, plus whatever the models.dev catalog knows about it.
 #[derive(Debug, Clone, serde::Serialize)]
+#[non_exhaustive]
 pub struct ModelOption {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,6 +64,7 @@ pub struct ModelOption {
 /// A curated listing and where its ids came from: `provider` (the account's own catalog) or
 /// `catalog` (models.dev — no key, or the native endpoint failed).
 #[derive(Debug, Clone, serde::Serialize)]
+#[non_exhaustive]
 pub struct ModelListing {
     pub models: Vec<ModelOption>,
     pub source: &'static str,
@@ -72,7 +75,8 @@ pub struct ModelListing {
 /// default — the same base the chat client composes on. With a non-empty `api_key` the
 /// provider's own `/models` is queried first (account ground truth); without one, or when the
 /// endpoint is unreachable or yields nothing usable, the models.dev catalog serves instead —
-/// the picker degrades in provenance, never to empty.
+/// the picker degrades in provenance, never to empty. A local instance is asked for what it holds,
+/// uncurated.
 pub async fn list_chat_models(
     http: &SharedHttpClient,
     kind: ProviderKind,
@@ -90,10 +94,19 @@ pub async fn list_chat_models(
         });
     }
     if profile.models_endpoint == ModelsEndpoint::LocalTags {
-        return Err(ManagementError::Unsupported(format!(
-            "provider '{}' lists models from its local instance (see list_ollama_models)",
-            profile.id
-        )));
+        let tags = list_ollama_models(http, base_url, api_key).await?;
+        return Ok(ModelListing {
+            models: tags
+                .into_iter()
+                .map(|id| ModelOption {
+                    id,
+                    name: None,
+                    context: None,
+                    release_date: None,
+                })
+                .collect(),
+            source: "provider",
+        });
     }
 
     if !api_key.is_empty() {

@@ -2,7 +2,7 @@
 
 ## Project overview
 
-drawboy is an embeddable AI-assistant framework extracted from heddle's production assistant.
+drawboy is an embeddable AI-assistant framework: any application mounts it.
 One repo, two workspaces:
 
 - **Rust** (Cargo workspace at the root): `crates/drawboy` (the core — the turn engine that owns
@@ -27,8 +27,8 @@ fixtures under `protocol/fixtures/` are its executable form: the Rust tests reco
 runs (`frames.json`, `turns/*.json`, `rest/*.json`) and the TS tests replay them; regenerate
 deliberately with `UPDATE_PROTOCOL_FIXTURES=1 cargo test` and review the diff. `docs/DESIGN.md`
 records the architecture, the port contracts, the invariants, and the naming ledger —
-significant names get a ledger entry (choice + rejected alternatives + rationale), and heddle
-names survive wherever the general concept is unchanged.
+significant names get a ledger entry (choice + rejected alternatives + rationale). A breaking release
+has its page for hosts, `docs/MIGRATING-<version>.md`.
 
 ## Commands
 
@@ -94,10 +94,11 @@ names survive wherever the general concept is unchanged.
 - **Commits**: single-line Conventional Commits (commitlint via canon; subject lowercase, ≤100
   chars, no body/footer).
 - **Language**: code/comments/commits English. The core's model-facing strings are always
-  English; user-facing strings flow through `Lexicon` (Rust) / `AssistantLocale` (React) with
-  English defaults and a shipped zh-CN pack. The zh-CN pack is formal written Chinese: 您 where
-  the reader is addressed, full-width punctuation, no dash (——) joining clauses, and no
-  separator a component spells itself — what a locale would punctuate lives in the locale.
+  English. The server says no word to a user: it answers codes, and the words are the view's
+  (`AssistantLocale` in React, English by default, with a shipped zh-CN pack). The zh-CN pack is
+  formal written Chinese: 您 where the reader is addressed, full-width punctuation, no dash (——)
+  joining clauses, and no separator a component spells itself — what a locale would punctuate
+  lives in the locale.
 - **Styling**: plain CSS on `--drawboy-*` custom properties with Mantine-token fallbacks; no
   Tailwind in the packages. All scrolling through Mantine `ScrollArea` (the panel foot's
   last-resort overflow is the one documented exception). A scheme-dependent fallback is a second

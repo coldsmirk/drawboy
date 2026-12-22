@@ -23,6 +23,7 @@ use crate::transcript::{
 /// One display message (PROTOCOL.md §6).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum UiMessage {
     User {
         parts: Vec<UserPart>,
@@ -41,6 +42,7 @@ pub enum UiMessage {
 /// One part of a user message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum UserPart {
     Text {
         text: String,
@@ -54,6 +56,7 @@ pub enum UserPart {
 /// One part of an assistant message, in stream order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum AssistantPart {
     /// A provider-round boundary (renderers typically skip the first).
     StepStart,
@@ -84,6 +87,7 @@ pub enum AssistantPart {
 
 /// One tool call as a view draws it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolPart {
     pub tool_call_id: String,
     pub name: String,

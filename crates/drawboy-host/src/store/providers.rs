@@ -13,15 +13,19 @@ use super::StoreError;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssistantState {
     pub enabled: bool,
-    /// A provider id ([`drawboy::ProviderKind::id`]).
+    /// The provider's id.
     pub active_provider: Option<String>,
 }
 
-/// One stored provider configuration. The key is stored as entered and never leaves the server.
+/// One stored provider: what an operator set up, by an id of its own. The key is stored as entered
+/// and never leaves the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProviderRecord {
-    /// The provider id ([`drawboy::ProviderKind::id`]).
-    pub provider: String,
+pub struct ProviderConfig {
+    pub id: String,
+    /// What it speaks ([`drawboy::ProviderKind::id`]); it never changes.
+    pub kind: String,
+    /// What people read for it. Empty: the kind's.
+    pub label: String,
     pub api_key: String,
     /// Empty: the provider's default model.
     pub model: String,
@@ -49,6 +53,8 @@ pub enum KeyUpdate {
 /// One provider save.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderUpdate {
+    pub kind: String,
+    pub label: String,
     pub api_key: KeyUpdate,
     pub model: String,
     pub base_url: String,
@@ -68,16 +74,17 @@ pub struct MeasuredModel {
 /// What a provider save found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PutOutcome {
-    Saved(ProviderRecord),
-    /// The key the save keeps is no longer stored with the endpoint it validated ([`KeyUpdate::Keep`]):
-    /// nothing was written.
+    Saved(ProviderConfig),
+    /// Another save changed the provider meanwhile — the key this one keeps is no longer stored with
+    /// the endpoint it validated ([`KeyUpdate::Keep`]), or the id is another kind's: nothing was
+    /// written.
     Moved,
 }
 
-/// What an adoption of the environment's configuration found.
+/// What an adoption found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Adoption {
-    /// Nothing had ever been saved: the environment's configuration is stored now.
+    /// Nothing had ever been saved: the configuration is stored now.
     Adopted,
     /// A state was stored already (another adoption, or an operator, came first): nothing was
     /// written. The state stored.
@@ -88,7 +95,7 @@ pub enum Adoption {
 /// configuration — that provider's endpoint, key, and settings — and goes with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OfferedModel {
-    /// The provider id ([`drawboy::ProviderKind::id`]).
+    /// The provider's id.
     pub provider: String,
     pub model: String,
     /// What users see.
@@ -106,24 +113,25 @@ pub trait ProviderStore: Send + Sync {
     /// `None`: nothing was ever saved.
     async fn state(&self) -> Result<Option<AssistantState>, StoreError>;
     async fn set_state(&self, state: &AssistantState) -> Result<(), StoreError>;
-    async fn list(&self) -> Result<Vec<ProviderRecord>, StoreError>;
-    async fn get(&self, provider: &str) -> Result<Option<ProviderRecord>, StoreError>;
-    /// Create or replace a provider's configuration (the key per [`KeyUpdate`]) and, in the same
-    /// atomic step, the facts of the offered models the update measured.
-    async fn put(&self, provider: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError>;
-    /// Adopt the environment's configuration while nothing was ever saved, in one atomic step:
+    async fn list(&self) -> Result<Vec<ProviderConfig>, StoreError>;
+    async fn get(&self, id: &str) -> Result<Option<ProviderConfig>, StoreError>;
+    /// Create the provider `id`, or replace its configuration (the key per [`KeyUpdate`]) and, in
+    /// the same atomic step, the facts of the offered models the update measured. A stored
+    /// provider's kind never changes: an update of another kind finds [`PutOutcome::Moved`].
+    async fn put(&self, id: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError>;
+    /// Adopt the configuration an assistant starts with while nothing was ever saved, in one atomic step:
     /// when no state is stored, store `state` and the provider's configuration — unless one is
     /// stored for it already, which stays as it is. A state stored meanwhile wins: the adoption
     /// that finds one writes nothing.
     async fn adopt(
         &self,
-        provider: &str,
+        id: &str,
         update: &ProviderUpdate,
         state: &AssistantState,
     ) -> Result<Adoption, StoreError>;
     /// Delete a provider's configuration, clearing the active pointer when it named it and
     /// withdrawing the models offered on it. `false` when there was none.
-    async fn delete(&self, provider: &str) -> Result<bool, StoreError>;
+    async fn delete(&self, id: &str) -> Result<bool, StoreError>;
     /// The offered models, in the operator's order.
     async fn offered(&self) -> Result<Vec<OfferedModel>, StoreError>;
     /// Replace the offered models, keeping their order. Every entry names a stored provider and

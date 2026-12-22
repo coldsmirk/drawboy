@@ -17,7 +17,6 @@
 //! - **What drawboy itself writes for the model is English.**
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -27,18 +26,8 @@ use crate::frame::Frame;
 use crate::interact::{
     Answer, CallParks, InteractionBroker, InteractionError, ParkSite, Question, ask,
 };
-use crate::schema::ArgumentSchema;
 use crate::sink::{FrameSink, TurnCancel};
 use crate::transcript::DataPart;
-
-/// Default ceiling on how long one tool call may run (time parked on the user excluded). It is
-/// the backstop against a hung tool holding the turn — and its session lease — forever, never the
-/// working bound; raise it with [`ToolSet::max_tool_runtime`] for tools that legitimately run
-/// longer.
-pub const DEFAULT_MAX_TOOL_RUNTIME: Duration = Duration::from_secs(900);
-
-/// The name of the engine's built-in group loader (see [`ToolGroup`]); reserved.
-pub const LOAD_TOOL_GROUP: &str = "load_tool_group";
 
 /// What calling a tool does to the world outside the conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,36 +171,48 @@ impl From<Value> for ToolError {
     }
 }
 
-#[async_trait]
-impl<T: Tool + ?Sized> Tool for Box<T> {
-    fn name(&self) -> &str {
-        (**self).name()
-    }
+/// A tool behind a pointer is the tool.
+macro_rules! tool_behind {
+    ($pointer:ident) => {
+        #[async_trait]
+        impl<T: Tool + ?Sized> Tool for $pointer<T> {
+            fn name(&self) -> &str {
+                (**self).name()
+            }
 
-    fn description(&self) -> &str {
-        (**self).description()
-    }
+            fn description(&self) -> &str {
+                (**self).description()
+            }
 
-    fn input_schema(&self) -> Value {
-        (**self).input_schema()
-    }
+            fn input_schema(&self) -> Value {
+                (**self).input_schema()
+            }
 
-    fn effect(&self) -> ToolEffect {
-        (**self).effect()
-    }
+            fn effect(&self) -> ToolEffect {
+                (**self).effect()
+            }
 
-    fn prepare_input(&self, input: Value) -> Value {
-        (**self).prepare_input(input)
-    }
+            fn prepare_input(&self, input: Value) -> Value {
+                (**self).prepare_input(input)
+            }
 
-    fn check_input(&self, input: &Value) -> Result<(), ToolError> {
-        (**self).check_input(input)
-    }
+            fn check_input(&self, input: &Value) -> Result<(), ToolError> {
+                (**self).check_input(input)
+            }
 
-    async fn call(&self, input: Value, context: &ToolContext) -> Result<ToolOutput, ToolError> {
-        (**self).call(input, context).await
-    }
+            async fn call(
+                &self,
+                input: Value,
+                context: &ToolContext,
+            ) -> Result<ToolOutput, ToolError> {
+                (**self).call(input, context).await
+            }
+        }
+    };
 }
+
+tool_behind!(Box);
+tool_behind!(Arc);
 
 /// What one running tool call can reach: its identity, the client's stream (for host data parts),
 /// and the user (for clarifying questions).
@@ -262,6 +263,21 @@ impl ToolContext {
         &self.session_id
     }
 
+    /// Whether the turn must stop: the user cancelled it, the client left, the session went to
+    /// another turn, or the server is shutting down.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled() || self.frames.is_closed()
+    }
+
+    /// Resolves once the turn must stop ([`Self::is_cancelled`]). A call that changes state is
+    /// never cut short: it may wait on this beside its work, and end early and cleanly.
+    pub async fn cancelled(&self) {
+        tokio::select! {
+            () = self.cancel.cancelled() => {}
+            () = self.frames.closed() => {}
+        }
+    }
+
     /// Stream a host extension part (PROTOCOL.md §3.5 `data`) to the client and record it with
     /// this call's result, so a restored session renders it in the same place. Best-effort toward
     /// the client: a gone client just misses it.
@@ -307,230 +323,5 @@ impl ToolContext {
 
     pub(crate) fn take_data(&self) -> Vec<DataPart> {
         std::mem::take(&mut *self.data.lock().expect("tool data poisoned"))
-    }
-}
-
-/// One tool as the engine holds it: the tool, its compiled argument schema, and its policy.
-pub(crate) struct RegisteredTool {
-    pub(crate) tool: Box<dyn Tool>,
-    pub(crate) schema: ArgumentSchema,
-    pub(crate) requires_approval: bool,
-    /// The description the model reads — the tool's own, plus the approval notice when gated.
-    pub(crate) description: String,
-}
-
-impl RegisteredTool {
-    fn new(tool: Box<dyn Tool>, requires_approval: bool) -> Self {
-        let name = tool.name().to_owned();
-        assert!(
-            !name.is_empty(),
-            "a tool needs a name: providers refuse an empty one"
-        );
-        assert!(
-            name != LOAD_TOOL_GROUP,
-            "`{LOAD_TOOL_GROUP}` is reserved for drawboy's group loader"
-        );
-        let schema = ArgumentSchema::compile(tool.input_schema()).unwrap_or_else(|error| {
-            panic!("tool `{name}` declares an invalid input schema: {error}")
-        });
-        let description = if requires_approval {
-            format!(
-                "{} This tool has real side effects: a confirmation card is shown to the user \
-                 automatically and execution waits for their approval — you never need to ask \
-                 for permission in chat first.",
-                tool.description()
-            )
-        } else {
-            tool.description().to_owned()
-        };
-        Self {
-            tool,
-            schema,
-            requires_approval,
-            description,
-        }
-    }
-
-    pub(crate) fn name(&self) -> &str {
-        self.tool.name()
-    }
-}
-
-/// A named group of tools loaded on demand. Only a small core rides every request; the long tail
-/// lives in groups the model loads by calling the built-in `load_tool_group` — the group's tools
-/// become callable from the next round, and stay loaded for the rest of the session. The loader's
-/// description lists every group's id and summary and never changes within a session, so the
-/// request prefix stays cache-stable.
-pub struct ToolGroup {
-    pub(crate) id: String,
-    pub(crate) summary: String,
-    pub(crate) instructions: Option<String>,
-    pub(crate) tools: Vec<RegisteredTool>,
-}
-
-impl ToolGroup {
-    /// `summary` is the loader's catalog line for the group — write it keyword-rich; discovery
-    /// matches on it.
-    pub fn new(id: impl Into<String>, summary: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            summary: summary.into(),
-            instructions: None,
-            tools: Vec::new(),
-        }
-    }
-
-    /// Usage guidance handed to the model when the group loads (in the loader's result), so a
-    /// group's procedures ride the conversation only once it is needed.
-    pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
-        self.instructions = Some(instructions.into());
-        self
-    }
-
-    pub fn tool(mut self, tool: impl Tool + 'static) -> Self {
-        self.tools.push(RegisteredTool::new(Box::new(tool), false));
-        self
-    }
-
-    /// A tool that runs only after the user approves it on a card.
-    pub fn tool_requiring_approval(mut self, tool: impl Tool + 'static) -> Self {
-        self.tools.push(RegisteredTool::new(Box::new(tool), true));
-        self
-    }
-}
-
-/// The tools of one turn: the always-loaded core plus the on-demand groups.
-pub struct ToolSet {
-    pub(crate) tools: Vec<RegisteredTool>,
-    pub(crate) groups: Vec<ToolGroup>,
-    pub(crate) max_tool_runtime: Duration,
-}
-
-impl Default for ToolSet {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ToolSet {
-    pub fn new() -> Self {
-        Self {
-            tools: Vec::new(),
-            groups: Vec::new(),
-            max_tool_runtime: DEFAULT_MAX_TOOL_RUNTIME,
-        }
-    }
-
-    pub fn tool(mut self, tool: impl Tool + 'static) -> Self {
-        self.push(RegisteredTool::new(Box::new(tool), false));
-        self
-    }
-
-    /// A tool that runs only after the user approves it on a card.
-    pub fn tool_requiring_approval(mut self, tool: impl Tool + 'static) -> Self {
-        self.push(RegisteredTool::new(Box::new(tool), true));
-        self
-    }
-
-    pub fn group(mut self, group: ToolGroup) -> Self {
-        assert!(
-            self.groups.iter().all(|existing| existing.id != group.id),
-            "tool group `{}` is registered twice",
-            group.id
-        );
-        for tool in &group.tools {
-            self.assert_unique(tool.name());
-        }
-        self.groups.push(group);
-        self
-    }
-
-    /// Override the per-call runtime ceiling (see [`DEFAULT_MAX_TOOL_RUNTIME`]).
-    pub fn max_tool_runtime(mut self, budget: Duration) -> Self {
-        self.max_tool_runtime = budget;
-        self
-    }
-
-    fn push(&mut self, tool: RegisteredTool) {
-        self.assert_unique(tool.name());
-        self.tools.push(tool);
-    }
-
-    fn assert_unique(&self, name: &str) {
-        let taken = self
-            .tools
-            .iter()
-            .chain(self.groups.iter().flat_map(|group| group.tools.iter()))
-            .any(|tool| tool.name() == name);
-        assert!(!taken, "tool `{name}` is registered twice");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    struct Echo(&'static str);
-
-    #[async_trait]
-    impl Tool for Echo {
-        fn name(&self) -> &str {
-            self.0
-        }
-        fn description(&self) -> &str {
-            "Echo the input back."
-        }
-        fn input_schema(&self) -> Value {
-            json!({"type": "object", "properties": {"value": {"type": "string"}}})
-        }
-        fn effect(&self) -> ToolEffect {
-            ToolEffect::ReadOnly
-        }
-        async fn call(
-            &self,
-            input: Value,
-            _context: &ToolContext,
-        ) -> Result<ToolOutput, ToolError> {
-            Ok(json!({ "echoed": input }).into())
-        }
-    }
-
-    #[test]
-    fn approval_tools_carry_the_notice_in_their_description() {
-        let tools = ToolSet::new()
-            .tool(Echo("plain"))
-            .tool_requiring_approval(Echo("gated"));
-        assert_eq!(tools.tools[0].description, "Echo the input back.");
-        assert!(tools.tools[1].requires_approval);
-        assert!(tools.tools[1].description.contains("confirmation card"));
-    }
-
-    #[test]
-    #[should_panic(expected = "registered twice")]
-    fn duplicate_names_are_refused_across_groups() {
-        let _ = ToolSet::new()
-            .tool(Echo("same"))
-            .group(ToolGroup::new("extra", "More tools.").tool(Echo("same")));
-    }
-
-    #[test]
-    #[should_panic(expected = "needs a name")]
-    fn a_tool_needs_a_name() {
-        let _ = ToolSet::new().tool(Echo(""));
-    }
-
-    #[test]
-    #[should_panic(expected = "reserved")]
-    fn the_loader_name_is_reserved() {
-        let _ = ToolSet::new().tool(Echo(LOAD_TOOL_GROUP));
-    }
-
-    #[test]
-    fn boxed_tools_are_tools() {
-        let boxed: Box<dyn Tool> = Box::new(Echo("boxed"));
-        let tools = ToolSet::new().tool(boxed);
-        assert_eq!(tools.tools[0].name(), "boxed");
     }
 }

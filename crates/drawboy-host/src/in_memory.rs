@@ -23,7 +23,7 @@ use crate::runtime::RelaySink;
 use crate::store::{
     Adoption, AssistantState, CancelOutcome, ClaimOutcome, ClaimRequest, CompleteOutcome,
     DeleteOutcome, FoldRow, InsertOutcome, KeyUpdate, Lease, LeaseStatus, MemoryRecord,
-    MemoryStore, NewMemory, NewSession, OfferedModel, ProviderRecord, ProviderStore,
+    MemoryStore, NewMemory, NewSession, OfferedModel, ProviderConfig, ProviderStore,
     ProviderUpdate, Published, PutOutcome, Relay, RelayedAnswer, SessionCursor, SessionMeta,
     SessionRead, SessionSearchHit, SessionStart, SessionStore, SessionSummary, StoreError,
     TurnCommit, UsageRecord, UsageRecorder,
@@ -274,7 +274,11 @@ impl SessionStore for InMemorySessionStore {
         };
         let status = session.lease_status(lease);
         if status != LeaseStatus::Lost {
-            session.clear_lease();
+            if session.entries.is_empty() {
+                sessions.remove(&lease.session_id);
+            } else {
+                session.clear_lease();
+            }
         }
         Ok(status)
     }
@@ -424,7 +428,7 @@ pub struct InMemoryProviderStore {
 #[derive(Default)]
 struct ProviderState {
     assistant: Option<AssistantState>,
-    providers: HashMap<String, ProviderRecord>,
+    providers: HashMap<String, ProviderConfig>,
     offered: Vec<OfferedModel>,
 }
 
@@ -453,8 +457,8 @@ impl ProviderStore for InMemoryProviderStore {
         Ok(())
     }
 
-    async fn list(&self) -> Result<Vec<ProviderRecord>, StoreError> {
-        let mut records: Vec<ProviderRecord> = self
+    async fn list(&self) -> Result<Vec<ProviderConfig>, StoreError> {
+        let mut records: Vec<ProviderConfig> = self
             .state
             .lock()
             .expect("provider store poisoned")
@@ -462,41 +466,38 @@ impl ProviderStore for InMemoryProviderStore {
             .values()
             .cloned()
             .collect();
-        records.sort_by(|a, b| a.provider.cmp(&b.provider));
+        records.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(records)
     }
 
-    async fn get(&self, provider: &str) -> Result<Option<ProviderRecord>, StoreError> {
+    async fn get(&self, id: &str) -> Result<Option<ProviderConfig>, StoreError> {
         Ok(self
             .state
             .lock()
             .expect("provider store poisoned")
             .providers
-            .get(provider)
+            .get(id)
             .cloned())
     }
 
-    async fn put(&self, provider: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError> {
+    async fn put(&self, id: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError> {
         let mut state = self.state.lock().expect("provider store poisoned");
+        let stored = state.providers.get(id);
+        if stored.is_some_and(|stored| stored.kind != update.kind) {
+            return Ok(PutOutcome::Moved);
+        }
         let api_key = match &update.api_key {
-            KeyUpdate::Keep { base_url } => match state.providers.get(provider) {
-                Some(record) if record.base_url == *base_url => record.api_key.clone(),
+            KeyUpdate::Keep { base_url } => match stored {
+                Some(stored) if stored.base_url == *base_url => stored.api_key.clone(),
                 _ => return Ok(PutOutcome::Moved),
             },
             KeyUpdate::Clear => String::new(),
             KeyUpdate::Set(key) => key.clone(),
         };
-        let record = ProviderRecord {
-            provider: provider.to_owned(),
-            api_key,
-            model: update.model.clone(),
-            base_url: update.base_url.clone(),
-            settings: update.settings.clone(),
-            updated_at: Utc::now(),
-        };
-        state.providers.insert(provider.to_owned(), record.clone());
+        let saved = provider_from(id, update, api_key);
+        state.providers.insert(id.to_owned(), saved.clone());
         for offered in &mut state.offered {
-            if offered.provider != provider {
+            if offered.provider != id {
                 continue;
             }
             if let Some(measured) = update
@@ -508,12 +509,12 @@ impl ProviderStore for InMemoryProviderStore {
                 offered.measured_at = update.base_url.clone();
             }
         }
-        Ok(PutOutcome::Saved(record))
+        Ok(PutOutcome::Saved(saved))
     }
 
     async fn adopt(
         &self,
-        provider: &str,
+        id: &str,
         update: &ProviderUpdate,
         adopted: &AssistantState,
     ) -> Result<Adoption, StoreError> {
@@ -521,36 +522,28 @@ impl ProviderStore for InMemoryProviderStore {
         if let Some(existing) = &state.assistant {
             return Ok(Adoption::Declined(existing.clone()));
         }
-        if !state.providers.contains_key(provider) {
+        if !state.providers.contains_key(id) {
             let api_key = match &update.api_key {
                 KeyUpdate::Set(key) => key.clone(),
                 KeyUpdate::Keep { .. } | KeyUpdate::Clear => String::new(),
             };
-            state.providers.insert(
-                provider.to_owned(),
-                ProviderRecord {
-                    provider: provider.to_owned(),
-                    api_key,
-                    model: update.model.clone(),
-                    base_url: update.base_url.clone(),
-                    settings: update.settings.clone(),
-                    updated_at: Utc::now(),
-                },
-            );
+            state
+                .providers
+                .insert(id.to_owned(), provider_from(id, update, api_key));
         }
         state.assistant = Some(adopted.clone());
         Ok(Adoption::Adopted)
     }
 
-    async fn delete(&self, provider: &str) -> Result<bool, StoreError> {
+    async fn delete(&self, id: &str) -> Result<bool, StoreError> {
         let mut state = self.state.lock().expect("provider store poisoned");
-        let removed = state.providers.remove(provider).is_some();
+        let removed = state.providers.remove(id).is_some();
         if let Some(assistant) = state.assistant.as_mut()
-            && assistant.active_provider.as_deref() == Some(provider)
+            && assistant.active_provider.as_deref() == Some(id)
         {
             assistant.active_provider = None;
         }
-        state.offered.retain(|offered| offered.provider != provider);
+        state.offered.retain(|offered| offered.provider != id);
         Ok(removed)
     }
 
@@ -583,6 +576,20 @@ impl ProviderStore for InMemoryProviderStore {
         }
         state.offered = models.to_vec();
         Ok(())
+    }
+}
+
+/// The provider `id` as `update` leaves it.
+fn provider_from(id: &str, update: &ProviderUpdate, api_key: String) -> ProviderConfig {
+    ProviderConfig {
+        id: id.to_owned(),
+        kind: update.kind.clone(),
+        label: update.label.clone(),
+        api_key,
+        model: update.model.clone(),
+        base_url: update.base_url.clone(),
+        settings: update.settings.clone(),
+        updated_at: Utc::now(),
     }
 }
 
@@ -622,7 +629,7 @@ impl MemoryStore for InMemoryMemoryStore {
             .iter()
             .filter(|record| !record.disabled)
             .filter(|record| match record.scope {
-                MemoryScope::Platform => true,
+                MemoryScope::Global => true,
                 MemoryScope::Scoped => {
                     scope_key.is_some() && record.scope_key.as_deref() == scope_key
                 }

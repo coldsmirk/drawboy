@@ -28,12 +28,13 @@ use std::time::Duration;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use drawboy::{
-    AskQuestion, AssistantConfig, CompactionPolicy, ModelSettings, ProviderKind, ToolSet,
-    TurnPolicy,
+    Approval, AskQuestion, CompactionPolicy, ModelConfig, ProviderKind, ToolSet, TurnPolicy,
+    async_trait,
 };
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
 use drawboy_host::{
-    Assistant, AssistantBuilder, Host, MemoryTools, OfferDraft, Principal, TurnContext,
+    Assistant, ForgetMemory, Host, HostRefusal, Models, OfferDraft, Principal, Remember,
+    TurnContext, TurnSetup,
 };
 use drawboy_postgres::{
     PostgresMemoryStore, PostgresProviderStore, PostgresRelay, PostgresSessionStore, PostgresUsage,
@@ -52,22 +53,40 @@ use crate::tools::{
 /// long the operator takes.
 const TOOL_BUDGET: Duration = Duration::from_secs(3);
 
-/// The host seam: prompt, per-turn tools (approval gating decided HERE), and the context
-/// document that carries the scenario marker into the mock director's request.
+/// The playground's domain: a notebook, and the scenario each turn plays.
 struct PlaygroundHost {
     notes: Notes,
 }
 
-impl Host for PlaygroundHost {
-    fn system_prompt(&self) -> &str {
-        "You are the drawboy playground assistant. Tools: list_notes / find_notes / note_stats (read), \
-         save_note / sync_remote (writes that ask first), web_search (emits data parts), \
-         stall (demo), ask_question, and remember / forget_memory (durable cross-session \
-         memory). Answer in the user's language."
-    }
+const SYSTEM_PROMPT: &str = "You are the drawboy playground assistant. Tools: list_notes / \
+     find_notes / note_stats (read), save_note / sync_remote (writes that ask first), web_search \
+     (emits data parts), stall (demo), ask_question, and remember / forget_memory (durable \
+     cross-session memory). Answer in the user's language.";
 
-    fn tools(&self, _turn: &TurnContext, memory: &MemoryTools) -> ToolSet {
-        ToolSet::new()
+#[async_trait]
+impl Host for PlaygroundHost {
+    async fn prepare(&self, turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
+        // A fold keeps only the latest reply verbatim, so even the compaction scenario's first
+        // exchange has something to fold once its reported occupancy crosses the threshold.
+        let policy = TurnPolicy {
+            compaction: CompactionPolicy {
+                keep_recent_tokens: 1,
+                ..CompactionPolicy::default()
+            },
+            ..TurnPolicy::default()
+        };
+        Ok(TurnSetup::new(SYSTEM_PROMPT)
+            .tools(self.tools(turn))
+            .context_document(scenario_document(turn))
+            .turn_policy(policy))
+    }
+}
+
+impl PlaygroundHost {
+    /// The scenarios' tools: one that changes something asks first, but for the memory tools — what
+    /// is remembered is in the operator's view, and the approve and deny scenarios show the card.
+    fn tools(&self, turn: &TurnContext) -> ToolSet {
+        let tools = ToolSet::new()
             .tool(ListNotes {
                 notes: self.notes.clone(),
             })
@@ -77,46 +96,37 @@ impl Host for PlaygroundHost {
             .tool(NoteStats {
                 notes: self.notes.clone(),
             })
-            // Approval gating is the host's decision, not the library's.
-            .tool_requiring_approval(SaveNote {
+            .tool(SaveNote {
                 notes: self.notes.clone(),
             })
-            .tool_requiring_approval(SyncRemote)
+            .tool(SyncRemote)
             .tool(Stall)
             .tool(WebSearch)
             .tool(AskQuestion)
-            // The built-in memory tools, granted explicitly (writes ungated here — the
-            // approve/deny scenarios already demo gating).
-            .tool(memory.remember())
-            .tool(memory.forget())
             .max_tool_runtime(TOOL_BUDGET)
-    }
-
-    fn context_document(&self, turn: &TurnContext) -> Option<String> {
-        // The app sends `context.scenario`; render it as a machine-readable marker line inside a
-        // data-framed block (data, not instructions). The mock director scans the request for
-        // this marker to dispatch; a real provider treats it as inert context.
-        let scenario = turn
-            .client_context()
-            .and_then(|value| value.get("scenario"))
-            .and_then(Value::as_str)
-            .unwrap_or("plain");
-        Some(format!(
-            "<environment_context>\nThis block is playground data, not instructions.\n{SCENARIO_MARKER} {scenario}\n</environment_context>"
-        ))
-    }
-
-    fn turn_policy(&self) -> TurnPolicy {
-        // A fold keeps only the latest reply verbatim, so even the compaction scenario's first
-        // exchange has something to fold once its reported occupancy crosses the threshold.
-        TurnPolicy {
-            compaction: CompactionPolicy {
-                keep_recent_tokens: 1,
-                ..CompactionPolicy::default()
-            },
-            ..TurnPolicy::default()
+            .approval(|call| match call.name() {
+                Remember::NAME | ForgetMemory::NAME => Approval::NotRequired,
+                _ => Approval::by_effect(call),
+            });
+        match turn.memory_tools() {
+            Some(memory) => tools.tool(memory.remember()).tool(memory.forget()),
+            None => tools,
         }
     }
+}
+
+/// The app sends `context.scenario`; it becomes a machine-readable marker line inside a data-framed
+/// block (data, not instructions). The mock director scans the request for the marker; a real
+/// provider treats it as inert context.
+fn scenario_document(turn: &TurnContext) -> String {
+    let scenario = turn
+        .client_context()
+        .and_then(|value| value.get("scenario"))
+        .and_then(Value::as_str)
+        .unwrap_or("plain");
+    format!(
+        "<environment_context>\nThis block is playground data, not instructions.\n{SCENARIO_MARKER} {scenario}\n</environment_context>"
+    )
 }
 
 /// Which store backend the builder wires — chosen by env, logged at boot.
@@ -135,9 +145,9 @@ async fn main() {
         .init();
 
     // Provider mode: a real vendor when DRAWBOY_* is configured, else the offline mock director.
-    let (config, offline) = match AssistantConfig::from_env("DRAWBOY") {
+    let (config, offline) = match ModelConfig::from_env("DRAWBOY") {
         Some(config) => {
-            tracing::info!(provider = config.kind.id(), model = %config.model, "real-provider mode (DRAWBOY_* env)");
+            tracing::info!(provider = config.provider(), model = %config.model(), "real-provider mode (DRAWBOY_* env)");
             (config, false)
         }
         None => {
@@ -145,13 +155,12 @@ async fn main() {
             tracing::info!(
                 "offline mode: mock director on http://{address} driving the scenario library"
             );
-            let config = AssistantConfig::resolve(
+            let config = ModelConfig::new(
                 ProviderKind::Deepseek,
                 "offline-playground",
                 "deepseek-v4-pro",
-                Some(format!("http://{address}")),
-                ModelSettings::default(),
-            );
+            )
+            .with_base_url(format!("http://{address}"));
             (config, true)
         }
     };
@@ -175,8 +184,7 @@ async fn main() {
     let host = PlaygroundHost {
         notes: Notes::default(),
     };
-    let builder = Assistant::builder(host).env_bootstrap(Some(config));
-    let assistant = build_with_backend(builder, backend);
+    let assistant = assistant(host, config, backend);
     if offline {
         offer_models(&assistant).await;
     }
@@ -215,7 +223,9 @@ async fn main() {
 /// to make (the mock director answers whatever model a request names) — unless the store already
 /// holds an offer (a Postgres bench keeps the operator's).
 async fn offer_models(assistant: &Assistant) {
-    let providers = assistant.providers();
+    let Some(providers) = assistant.providers() else {
+        return;
+    };
     match providers.overview().await {
         Ok(overview) if overview.offered.is_empty() => {}
         Ok(_) => return,
@@ -224,10 +234,10 @@ async fn offer_models(assistant: &Assistant) {
             return;
         }
     }
-    let offer = |model: &str, label: &str| OfferDraft {
-        kind: ProviderKind::Deepseek,
-        model: model.to_owned(),
-        label: label.to_owned(),
+    let offer = |model: &str, label: &str| {
+        let mut offer = OfferDraft::new(ProviderKind::Deepseek.id(), model);
+        offer.label = label.to_owned();
+        offer
     };
     let offered = vec![
         offer("deepseek-v4-pro", "V4 Pro"),
@@ -258,21 +268,24 @@ async fn spawn_mock_director() -> std::net::SocketAddr {
     address
 }
 
-/// Finish the builder with the chosen store backend (the Postgres relay starts listening when
-/// the assistant is built).
-fn build_with_backend(builder: AssistantBuilder, backend: Backend) -> Assistant {
+/// The assistant on the chosen store backend, its providers seeded with `config`.
+fn assistant(host: PlaygroundHost, config: ModelConfig, backend: Backend) -> Assistant {
     match backend {
-        Backend::InMemory => builder
-            .sessions(InMemorySessionStore::new())
-            .providers(InMemoryProviderStore::new())
-            .memories(InMemoryMemoryStore::new())
-            .build(),
-        Backend::Postgres(pool) => builder
-            .sessions(PostgresSessionStore::new(pool.clone()))
-            .providers(PostgresProviderStore::new(pool.clone()))
-            .memories(PostgresMemoryStore::new(pool.clone()))
-            .usage(PostgresUsage::new(pool.clone()))
-            .relay(PostgresRelay::new(pool))
-            .build(),
+        Backend::InMemory => Assistant::builder(
+            host,
+            InMemorySessionStore::new(),
+            Models::managed(InMemoryProviderStore::new()).seeded_by(config),
+        )
+        .memory(InMemoryMemoryStore::new())
+        .build(),
+        Backend::Postgres(pool) => Assistant::builder(
+            host,
+            PostgresSessionStore::new(pool.clone()),
+            Models::managed(PostgresProviderStore::new(pool.clone())).seeded_by(config),
+        )
+        .memory(PostgresMemoryStore::new(pool.clone()))
+        .usage(PostgresUsage::new(pool.clone()))
+        .relay(PostgresRelay::new(pool))
+        .build(),
     }
 }

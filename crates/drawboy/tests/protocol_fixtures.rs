@@ -23,7 +23,7 @@ use drawboy::mock::{
     start_mock, text_chunk, tool_call_parts,
 };
 use drawboy::{
-    AbortReason, Answer, AskQuestion, AssistantContent, AssistantEntry, CommitFailure,
+    AbortReason, Answer, Approval, AskQuestion, AssistantContent, AssistantEntry, CommitFailure,
     CompactionMode, Entry, FailureClass, FinishReason, Frame, History, Interaction,
     InteractionAnswer, JournalOutcome, ModelSettings, Origin, Question, QuestionAnswer,
     QuestionOption, RoundEnd, Tool, ToolContext, ToolEffect, ToolError, ToolOutput, ToolSet,
@@ -424,6 +424,11 @@ impl Tool for Ends {
 
 /// Every end a tool gives, one call after another: what each view is given of it, and what its
 /// tool gives the view in its place.
+/// A tool set whose changes run unasked.
+fn unasked() -> ToolSet {
+    ToolSet::new().approval(|_| Approval::NotRequired)
+}
+
 #[tokio::test]
 async fn every_end_a_tool_gives() {
     use ToolEffect::{Mutating, ReadOnly};
@@ -468,7 +473,7 @@ async fn every_end_a_tool_gives() {
     round.push(finish_chunk_with_usage("tool_calls", 1_200, 60));
     let tools = ends
         .into_iter()
-        .fold(ToolSet::new(), |tools, (name, effect, end)| {
+        .fold(unasked(), |tools, (name, effect, end)| {
             tools.tool(Ends { name, effect, end })
         });
     record(
@@ -591,7 +596,7 @@ async fn a_write_whose_intent_cannot_be_recorded() {
             finish_chunk_with_usage("tool_calls", 900, 20),
         ])],
         Script {
-            tools: ToolSet::new().tool(GetNote).tool(SaveNote),
+            tools: unasked().tool(GetNote).tool(SaveNote),
             // 1: the user message; 2: the write's intent.
             journal: Arc::new(RefusingJournal {
                 refuse_at: 2,
