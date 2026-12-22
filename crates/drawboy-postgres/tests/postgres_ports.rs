@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use drawboy::mock::{finish_chunk_with_usage, sse, start_mock, text_chunk, tool_call_parts};
 use drawboy::{
     Frame, InteractionAnswer, RequestPurpose, TokenUsage, Tool, ToolContext, ToolEffect, ToolSet,
-    async_trait,
+    Verdict, async_trait,
 };
 use drawboy_host::store::{
     KeyUpdate, OfferedModel, ProviderStore, ProviderUpdate, StoreError, UsageRecord, UsageRecorder,
@@ -338,7 +338,7 @@ async fn an_answer_reaches_a_card_parked_on_another_replica() {
                     &alice,
                     &session_id,
                     id,
-                    InteractionAnswer::Approval { approved: true },
+                    InteractionAnswer::Approval(Verdict::Approved),
                 )
                 .await
                 .unwrap();

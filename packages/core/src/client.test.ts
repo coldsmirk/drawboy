@@ -17,7 +17,7 @@ import sessionFixture from "../../../protocol/fixtures/rest/session.json";
 import sessionsFixture from "../../../protocol/fixtures/rest/sessions.json";
 import statusFixture from "../../../protocol/fixtures/rest/status.json";
 import toolRounds from "../../../protocol/fixtures/turns/tool_rounds.json";
-import { createAssistantClient, currentModel } from "./client";
+import { answersApproval, createAssistantClient, currentModel } from "./client";
 import { TransportError } from "./transport";
 
 interface Call {
@@ -27,7 +27,7 @@ interface Call {
 
 type Responder = (path: string, init: TransportInit) => Response | Promise<Response>;
 
-const PROTOCOL = { "x-drawboy-protocol": "3" };
+const PROTOCOL = { "x-drawboy-protocol": "4" };
 
 function json(body: unknown, status = 200, headers: Record<string, string> = PROTOCOL): Response {
   return Response.json(body, {
@@ -802,6 +802,127 @@ describe("createAssistantClient", () => {
     expect(seams()).toBe(1);
   });
 
+  describe("while an approval waits", () => {
+    const card = {
+      type: "interaction_request",
+      id: "i1",
+      tool_call_id: "c1",
+      kind: "approval",
+      name: "save_note",
+      payload: {}
+    };
+
+    // A turn whose approval waits, answered by `respond`.
+    async function parked(respond: () => Response) {
+      const live = controlledStream();
+      const wired = wire(path => path.includes("/interactions/") ? respond() : live.response);
+      const client = createAssistantClient(wired.adapters);
+
+      void client.send("save it");
+      live.push(recordedTurn.frames[0], card);
+      await until(() => client.getState().pendingInteraction !== null);
+
+      return {
+        ...wired,
+        client,
+        live
+      };
+    }
+
+    it("answers it with what is sent, in the same turn", async () => {
+      const { client, calls } = await parked(() => json(answerFixture));
+
+      expect(answersApproval(client.getState())).toBe(true);
+      expect(await client.send("  call it Shopping ")).toBe("answered");
+
+      expect(calls.at(-1)?.init.body).toEqual({ approved: false, words: "call it Shopping" });
+      expect(client.getState().queue).toEqual([]);
+      expect(client.getState().status).toBe("streaming");
+      expect(answersApproval(client.getState())).toBe(false);
+    });
+
+    it("hands the words back when they do not go through", async () => {
+      const { client, notices } = await parked(() => json({ error: { code: "stale_interaction", message: "gone" } }, 409));
+
+      expect(await client.send("call it Shopping")).toBe("rolled_back");
+      expect(client.takeHandedBack().map(message => message.text)).toEqual(["call it Shopping"]);
+      expect(notices.map(notice => notice.code)).toEqual(["interaction_failed"]);
+    });
+
+    it("queues a message with images, which no answer carries, and one sent behind an answer", async () => {
+      const { client, calls } = await parked(() => json(answerFixture));
+      const image = { media_type: "image/png", data: "iVBORw0KGgo=" };
+
+      expect(await client.send("like this", { attachments: [image] })).toBe("queued");
+
+      const answering = client.send("call it Shopping");
+
+      expect(await client.send("and then list them")).toBe("queued");
+      await answering;
+      expect(client.getState().queue.map(message => message.text)).toEqual(["like this", "and then list them"]);
+      expect(calls.filter(call => call.path.includes("/interactions/"))).toHaveLength(1);
+    });
+
+    it("queues behind a question, which its card alone answers", async () => {
+      const { client, live } = await parked(() => json(answerFixture));
+
+      live.push({
+        type: "interaction_resolved",
+        id: "i1",
+        tool_call_id: "c1"
+      }, {
+        ...card,
+        id: "i2",
+        kind: "question"
+      });
+      await until(() => client.getState().pendingInteraction?.id === "i2");
+
+      expect(await client.send("later")).toBe("queued");
+    });
+  });
+
+  it("asks the latest question again, its images with it, under the record of the first", async () => {
+    const failed: Frame[] = [
+      recordedTurn.frames[0]!,
+      {
+        type: "error",
+        code: "overloaded",
+        message: "busy"
+      },
+      { type: "finish", reason: "error" }
+    ];
+    const { adapters, calls } = wire(() => sse(failed));
+    const client = createAssistantClient(adapters);
+    const image = { media_type: "image/png", data: "iVBORw0KGgo=" };
+
+    expect(await client.askAgain()).toBe("refused");
+    await client.send("what is this?", { attachments: [image], attachmentPreviews: ["data:image/png;base64,iVBORw0KGgo="] });
+    expect(await client.askAgain({ page: "notes" })).toBe("completed");
+
+    const [first, second] = calls.map(call => call.init.body as ChatRequest);
+
+    expect(second).toMatchObject({
+      session_id: client.getState().sessionId,
+      message: "what is this?",
+      attachments: [image],
+      context: { page: "notes" }
+    });
+    expect(second?.message_id).not.toBe(first?.message_id);
+    expect(client.getState().messages.map(message => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
+    expect(client.getState().messages[2]).toEqual(client.getState().messages[0]);
+  });
+
+  it("puts a host's words in the draft, unsent, and nothing for none", () => {
+    const { adapters, calls } = wire(() => json({}));
+    const client = createAssistantClient(adapters);
+
+    client.fillDraft(" ");
+    expect(client.getState().handedBack).toEqual([]);
+    client.fillDraft("add a field");
+    expect(client.takeHandedBack().map(message => message.text)).toEqual(["add a field"]);
+    expect(calls).toEqual([]);
+  });
+
   it("drops a card the server says no longer waits", async () => {
     const live = controlledStream();
     const { adapters } = wire(path => path.includes("/interactions/")
@@ -908,7 +1029,7 @@ describe("createAssistantClient", () => {
   });
 
   it("warns once when the server speaks another protocol", async () => {
-    const { adapters, notices } = wire(() => sse(recordedTurn.frames, { "x-drawboy-protocol": "4" }));
+    const { adapters, notices } = wire(() => sse(recordedTurn.frames, { "x-drawboy-protocol": "5" }));
     const client = createAssistantClient(adapters);
 
     await client.send("one");

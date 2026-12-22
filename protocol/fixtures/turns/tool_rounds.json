@@ -192,6 +192,7 @@
           "type": "step_start"
         },
         {
+          "asked": "approval",
           "input": {
             "id": 7,
             "title": "Hello"

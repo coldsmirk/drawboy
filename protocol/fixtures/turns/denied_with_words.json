@@ -1,0 +1,188 @@
+{
+  "frames": [
+    {
+      "message_id": "22222222-2222-2222-2222-222222222222",
+      "position": 0,
+      "session_id": "11111111-1111-1111-1111-111111111111",
+      "type": "turn_start"
+    },
+    {
+      "type": "step_start"
+    },
+    {
+      "id": "call_1",
+      "name": "save_note",
+      "type": "tool_input_start"
+    },
+    {
+      "delta": "{\"id\":7,\"title\":\"Hello\"}",
+      "id": "call_1",
+      "type": "tool_input_delta"
+    },
+    {
+      "id": "call_1",
+      "input": {
+        "id": 7,
+        "title": "Hello"
+      },
+      "name": "save_note",
+      "type": "tool_input_available"
+    },
+    {
+      "id": "interaction_1",
+      "kind": "approval",
+      "name": "save_note",
+      "payload": {
+        "id": 7,
+        "title": "Hello"
+      },
+      "tool_call_id": "call_1",
+      "type": "interaction_request"
+    },
+    {
+      "id": "interaction_1",
+      "tool_call_id": "call_1",
+      "type": "interaction_resolved"
+    },
+    {
+      "id": "call_1",
+      "name": "save_note",
+      "summary": "{\"error\":\"The user declined this operation on the confirmation card and said the words in `user_said` instead; it did not run. Treat them as the user's latest message: if they ask for the operation with a change, call the tool again with that change — a new card asks them to confirm it; otherwise do what they say, and never repeat the call unchanged.\",\"user_said\":\"标题用中文\"}",
+      "type": "tool_output_denied",
+      "words": "标题用中文"
+    },
+    {
+      "type": "step_end"
+    },
+    {
+      "type": "step_start"
+    },
+    {
+      "id": "call_2",
+      "name": "save_note",
+      "type": "tool_input_start"
+    },
+    {
+      "delta": "{\"id\":7,\"title\":\"你好\"}",
+      "id": "call_2",
+      "type": "tool_input_delta"
+    },
+    {
+      "id": "call_2",
+      "input": {
+        "id": 7,
+        "title": "你好"
+      },
+      "name": "save_note",
+      "type": "tool_input_available"
+    },
+    {
+      "id": "interaction_2",
+      "kind": "approval",
+      "name": "save_note",
+      "payload": {
+        "id": 7,
+        "title": "你好"
+      },
+      "tool_call_id": "call_2",
+      "type": "interaction_request"
+    },
+    {
+      "id": "interaction_2",
+      "tool_call_id": "call_2",
+      "type": "interaction_resolved"
+    },
+    {
+      "id": "call_2",
+      "name": "save_note",
+      "summary": "{\"saved\":true,\"id\":7,\"title\":\"你好\"}",
+      "type": "tool_output_available"
+    },
+    {
+      "type": "step_end"
+    },
+    {
+      "type": "step_start"
+    },
+    {
+      "id": "b1",
+      "type": "text_start"
+    },
+    {
+      "delta": "Renamed note 7 to 你好.",
+      "id": "b1",
+      "type": "text_delta"
+    },
+    {
+      "id": "b1",
+      "type": "text_end"
+    },
+    {
+      "type": "step_end"
+    },
+    {
+      "max": 1000000,
+      "source": "reported",
+      "type": "usage",
+      "used": 1110
+    },
+    {
+      "reason": "stop",
+      "type": "finish"
+    }
+  ],
+  "messages": [
+    {
+      "parts": [
+        {
+          "text": "Rename note 7 to Hello.",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "parts": [
+        {
+          "type": "step_start"
+        },
+        {
+          "asked": "approval",
+          "input": {
+            "id": 7,
+            "title": "Hello"
+          },
+          "name": "save_note",
+          "state": "output_denied",
+          "summary": "{\"error\":\"The user declined this operation on the confirmation card and said the words in `user_said` instead; it did not run. Treat them as the user's latest message: if they ask for the operation with a change, call the tool again with that change — a new card asks them to confirm it; otherwise do what they say, and never repeat the call unchanged.\",\"user_said\":\"标题用中文\"}",
+          "tool_call_id": "call_1",
+          "type": "tool",
+          "words": "标题用中文"
+        },
+        {
+          "type": "step_start"
+        },
+        {
+          "asked": "approval",
+          "input": {
+            "id": 7,
+            "title": "你好"
+          },
+          "name": "save_note",
+          "state": "output_available",
+          "summary": "{\"saved\":true,\"id\":7,\"title\":\"你好\"}",
+          "tool_call_id": "call_2",
+          "type": "tool"
+        },
+        {
+          "type": "step_start"
+        },
+        {
+          "text": "Renamed note 7 to 你好.",
+          "type": "text"
+        }
+      ],
+      "role": "assistant"
+    }
+  ]
+}

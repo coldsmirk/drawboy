@@ -17,7 +17,7 @@ use std::time::Duration;
 use drawboy::{
     CompactionMode, FoldRecord, InteractionAnswer, InteractionKind, MemoryKind, MemoryScope,
     MemorySettings, ModelFacts, ModelSettings, Occupancy, ParkedInteraction, StoredEntry,
-    UsageSource,
+    UsageSource, Verdict,
 };
 use uuid::Uuid;
 
@@ -1045,7 +1045,10 @@ where
     let answer = RelayedAnswer {
         session_id: "s1".to_owned(),
         interaction_id: "i1".to_owned(),
-        answer: InteractionAnswer::Approval { approved: true },
+        // The words of a denial cross the relay as they were said.
+        answer: InteractionAnswer::Approval(Verdict::Denied {
+            words: Some("改成三天，\n\"then\" ask again".to_owned()),
+        }),
     };
     relay.publish_answer(&answer).await.unwrap();
     assert!(

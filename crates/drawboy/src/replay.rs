@@ -207,7 +207,12 @@ pub(crate) fn replay(input: &ReplayInput<'_>) -> Vec<Message> {
                     name,
                     content: vec![ToolResultContent::Text(Text::new(render_output(
                         &result.output,
-                        input.max_tool_output_bytes,
+                        // A denial's output is drawboy's own, bounded by the answer it carries:
+                        // what the user said in it always goes whole.
+                        match result.outcome {
+                            ToolOutcome::Denied => usize::MAX,
+                            _ => input.max_tool_output_bytes,
+                        },
                     )))],
                     is_error: result.outcome != ToolOutcome::Succeeded,
                 }));
@@ -517,8 +522,10 @@ mod tests {
             call_id: "call_d1".into(),
             name: "list_notes".into(),
             mutating: false,
+            asked: None,
             outcome: ToolOutcome::Succeeded,
             output: json!({"notes": []}),
+            words: None,
             data: vec![],
         })
     }
@@ -676,6 +683,42 @@ mod tests {
         };
         assert!(result.is_error);
         assert_eq!(result.name, "list_notes");
+    }
+
+    #[test]
+    fn what_the_user_said_in_declining_replays_whole_to_every_provider() {
+        let words = "改成三天，".repeat(400);
+        let mut declined = result();
+        if let Entry::ToolResult(result) = &mut declined {
+            result.outcome = ToolOutcome::Denied;
+            result.output = json!({"error": "declined", "user_said": words});
+            result.words = Some(words.clone());
+        }
+        let tail = vec![
+            user("go"),
+            call_round(origin("deepseek", "deepseek-v4-pro"), false),
+            declined,
+        ];
+        for kind in ProviderKind::ALL {
+            let mut request = input(&tail, 0, 0, kind, "deepseek-v4-pro");
+            // Less than the words take: a tool's own output would be clipped to it.
+            request.max_tool_output_bytes = 200;
+            let read = replay(&request)
+                .iter()
+                .find_map(|message| match message {
+                    Message::User { content } => match &content[0] {
+                        RigUser::ToolResult(result) => match &result.content[0] {
+                            ToolResultContent::Text(text) => Some(text.text.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .expect("the declined call's result");
+            let read: Value = serde_json::from_str(&read).unwrap();
+            assert_eq!(read["user_said"], json!(words), "{kind:?}");
+        }
     }
 
     #[test]

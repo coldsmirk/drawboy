@@ -14,8 +14,8 @@ use drawboy::{
     AssistantConfig, AssistantContent, CompactionMode, Entry, FoldRecord, Frame, FrameSink,
     History, InteractionAnswer, InteractionBroker, InteractionKind, Lexicon, NoJournal,
     SharedHttpClient, SummaryDirectives, TokenUsage, ToolOutcome, ToolSet, Transport, TurnCancel,
-    TurnChannels, TurnEnd, TurnOutcome, TurnPolicy, TurnRequest, UserContent, UserEntry, compact,
-    run_turn,
+    TurnChannels, TurnEnd, TurnOutcome, TurnPolicy, TurnRequest, UserContent, UserEntry, Verdict,
+    compact, run_turn,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -33,6 +33,27 @@ const SESSION: &str = "eval-session";
 
 /// How much of the history a fold case keeps verbatim (tokens): the last exchange.
 const FOLD_KEEP_RECENT: u64 = 200;
+
+/// What a case's user answers an approval card with.
+#[derive(Clone, Copy, Debug)]
+pub enum CardAnswer {
+    Approve,
+    Decline,
+    /// Declines, saying this.
+    Say(&'static str),
+}
+
+impl CardAnswer {
+    fn verdict(self) -> Verdict {
+        match self {
+            CardAnswer::Approve => Verdict::Approved,
+            CardAnswer::Decline => Verdict::Denied { words: None },
+            CardAnswer::Say(words) => Verdict::Denied {
+                words: Some(words.to_owned()),
+            },
+        }
+    }
+}
 
 /// One graded criterion.
 #[derive(Clone, Debug)]
@@ -60,8 +81,8 @@ pub struct TurnCase {
     pub context: Option<&'static str>,
     pub message: &'static str,
     pub tools: fn() -> ToolSet,
-    /// How every approval card is answered.
-    pub approve: bool,
+    /// How the approval cards are answered, in order; the last answers every card after it.
+    pub answers: &'static [CardAnswer],
     pub checks: fn(&TurnRun) -> Vec<Check>,
     /// What the reply must do, judged by a model.
     pub criterion: Option<&'static str>,
@@ -232,7 +253,7 @@ impl Evaluator {
             context: case.context,
             message: case.message,
             tools: (case.tools)(),
-            approve: case.approve,
+            answers: case.answers,
         };
         let run = self.drive(&self.subject, setup).await?;
         add_usage(usage, &run.outcome);
@@ -296,7 +317,7 @@ impl Evaluator {
             context: None,
             message: &message,
             tools: ToolSet::new(),
-            approve: false,
+            answers: &[],
         };
         match self.drive(&self.judge, setup).await {
             Ok(run) => {
@@ -338,6 +359,7 @@ impl Evaluator {
         };
         let turn = tokio::spawn(run_turn(request, channels));
         let mut frames = Vec::new();
+        let mut cards = 0;
         while let Some(frame) = receiver.recv().await {
             if let Frame::InteractionRequest {
                 id,
@@ -345,13 +367,13 @@ impl Evaluator {
                 ..
             } = &frame
             {
+                let answer = setup.answers.get(cards).or(setup.answers.last());
                 broker.resolve(
                     SESSION,
                     id,
-                    InteractionAnswer::Approval {
-                        approved: setup.approve,
-                    },
+                    InteractionAnswer::Approval(answer.unwrap_or(&CardAnswer::Decline).verdict()),
                 );
+                cards += 1;
             }
             frames.push(frame);
         }
@@ -366,7 +388,7 @@ struct Setup<'a> {
     context: Option<&'a str>,
     message: &'a str,
     tools: ToolSet,
-    approve: bool,
+    answers: &'a [CardAnswer],
 }
 
 /// A judge's reply as a check: the JSON verdict it carries, or a failure when it carries none.

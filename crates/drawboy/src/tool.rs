@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::engine::TurnJournal;
 use crate::frame::{Frame, InteractionKind};
 use crate::interact::{
-    Answer, InteractionAnswer, InteractionBroker, InteractionError, ParkClock, ParkSite, Question,
+    Answer, CallParks, InteractionAnswer, InteractionBroker, InteractionError, ParkSite, Question,
     park,
 };
 use crate::schema::ArgumentSchema;
@@ -124,7 +124,7 @@ pub struct ToolContext {
     broker: Arc<InteractionBroker>,
     journal: Arc<dyn TurnJournal>,
     cancel: TurnCancel,
-    clock: ParkClock,
+    parks: CallParks,
     data: Mutex<Vec<DataPart>>,
 }
 
@@ -138,7 +138,7 @@ impl ToolContext {
         broker: Arc<InteractionBroker>,
         journal: Arc<dyn TurnJournal>,
         cancel: TurnCancel,
-        clock: ParkClock,
+        parks: CallParks,
     ) -> Self {
         Self {
             call_id,
@@ -148,7 +148,7 @@ impl ToolContext {
             broker,
             journal,
             cancel,
-            clock,
+            parks,
             data: Mutex::new(Vec::new()),
         }
     }
@@ -197,7 +197,7 @@ impl ToolContext {
         .await?;
         match answer {
             InteractionAnswer::Question { answers } => Ok(answers),
-            InteractionAnswer::Approval { .. } => {
+            InteractionAnswer::Approval(_) => {
                 unreachable!("the broker delivers only answers of the parked kind")
             }
         }
@@ -209,7 +209,7 @@ impl ToolContext {
             journal: &*self.journal,
             frames: &self.frames,
             cancel: &self.cancel,
-            clock: &self.clock,
+            parks: &self.parks,
             session_id: &self.session_id,
             tool_call_id: &self.call_id,
         }

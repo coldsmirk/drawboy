@@ -1,7 +1,8 @@
 //! Interactions: a turn parked on a human decision.
 //!
 //! Two decisions exist (PROTOCOL.md §5): an **approval** — a tool registered as needing approval
-//! waits for the user's yes/no before it runs (the turn engine parks it) — and a **question** —
+//! waits for the user's verdict before it runs (the turn engine parks it), a denial carrying what
+//! the user said instead of approving, where they said it — and a **question** —
 //! the model, or a host tool, asks clarifying questions on a card ([`AskQuestion`],
 //! [`crate::ToolContext::ask`]). A park registers with the process-local [`InteractionBroker`],
 //! announces itself with an `interaction_request` frame, and waits — unbounded, because a human
@@ -56,14 +57,25 @@ pub struct Answer {
 /// A user's answer to a parked interaction, as the answer endpoint received it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InteractionAnswer {
-    Approval { approved: bool },
+    Approval(Verdict),
     Question { answers: Vec<Answer> },
+}
+
+/// The user's verdict on an approval card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Approved,
+    /// The call never runs. `words` is what the user said instead of approving, verbatim (never
+    /// blank): the model reads it with the denial, in the same turn.
+    Denied {
+        words: Option<String>,
+    },
 }
 
 impl InteractionAnswer {
     pub fn kind(&self) -> InteractionKind {
         match self {
-            InteractionAnswer::Approval { .. } => InteractionKind::Approval,
+            InteractionAnswer::Approval(_) => InteractionKind::Approval,
             InteractionAnswer::Question { .. } => InteractionKind::Question,
         }
     }
@@ -71,28 +83,61 @@ impl InteractionAnswer {
     /// The answer's wire form — exactly what [`Self::parse`] accepts.
     pub fn to_value(&self) -> Value {
         match self {
-            InteractionAnswer::Approval { approved } => json!({ "approved": approved }),
+            InteractionAnswer::Approval(Verdict::Approved) => json!({ "approved": true }),
+            InteractionAnswer::Approval(Verdict::Denied { words: None }) => {
+                json!({ "approved": false })
+            }
+            InteractionAnswer::Approval(Verdict::Denied { words: Some(words) }) => {
+                json!({ "approved": false, "words": words })
+            }
             InteractionAnswer::Question { answers } => json!({ "answers": answers }),
         }
     }
 
-    /// Parse an answer body strictly: exactly `{"approved": <bool>}` or exactly
-    /// `{"answers": [{"question": <string>, "selected": [<string>…]}…]}`. Anything else is refused
-    /// (a stringly `"true"` must never be read as a denial, nor a typo as an answer).
+    /// Parse an answer body strictly: exactly `{"approved": true}`, `{"approved": false}` with or
+    /// without `"words": <string>`, or `{"answers": [{"question": <string>, "selected":
+    /// [<string>…]}…]}`. Anything else is refused (a stringly `"true"` must never be read as a
+    /// denial, nor a typo as an answer, nor words beside an approval as a condition on it).
     pub fn parse(body: &Value) -> Result<Self, String> {
         let Some(object) = body.as_object() else {
             return Err("the answer must be a JSON object".into());
         };
-        match (object.get("approved"), object.get("answers"), object.len()) {
-            (Some(Value::Bool(approved)), None, 1) => Ok(InteractionAnswer::Approval {
-                approved: *approved,
-            }),
-            (Some(_), None, 1) => Err("'approved' must be a boolean".into()),
-            (None, Some(answers), 1) => serde_json::from_value::<Vec<Answer>>(answers.clone())
-                .map(|answers| InteractionAnswer::Question { answers })
-                .map_err(|error| format!("'answers' is malformed: {error}")),
+        let field = |name: &str| object.get(name);
+        match (
+            object.len(),
+            field("approved"),
+            field("words"),
+            field("answers"),
+        ) {
+            (1, Some(Value::Bool(true)), None, None) => {
+                Ok(InteractionAnswer::Approval(Verdict::Approved))
+            }
+            (1, Some(Value::Bool(false)), None, None) => {
+                Ok(InteractionAnswer::Approval(Verdict::Denied { words: None }))
+            }
+            (2, Some(Value::Bool(false)), Some(Value::String(words)), None)
+                if !words.trim().is_empty() =>
+            {
+                Ok(InteractionAnswer::Approval(Verdict::Denied {
+                    words: Some(words.clone()),
+                }))
+            }
+            (2, Some(Value::Bool(true)), Some(_), None) => {
+                Err("'words' go with a denial, never with an approval".into())
+            }
+            (2, Some(Value::Bool(false)), Some(_), None) => {
+                Err("'words' must be a string that is not blank".into())
+            }
+            (1, Some(_), None, None) => Err("'approved' must be a boolean".into()),
+            (1, None, None, Some(answers)) => {
+                serde_json::from_value::<Vec<Answer>>(answers.clone())
+                    .map(|answers| InteractionAnswer::Question { answers })
+                    .map_err(|error| format!("'answers' is malformed: {error}"))
+            }
             _ => Err(
-                "the answer must be exactly {\"approved\": bool} or {\"answers\": [...]}".into(),
+                "the answer must be exactly {\"approved\": bool} — a denial may add \
+                      \"words\" — or {\"answers\": [...]}"
+                    .into(),
             ),
         }
     }
@@ -220,43 +265,54 @@ impl Drop for Registration<'_> {
     }
 }
 
-/// Wall-clock accounting of the time one tool call spends parked on the user. The engine extends
-/// the call's runtime budget by it: a human decision has no deadline, so charging the wait
-/// against the tool would abort slow approvals — and record a false "may have executed" verdict
-/// for a tool whose approval never came.
+/// What one tool call has asked of the user: the time it spent parked, and the kind of its first
+/// card. The engine extends the call's runtime budget by the time — a human decision has no
+/// deadline, so charging the wait against the tool would abort slow approvals, and record a false
+/// "may have executed" verdict for a tool whose approval never came — and records the kind with
+/// the call's result.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ParkClock(Arc<Mutex<ClockState>>);
+pub(crate) struct CallParks(Arc<Mutex<ParksState>>);
 
 #[derive(Debug, Default)]
-struct ClockState {
+struct ParksState {
+    asked: Option<InteractionKind>,
     total: Duration,
     since: Option<Instant>,
 }
 
-impl ParkClock {
+impl CallParks {
+    /// The kind of the first card the call showed the user; `None` while it asked nothing.
+    pub(crate) fn asked(&self) -> Option<InteractionKind> {
+        self.0.lock().expect("call parks poisoned").asked
+    }
+
     /// Parked time so far, including a park in progress.
     pub(crate) fn parked(&self) -> Duration {
-        let state = self.0.lock().expect("park clock poisoned");
+        let state = self.0.lock().expect("call parks poisoned");
         state.total + state.since.map(|since| since.elapsed()).unwrap_or_default()
     }
 
     /// Whether a park is in progress.
     pub(crate) fn parking(&self) -> bool {
-        self.0.lock().expect("park clock poisoned").since.is_some()
+        self.0.lock().expect("call parks poisoned").since.is_some()
     }
 
-    fn begin(&self) -> ParkSpan {
-        self.0.lock().expect("park clock poisoned").since = Some(Instant::now());
+    /// A card of `kind` was announced: the wait begins.
+    fn begin(&self, kind: InteractionKind) -> ParkSpan {
+        let mut state = self.0.lock().expect("call parks poisoned");
+        state.asked.get_or_insert(kind);
+        state.since = Some(Instant::now());
+        drop(state);
         ParkSpan(self.clone())
     }
 }
 
-/// A park in progress; folds its time into the clock on drop.
-struct ParkSpan(ParkClock);
+/// A park in progress; adds its time to the call's on drop.
+struct ParkSpan(CallParks);
 
 impl Drop for ParkSpan {
     fn drop(&mut self) {
-        let mut state = (self.0).0.lock().expect("park clock poisoned");
+        let mut state = (self.0).0.lock().expect("call parks poisoned");
         if let Some(since) = state.since.take() {
             state.total += since.elapsed();
         }
@@ -278,7 +334,7 @@ pub(crate) struct ParkSite<'a> {
     pub(crate) journal: &'a dyn TurnJournal,
     pub(crate) frames: &'a FrameSink,
     pub(crate) cancel: &'a TurnCancel,
-    pub(crate) clock: &'a ParkClock,
+    pub(crate) parks: &'a CallParks,
     pub(crate) session_id: &'a str,
     pub(crate) tool_call_id: &'a str,
 }
@@ -317,7 +373,7 @@ pub(crate) async fn park(
             })
             .await
             .map_err(|_| InteractionError::ClientGone)?;
-        let _span = site.clock.begin();
+        let _span = site.parks.begin(kind);
         tokio::select! {
             answer = receiver => answer.map_err(|_| InteractionError::ClientGone),
             _ = site.frames.closed() => Err(InteractionError::ClientGone),
@@ -466,10 +522,26 @@ mod tests {
     fn answers_parse_strictly() {
         assert_eq!(
             InteractionAnswer::parse(&json!({"approved": true})),
-            Ok(InteractionAnswer::Approval { approved: true })
+            Ok(InteractionAnswer::Approval(Verdict::Approved))
         );
         assert!(InteractionAnswer::parse(&json!({"approved": "true"})).is_err());
         assert!(InteractionAnswer::parse(&json!({"approved": true, "extra": 1})).is_err());
+        // Words go with a denial alone, and say something.
+        assert_eq!(
+            InteractionAnswer::parse(&json!({"approved": false, "words": "say 三天"})),
+            Ok(InteractionAnswer::Approval(Verdict::Denied {
+                words: Some("say 三天".into())
+            }))
+        );
+        for refused in [
+            json!({"approved": true, "words": "but faster"}),
+            json!({"approved": false, "words": "  "}),
+            json!({"approved": false, "words": 7}),
+            json!({"approved": false, "words": "no", "extra": 1}),
+            json!({"words": "no"}),
+        ] {
+            assert!(InteractionAnswer::parse(&refused).is_err(), "{refused}");
+        }
         assert!(InteractionAnswer::parse(&json!([])).is_err());
         assert_eq!(
             InteractionAnswer::parse(
@@ -484,7 +556,11 @@ mod tests {
         );
         assert!(InteractionAnswer::parse(&json!({"answers": [{"question": "Which?"}]})).is_err());
         for answer in [
-            InteractionAnswer::Approval { approved: false },
+            InteractionAnswer::Approval(Verdict::Approved),
+            InteractionAnswer::Approval(Verdict::Denied { words: None }),
+            InteractionAnswer::Approval(Verdict::Denied {
+                words: Some("not that one".into()),
+            }),
             InteractionAnswer::Question {
                 answers: vec![Answer {
                     question: "Which?".into(),
@@ -501,7 +577,7 @@ mod tests {
         let broker = InteractionBroker::new();
         let (id, mut receiver) = broker.register("s1", InteractionKind::Approval);
         assert_eq!(
-            broker.resolve("s2", &id, InteractionAnswer::Approval { approved: true }),
+            broker.resolve("s2", &id, InteractionAnswer::Approval(Verdict::Approved)),
             Resolution::NotHere
         );
         assert_eq!(
@@ -510,15 +586,19 @@ mod tests {
         );
         assert_eq!(broker.pending().len(), 1);
         assert_eq!(
-            broker.resolve("s1", &id, InteractionAnswer::Approval { approved: false }),
+            broker.resolve(
+                "s1",
+                &id,
+                InteractionAnswer::Approval(Verdict::Denied { words: None })
+            ),
             Resolution::Delivered
         );
         assert_eq!(
             receiver.try_recv().unwrap(),
-            InteractionAnswer::Approval { approved: false }
+            InteractionAnswer::Approval(Verdict::Denied { words: None })
         );
         assert_eq!(
-            broker.resolve("s1", &id, InteractionAnswer::Approval { approved: true }),
+            broker.resolve("s1", &id, InteractionAnswer::Approval(Verdict::Approved)),
             Resolution::NotHere
         );
         assert!(broker.pending().is_empty());
@@ -554,14 +634,14 @@ mod tests {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
         let frames = FrameSink::new(sender, Duration::from_secs(5));
         let cancel = TurnCancel::new();
-        let clock = ParkClock::default();
+        let parks = CallParks::default();
         let parked = park(
             ParkSite {
                 broker: &broker,
                 journal: &journal,
                 frames: &frames,
                 cancel: &cancel,
-                clock: &clock,
+                parks: &parks,
                 session_id: "s1",
                 tool_call_id: "call_1",
             },
@@ -586,21 +666,22 @@ mod tests {
                 })]
             );
             tokio::time::sleep(Duration::from_millis(30)).await;
-            assert!(clock.parking());
+            assert!(parks.parking());
             assert_eq!(
-                broker.resolve("s1", &id, InteractionAnswer::Approval { approved: true }),
+                broker.resolve("s1", &id, InteractionAnswer::Approval(Verdict::Approved)),
                 Resolution::Delivered
             );
         };
         let (result, ()) = tokio::join!(parked, answer);
-        assert_eq!(result, Ok(InteractionAnswer::Approval { approved: true }));
+        assert_eq!(result, Ok(InteractionAnswer::Approval(Verdict::Approved)));
         assert!(matches!(
             receiver.recv().await,
             Some(Frame::InteractionResolved { .. })
         ));
         assert!(broker.pending().is_empty());
-        assert!(!clock.parking());
-        assert!(clock.parked() >= Duration::from_millis(25));
+        assert!(!parks.parking());
+        assert_eq!(parks.asked(), Some(InteractionKind::Approval));
+        assert!(parks.parked() >= Duration::from_millis(25));
         // And cleared once answered.
         assert_eq!(journal.writes.lock().unwrap().last(), Some(&None));
     }
@@ -620,7 +701,7 @@ mod tests {
                 journal: &journal,
                 frames: &frames,
                 cancel: &TurnCancel::new(),
-                clock: &ParkClock::default(),
+                parks: &CallParks::default(),
                 session_id: "s1",
                 tool_call_id: "call_1",
             },
@@ -645,13 +726,13 @@ mod tests {
         let (sender, receiver) = tokio::sync::mpsc::channel(8);
         let frames = FrameSink::new(sender, Duration::from_secs(5));
         let cancel = TurnCancel::new();
-        let clock = ParkClock::default();
+        let parks = CallParks::default();
         let site = || ParkSite {
             broker: &broker,
             journal: &crate::NoJournal,
             frames: &frames,
             cancel: &cancel,
-            clock: &clock,
+            parks: &parks,
             session_id: "s1",
             tool_call_id: "call_1",
         };
@@ -669,7 +750,7 @@ mod tests {
             journal: &crate::NoJournal,
             frames: &frames,
             cancel: &cancel,
-            clock: &clock,
+            parks: &parks,
             session_id: "s1",
             tool_call_id: "call_1",
         };

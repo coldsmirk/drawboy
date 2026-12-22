@@ -14,7 +14,7 @@ use drawboy::mock::{
 use drawboy::{
     AssistantContent, AssistantEntry, Entry, FailureClass, FinishReason, Frame, History,
     InteractionAnswer, InterruptReason, Origin, RequestPurpose, RoundEnd, TokenUsage, ToolOutcome,
-    TurnEnd, TurnPolicy, UserContent, UserEntry,
+    TurnEnd, TurnPolicy, UserContent, UserEntry, Verdict,
 };
 use serde_json::json;
 
@@ -118,7 +118,7 @@ async fn an_approved_save_runs_after_the_card() {
         &config,
         Script {
             tools: note_tools(),
-            answer: Some(InteractionAnswer::Approval { approved: true }),
+            answers: vec![InteractionAnswer::Approval(Verdict::Approved)],
             ..Script::default()
         },
     )

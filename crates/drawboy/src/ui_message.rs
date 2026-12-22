@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::compaction::FoldRecord;
-use crate::frame::CompactionMode;
+use crate::frame::{CompactionMode, InteractionKind};
 use crate::lexicon::Lexicon;
 use crate::transcript::{
     AssistantContent, Entry, InterruptReason, RoundEnd, ToolOutcome, ToolResultEntry, UserContent,
@@ -71,8 +71,15 @@ pub enum AssistantPart {
         name: String,
         input: Value,
         state: ToolState,
+        /// The kind of the first card the call showed the user (absent for a call that asked
+        /// nothing).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<InteractionKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
+        /// What the user said instead of approving ([`ToolState::OutputDenied`] alone).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<String>,
     },
     /// A host extension part emitted by the tool call `tool_call_id`.
     Data {
@@ -107,7 +114,9 @@ pub enum ToolState {
     OutputAvailable,
     OutputError,
     OutputDenied,
-    /// The turn ended before the call finished (it never ran, or it was cut off mid-run).
+    /// The call began and its end was never observed: its effect may or may not have happened.
+    OutputUnknown,
+    /// The turn ended before the call ran: it changed nothing.
     Interrupted,
 }
 
@@ -118,7 +127,8 @@ impl ToolState {
             ToolOutcome::Succeeded => ToolState::OutputAvailable,
             ToolOutcome::Failed => ToolState::OutputError,
             ToolOutcome::Denied => ToolState::OutputDenied,
-            ToolOutcome::Unknown | ToolOutcome::NotExecuted => ToolState::Interrupted,
+            ToolOutcome::Unknown => ToolState::OutputUnknown,
+            ToolOutcome::NotExecuted => ToolState::Interrupted,
         }
     }
 }
@@ -230,7 +240,9 @@ pub fn derive_ui_messages(
                                 state: result.map_or(ToolState::InputAvailable, |result| {
                                     ToolState::from_outcome(result.outcome)
                                 }),
+                                asked: result.and_then(|result| asked(result)),
                                 summary: result.map(|result| clip_summary(&result.output)),
+                                words: result.and_then(|result| result.words.clone()),
                             });
                             for part in result.map(|result| result.data.as_slice()).unwrap_or(&[]) {
                                 assistant.push(AssistantPart::Data {
@@ -254,6 +266,14 @@ pub fn derive_ui_messages(
         messages.push(seam(fold));
     }
     messages
+}
+
+/// What the call asked of the user. A denial answers an approval card by itself, so one recorded
+/// before the kind was kept still says so.
+fn asked(result: &ToolResultEntry) -> Option<InteractionKind> {
+    result
+        .asked
+        .or_else(|| (result.outcome == ToolOutcome::Denied).then_some(InteractionKind::Approval))
 }
 
 fn seam(fold: &FoldRecord) -> UiMessage {
@@ -398,8 +418,10 @@ mod tests {
             call_id: id.into(),
             name: name.into(),
             mutating: false,
+            asked: None,
             outcome,
             output,
+            words: None,
             data: vec![],
         })
     }
@@ -436,8 +458,10 @@ mod tests {
                 call_id: "c2".into(),
                 name: "note_stats".into(),
                 mutating: false,
+                asked: None,
                 outcome: ToolOutcome::Succeeded,
                 output: json!({"count": 0}),
+                words: None,
                 data: vec![DataPart {
                     data_type: "metrics".into(),
                     payload: json!({"n": 0}),
@@ -468,14 +492,18 @@ mod tests {
                     name: "list_notes".into(),
                     input: json!({}),
                     state: ToolState::OutputAvailable,
+                    asked: None,
                     summary: Some("{\"notes\":[]}".into()),
+                    words: None,
                 },
                 AssistantPart::Tool {
                     tool_call_id: "c2".into(),
                     name: "note_stats".into(),
                     input: json!({}),
                     state: ToolState::OutputAvailable,
+                    asked: None,
                     summary: Some("{\"count\":0}".into()),
+                    words: None,
                 },
                 AssistantPart::Data {
                     tool_call_id: "c2".into(),
@@ -542,7 +570,7 @@ mod tests {
             states,
             vec![
                 ToolState::OutputDenied,
-                ToolState::Interrupted,
+                ToolState::OutputUnknown,
                 ToolState::Interrupted
             ]
         );
@@ -559,6 +587,50 @@ mod tests {
                 .filter(|part| **part == AssistantPart::StepStart)
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn a_call_says_what_it_asked_and_what_the_user_said_in_declining() {
+        let declined = |asked, words: Option<&str>| {
+            Entry::ToolResult(ToolResultEntry {
+                call_id: "c1".into(),
+                name: "save_note".into(),
+                mutating: true,
+                asked,
+                outcome: ToolOutcome::Denied,
+                output: json!({"error": "declined"}),
+                words: words.map(str::to_owned),
+                data: vec![],
+            })
+        };
+        let part = |result: Entry| {
+            let entries = [
+                user("save it"),
+                round(vec![tool_call("c1", "save_note")], RoundEnd::ToolUse),
+                result,
+            ];
+            let messages = derive_ui_messages(&entries, 0, &[], &Lexicon::default());
+            let UiMessage::Assistant { parts } = &messages[1] else {
+                panic!("expected an assistant message");
+            };
+            match &parts[1] {
+                AssistantPart::Tool { asked, words, .. } => (*asked, words.clone()),
+                other => panic!("expected the call, got {other:?}"),
+            }
+        };
+        assert_eq!(
+            part(declined(Some(InteractionKind::Approval), Some("三天"))),
+            (Some(InteractionKind::Approval), Some("三天".to_owned()))
+        );
+        // A denial recorded before the kind was kept still answers an approval.
+        assert_eq!(
+            part(declined(None, None)),
+            (Some(InteractionKind::Approval), None)
+        );
+        assert_eq!(
+            part(result("c1", "save_note", ToolOutcome::Succeeded, json!({}))),
+            (None, None)
         );
     }
 

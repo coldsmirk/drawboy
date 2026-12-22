@@ -11,6 +11,7 @@ import framesFixture from "../../../protocol/fixtures/frames.json";
 import auditUnavailable from "../../../protocol/fixtures/turns/audit_unavailable.json";
 import compaction from "../../../protocol/fixtures/turns/compaction.json";
 import denied from "../../../protocol/fixtures/turns/denied.json";
+import deniedWithWords from "../../../protocol/fixtures/turns/denied_with_words.json";
 import providerError from "../../../protocol/fixtures/turns/provider_error.json";
 import toolRounds from "../../../protocol/fixtures/turns/tool_rounds.json";
 import truncated from "../../../protocol/fixtures/turns/truncated.json";
@@ -26,6 +27,7 @@ const TURNS: Record<string, unknown> = {
   audit_unavailable: auditUnavailable,
   compaction,
   denied,
+  denied_with_words: deniedWithWords,
   provider_error: providerError,
   tool_rounds: toolRounds,
   truncated
@@ -47,6 +49,7 @@ const FRAME_KINDS: Array<Frame["type"]> = [
   "tool_output_available",
   "tool_output_error",
   "tool_output_denied",
+  "tool_output_unknown",
   "tool_output_interrupted",
   "interaction_request",
   "interaction_resolved",

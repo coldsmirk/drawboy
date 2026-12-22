@@ -67,7 +67,8 @@ names survive wherever the general concept is unchanged.
   `LeaseConfig::renew_every` under `AbortOnDrop`, claim-is-read, single fenced commit before the
   terminal frame, background commit replay to the lease horizon, shutdown drains the turns.
 - **Approval re-arms the lease** before the approved tool executes; a denial is final and
-  wire-distinct (`tool_output_denied`, a structural outcome — never substring scans).
+  wire-distinct (`tool_output_denied`, a structural outcome — never substring scans), recorded with
+  the words it carries before anything follows it. A changed call is a new call on a new card.
 - **Append-only transcript**: compaction appends a fold record and moves a watermark, never
   rewrites history; the transcript format is drawboy's own and versioned — never persist a
   dependency's types.
@@ -128,6 +129,6 @@ names survive wherever the general concept is unchanged.
   size inside `.drawboy-conversation` — the transcript is virtualized, and with jsdom's zero
   layout it would mount nothing.
 - The transcript is virtualized (TanStack Virtual): a message scrolled out of reach unmounts, so
-  a reader's choice inside one (an expanded card, block, or view) goes through `useViewState`,
+  a reader's choice inside one (an opened line, block, or view) goes through `useViewState`,
   never plain `useState` — and a component rendering several stateful children in one part
-  gives each its own `ViewStateScope`.
+  gives each its own `ViewStateScope`. A message whose card waits on the user never unmounts.

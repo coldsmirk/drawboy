@@ -26,7 +26,7 @@ use drawboy::{
     AbortReason, AssistantContent, AssistantEntry, CompactionMode, Entry, FailureClass,
     FinishReason, Frame, History, InteractionAnswer, InteractionKind, JournalOutcome,
     ModelSettings, Origin, ParkedInteraction, RoundEnd, ToolSet, TurnJournal, UiMessage,
-    UsageSource, UserContent, UserEntry,
+    UsageSource, UserContent, UserEntry, Verdict,
 };
 use serde_json::{Value, json};
 
@@ -90,6 +90,18 @@ fn every_frame() -> Vec<Frame> {
             id: "call_2".into(),
             name: "save_note".into(),
             summary: summary("{\"error\":\"The user declined this operation.\"}"),
+            words: None,
+        },
+        Frame::ToolOutputDenied {
+            id: "call_2".into(),
+            name: "save_note".into(),
+            summary: summary("{\"error\":\"declined\",\"user_said\":\"标题用中文\"}"),
+            words: Some("标题用中文".into()),
+        },
+        Frame::ToolOutputUnknown {
+            id: "call_2".into(),
+            name: "save_note".into(),
+            summary: summary("{\"error\":\"its effect may or may not have happened\"}"),
         },
         Frame::ToolOutputInterrupted {
             id: "call_2".into(),
@@ -270,7 +282,7 @@ async fn a_read_then_an_approved_write() {
         ],
         Script {
             tools: note_tools(),
-            answer: Some(InteractionAnswer::Approval { approved: true }),
+            answers: vec![InteractionAnswer::Approval(Verdict::Approved)],
             ..Script::default()
         },
     )
@@ -298,7 +310,40 @@ async fn a_denied_write() {
         ],
         Script {
             tools: note_tools(),
-            answer: Some(InteractionAnswer::Approval { approved: false }),
+            answers: vec![InteractionAnswer::Approval(Verdict::Denied { words: None })],
+            ..Script::default()
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_write_declined_in_words_is_asked_anew() {
+    let save = |call: &'static str, title: &str| {
+        let arguments = json!({ "id": 7, "title": title }).to_string();
+        sse(&[
+            tool_call_parts(0, Some(call), Some("save_note"), &arguments),
+            finish_chunk_with_usage("tool_calls", 900, 20),
+        ])
+    };
+    record(
+        "denied_with_words",
+        vec![
+            save("call_w", "Hello"),
+            save("call_x", "你好"),
+            sse(&[
+                text_chunk("Renamed note 7 to 你好."),
+                finish_chunk_with_usage("stop", 1_100, 10),
+            ]),
+        ],
+        Script {
+            tools: note_tools(),
+            answers: vec![
+                InteractionAnswer::Approval(Verdict::Denied {
+                    words: Some("标题用中文".into()),
+                }),
+                InteractionAnswer::Approval(Verdict::Approved),
+            ],
             ..Script::default()
         },
     )

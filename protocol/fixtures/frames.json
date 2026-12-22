@@ -76,6 +76,19 @@
   {
     "id": "call_2",
     "name": "save_note",
+    "summary": "{\"error\":\"declined\",\"user_said\":\"标题用中文\"}",
+    "type": "tool_output_denied",
+    "words": "标题用中文"
+  },
+  {
+    "id": "call_2",
+    "name": "save_note",
+    "summary": "{\"error\":\"its effect may or may not have happened\"}",
+    "type": "tool_output_unknown"
+  },
+  {
+    "id": "call_2",
+    "name": "save_note",
     "summary": "{\"error\":\"the turn ended before this call ran\"}",
     "type": "tool_output_interrupted"
   },

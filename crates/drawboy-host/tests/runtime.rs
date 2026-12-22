@@ -13,7 +13,7 @@ use drawboy::mock::{
 use drawboy::{
     AbortReason, AssistantConfig, FinishReason, Frame, InteractionAnswer, MemoryKind, MemoryScope,
     ModelSettings, ProviderKind, RequestPurpose, StoredEntry, Tool, ToolContext, ToolEffect,
-    ToolSet, UiMessage,
+    ToolSet, UiMessage, Verdict,
 };
 use drawboy_host::in_memory::{
     InMemoryMemoryStore, InMemoryProviderStore, InMemoryRelay, InMemorySessionStore, InMemoryUsage,
@@ -226,7 +226,7 @@ async fn until_card(assistant: &Assistant, request: ChatRequest) -> Parked {
 }
 
 fn approve() -> InteractionAnswer {
-    InteractionAnswer::Approval { approved: true }
+    InteractionAnswer::Approval(Verdict::Approved)
 }
 
 #[tokio::test]
@@ -705,8 +705,10 @@ async fn a_crashed_turns_checkpoint_stands_for_the_next_turn() {
             call_id: "call_1".to_owned(),
             name: "save_note".to_owned(),
             mutating: true,
+            asked: Some(drawboy::InteractionKind::Approval),
             outcome: drawboy::ToolOutcome::Unknown,
             output: json!({ "error": "the turn ended while this call was running" }),
+            words: None,
             data: Vec::new(),
         }),
     ];

@@ -27,8 +27,8 @@ pub struct Script {
     pub history: History,
     pub policy: TurnPolicy,
     pub text: String,
-    /// Answers every interaction card.
-    pub answer: Option<InteractionAnswer>,
+    /// Answers the interaction cards, in order; the last one answers every card after it.
+    pub answers: Vec<InteractionAnswer>,
     /// Cancels the turn at the first frame that matches.
     pub cancel_at: Option<fn(&Frame) -> bool>,
     pub journal: Arc<dyn TurnJournal>,
@@ -48,7 +48,7 @@ impl Default for Script {
                 ..TurnPolicy::default()
             },
             text: "Rename note 7 to Hello.".into(),
-            answer: None,
+            answers: Vec::new(),
             cancel_at: None,
             journal: Arc::new(NoJournal),
         }
@@ -120,12 +120,16 @@ pub async fn drive(config: &AssistantConfig, script: Script) -> Recorded {
         position: first_position,
     }];
     let turn = tokio::spawn(run_turn(request, channels));
+    let mut cards = 0;
     while let Some(frame) = receiver.recv().await {
-        if let (Frame::InteractionRequest { id, .. }, Some(answer)) = (&frame, &script.answer) {
-            assert_eq!(
-                broker.resolve(SESSION, id, answer.clone()),
-                Resolution::Delivered
-            );
+        if let Frame::InteractionRequest { id, .. } = &frame {
+            if let Some(answer) = script.answers.get(cards).or(script.answers.last()) {
+                assert_eq!(
+                    broker.resolve(SESSION, id, answer.clone()),
+                    Resolution::Delivered
+                );
+            }
+            cards += 1;
         }
         if script.cancel_at.is_some_and(|at| at(&frame)) {
             cancel.cancel(CancelReason::Cancelled);

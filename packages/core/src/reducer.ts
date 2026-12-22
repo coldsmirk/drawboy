@@ -7,7 +7,7 @@
 // assistant message appears with its first part; a fold's seam lands before the turn's message
 // while the turn has shown nothing, after the output once it has.
 
-import type { AssistantPart, CompactionMode, Frame, NoticeCode, ToolState, UiMessage } from "./protocol";
+import type { AssistantPart, ChatAttachment, CompactionMode, Frame, NoticeCode, ToolState, UiMessage } from "./protocol";
 
 /**
  * A streaming turn's reduction. Start one per turn with {@link startTurn}.
@@ -37,6 +37,7 @@ const TERMINAL_TOOL_STATES: ReadonlySet<ToolState> = new Set([
   "output_available",
   "output_error",
   "output_denied",
+  "output_unknown",
   "interrupted"
 ]);
 
@@ -103,12 +104,19 @@ function appendDelta(reduction: TurnReduction, id: string, delta: string): TurnR
     : part);
 }
 
-function settle(reduction: TurnReduction, id: string, state: ToolState, summary: string): TurnReduction {
+function settle(
+  reduction: TurnReduction,
+  id: string,
+  state: ToolState,
+  summary: string,
+  words?: string
+): TurnReduction {
   return update(reduction, id, part => part.type === "tool"
     ? {
         ...part,
         state,
-        summary
+        summary,
+        ...words !== undefined && { words }
       }
     : part);
 }
@@ -174,12 +182,15 @@ export function applyFrame(reduction: TurnReduction, frame: Frame): TurnReductio
     }
 
     case "interaction_request": {
-      // A question card leaves its tool part as it is: the answers arrive as the tool's output.
-      return frame.kind === "approval"
-        ? update(reduction, frame.tool_call_id, part => part.type === "tool"
-            ? { ...part, state: "approval_requested" }
-            : part)
-        : reduction;
+      // A question card leaves its tool part's state as it is: the answers arrive as the tool's
+      // output.
+      return update(reduction, frame.tool_call_id, part => part.type === "tool"
+        ? {
+            ...part,
+            state: frame.kind === "approval" ? "approval_requested" : part.state,
+            asked: part.asked ?? frame.kind
+          }
+        : part);
     }
 
     case "interaction_resolved": {
@@ -197,7 +208,11 @@ export function applyFrame(reduction: TurnReduction, frame: Frame): TurnReductio
     }
 
     case "tool_output_denied": {
-      return settle(reduction, frame.id, "output_denied", frame.summary);
+      return settle(reduction, frame.id, "output_denied", frame.summary, frame.words);
+    }
+
+    case "tool_output_unknown": {
+      return settle(reduction, frame.id, "output_unknown", frame.summary);
     }
 
     case "tool_output_interrupted": {
@@ -280,10 +295,15 @@ export function appendNotice(reduction: TurnReduction, code: NoticeCode): TurnRe
   return push(reduction, "", { type: "notice", code });
 }
 
+// What became of a call the stream broke off on, as far as the view can tell: one the model was
+// still writing, or whose card nobody answered, never ran; of any other, nobody here knows.
+function brokenOff(state: ToolState): ToolState {
+  return state === "input_streaming" || state === "approval_requested" ? "interrupted" : "output_unknown";
+}
+
 /**
- * The stream ended without the server's verdict: settle every tool part still in flight as
- * `interrupted` — the verdict the server derives for a call that never got a result — so no
- * card spins forever.
+ * The stream ended without the server's verdict: settle every tool part still in flight, so no
+ * call spins forever.
  */
 export function settleInterrupted(reduction: TurnReduction): TurnReduction {
   const parts = openParts(reduction);
@@ -295,10 +315,29 @@ export function settleInterrupted(reduction: TurnReduction): TurnReduction {
   return withParts(
     reduction,
     parts.map(part => part.type === "tool" && !TERMINAL_TOOL_STATES.has(part.state)
-      ? { ...part, state: "interrupted" }
+      ? { ...part, state: brokenOff(part.state) }
       : part),
     reduction.keys
   );
+}
+
+const DATA_URL = /^data:(?<media>[^;,]+);base64,(?<data>.+)$/s;
+
+/**
+ * What a user message was sent as: its text, and its images as attachments again.
+ */
+export function sentAs(message: Extract<UiMessage, { role: "user" }>): { text: string; images: string[]; attachments: ChatAttachment[] } {
+  const images = message.parts.filter(part => part.type === "image").map(part => part.src);
+
+  return {
+    text: message.parts.filter(part => part.type === "text").map(part => part.text).join("\n"),
+    images,
+    attachments: images.flatMap(src => {
+      const { media, data } = DATA_URL.exec(src)?.groups ?? {};
+
+      return media === undefined || data === undefined ? [] : [{ media_type: media, data }];
+    })
+  };
 }
 
 /**

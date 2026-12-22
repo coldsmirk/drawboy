@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::frame::CompactionMode;
 use crate::transcript::{
-    AssistantContent, Entry, InterruptReason, RoundEnd, ToolOutcome, UserContent,
+    AssistantContent, Entry, InterruptReason, RoundEnd, ToolOutcome, ToolResultEntry, UserContent,
 };
 
 /// The fold-record encoding written today (see [`crate::transcript::ENTRY_FORMAT`]).
@@ -352,7 +352,8 @@ pub(crate) fn summary_request(
     if splits_turn {
         request.push_str(
             " The conversation continues past this point and its latest request is still in \
-             progress: state that request precisely, with what has been done for it so far.",
+             progress: state that request precisely — as anything the user said in declining a \
+             tool has since changed it — with what has been done for it so far.",
         );
     }
     request
@@ -428,6 +429,15 @@ fn transcript_lines(entries: &[Entry]) -> Vec<String> {
                     ));
                 }
             }
+            // The user's own words are prose, kept whole like the rest of what they said.
+            Entry::ToolResult(ToolResultEntry {
+                name,
+                words: Some(words),
+                ..
+            }) => lines.push(format!(
+                "User (declining {name}, which did not run):\n{}",
+                words.trim()
+            )),
             Entry::ToolResult(result) => lines.push(format!(
                 "Tool result ({}, {}): {}",
                 result.name,
@@ -494,7 +504,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::transcript::{AssistantEntry, Origin, ToolCallBlock, ToolResultEntry, UserEntry};
+    use crate::transcript::{AssistantEntry, Origin, ToolCallBlock, UserEntry};
 
     fn user(text: &str) -> Entry {
         Entry::User(UserEntry {
@@ -539,8 +549,10 @@ mod tests {
             call_id: id.into(),
             name: name.into(),
             mutating,
+            asked: None,
             outcome,
             output: json!({"ok": true}),
+            words: None,
             data: vec![],
         })
     }
@@ -640,8 +652,10 @@ mod tests {
                 call_id: "c1".into(),
                 name: "fetch".into(),
                 mutating: false,
+                asked: None,
                 outcome: ToolOutcome::Succeeded,
                 output: json!(big),
+                words: None,
                 data: vec![],
             }),
         ];
@@ -693,6 +707,36 @@ mod tests {
         assert!(text.contains("no summary"));
         assert!(text.contains("save_note({\"title\":\"milk\"}) — done"));
         assert!(text.contains("sync_remote({}) — outcome unknown"));
+    }
+
+    #[test]
+    fn what_the_user_said_in_declining_reaches_the_summarizer_whole() {
+        let words = "改成三天，".repeat(400);
+        let declined = Entry::ToolResult(ToolResultEntry {
+            call_id: "c1".into(),
+            name: "save_note".into(),
+            mutating: true,
+            asked: Some(crate::frame::InteractionKind::Approval),
+            outcome: ToolOutcome::Denied,
+            output: json!({"error": "declined", "user_said": words}),
+            words: Some(words.clone()),
+            data: vec![],
+        });
+        let folded = [
+            user("save it"),
+            call("c1", "save_note", json!({"days": 2})),
+            declined,
+        ];
+        assert!(
+            words.chars().count() > TRANSCRIPT_RESULT_CHARS,
+            "a tool's output this long is clipped"
+        );
+        let request = summary_request(None, &folded, true, 100_000);
+        assert!(request.contains(&format!(
+            "User (declining save_note, which did not run):\n{words}"
+        )));
+        assert!(!request.contains("[truncated]"));
+        assert!(extend_ledger(&[], &folded).is_empty());
     }
 
     #[test]

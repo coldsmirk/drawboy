@@ -1,4 +1,4 @@
-// The wire contract (docs/PROTOCOL.md, version 3), hand-written and fixture-verified: the Rust
+// The wire contract (docs/PROTOCOL.md, version 4), hand-written and fixture-verified: the Rust
 // side records real turns (protocol/fixtures/turns/*.json), every frame kind
 // (protocol/fixtures/frames.json), and every REST response (protocol/fixtures/rest/*.json); the
 // tests here replay the same files, so the two sides cannot drift silently.
@@ -6,7 +6,7 @@
 /**
  * The protocol version this client speaks.
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /**
  * The response header carrying the server's protocol version — on every response, errors
@@ -32,7 +32,8 @@ export type Frame
     | { type: "tool_input_available"; id: string; name: string; input: unknown }
     | { type: "tool_output_available"; id: string; name: string; summary: string }
     | { type: "tool_output_error"; id: string; name: string; summary: string }
-    | { type: "tool_output_denied"; id: string; name: string; summary: string }
+    | { type: "tool_output_denied"; id: string; name: string; summary: string; words?: string }
+    | { type: "tool_output_unknown"; id: string; name: string; summary: string }
     | { type: "tool_output_interrupted"; id: string; name: string; summary: string }
     | {
       type: "interaction_request";
@@ -109,6 +110,7 @@ export type ToolState
     | "output_available"
     | "output_error"
     | "output_denied"
+    | "output_unknown"
     | "interrupted";
 
 export type UserPart
@@ -129,7 +131,15 @@ export type AssistantPart
       name: string;
       input: unknown;
       state: ToolState;
+      /**
+       * The kind of the first card the call showed the user; absent for a call that asked nothing.
+       */
+      asked?: InteractionKind;
       summary?: string;
+      /**
+       * What the user said instead of approving (`output_denied` alone).
+       */
+      words?: string;
     }
     | { type: "data"; tool_call_id: string; data_type: string; payload: unknown }
     | { type: "notice"; code: NoticeCode }
@@ -301,10 +311,12 @@ export interface AnswerResponse {
 }
 
 /**
- * The answer to an interaction card: exactly one of the two shapes.
+ * The answer to an interaction card: an approval, a denial — with what the user said instead, where
+ * they said it (never blank) — or the answers to its questions.
  */
 export type InteractionAnswer
-  = | { approved: boolean }
+  = | { approved: true }
+    | { approved: false; words?: string }
     | { answers: Array<{ question: string; selected: string[] }> };
 
 /**
@@ -603,6 +615,7 @@ const REQUIRED_FIELDS = {
   tool_output_available: ["id", "name", "summary"],
   tool_output_error: ["id", "name", "summary"],
   tool_output_denied: ["id", "name", "summary"],
+  tool_output_unknown: ["id", "name", "summary"],
   tool_output_interrupted: ["id", "name", "summary"],
   interaction_request: ["id", "tool_call_id", "kind", "name", "payload"],
   interaction_resolved: ["id", "tool_call_id"],

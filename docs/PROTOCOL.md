@@ -1,4 +1,4 @@
-# drawboy wire protocol — v3
+# drawboy wire protocol — v4
 
 **Status: current.** This document is the versioned contract between a drawboy server
 (`drawboy-axum` over `drawboy-host`) and a drawboy client (`@coldsmirk/drawboy-core`). Every frame
@@ -27,7 +27,7 @@ silently. Regenerate deliberately with `UPDATE_PROTOCOL_FIXTURES=1 cargo test`.
 - Every frame is a JSON object with a snake_case **`type` tag**. A client skips a frame whose type
   it does not know (forward compatibility), and a frame missing a field its type requires
   (§3); it ignores unknown fields on a known frame.
-- **Every response carries `x-drawboy-protocol: 3`** — the stream, every JSON answer, and every
+- **Every response carries `x-drawboy-protocol: 4`** — the stream, every JSON answer, and every
   error. A client that sees another version warns once. Because drawboy's own refusals carry the
   header, a client tells them apart from a gateway's (§7.2 refusals).
 - Exactly one **`finish`** frame terminates every stream that reached the turn at all —
@@ -90,7 +90,7 @@ reasoning  := reasoning_start reasoning_delta* reasoning_end
 tool_input := tool_input_start? tool_input_delta* tool_input_available
 tool_run   := ( interaction_request interaction_resolved? )? data*
               ( tool_output_available | tool_output_error | tool_output_denied
-              | tool_output_interrupted )
+              | tool_output_unknown | tool_output_interrupted )
 fold       := compaction_start compaction_end usage?     # the gauge, when the fold landed
 ```
 
@@ -146,8 +146,9 @@ are kept aside for replaying the call to it) — so every tool frame addresses i
 | `tool_input_available` | `id`, `name`, `input: json` | The call is complete. Calls run in order once the round's stream ends. |
 | `tool_output_available` | `id`, `name`, `summary` | The tool succeeded. |
 | `tool_output_error` | `id`, `name`, `summary` | The tool's output is an error value, or its arguments were refused before it ran (errors never break the turn). |
-| `tool_output_denied` | `id`, `name`, `summary` | The user denied the approval card; the tool never ran. The denial is final and wire-distinct. |
-| `tool_output_interrupted` | `id`, `name`, `summary` | The turn ended before the call finished: it never ran, or it was cut off mid-run (the summary says which). |
+| `tool_output_denied` | `id`, `name`, `summary`, `words?: string` | The user denied the approval card; the tool never ran. The denial is final and wire-distinct. `words` is what the user said instead of approving, verbatim — absent when they only declined (§5.2). |
+| `tool_output_unknown` | `id`, `name`, `summary` | The call began and its end was never observed: its effect may or may not have happened. |
+| `tool_output_interrupted` | `id`, `name`, `summary` | The turn ended before the call ran: it changed nothing. |
 
 `summary` is the display rendering of the output, clipped structurally at 16 KiB so it stays valid
 JSON; the model always reads the full output.
@@ -179,16 +180,21 @@ input_streaming ──> input_available ──┬──────────�
                                       │                              ├──> output_error
                                       └──> approval_requested ──┬──> approval_responded ──┘
                                                                 └──> output_denied
-                        (any non-terminal state) ──> interrupted
+                        (any non-terminal state) ──> output_unknown | interrupted
 ```
 
 - `input_streaming` — the model is still writing the call (live only; `input` is `null`).
 - `input_available` — the call is complete, executing or about to.
 - `approval_requested` — an approval card for this call is waiting.
 - `approval_responded` — the card was approved; executing.
-- `output_available` / `output_error` / `output_denied` / `interrupted` — terminal.
+- `output_available` / `output_error` / `output_denied` — terminal: the call ran, ran and failed (or
+  was refused before it ran), was declined.
+- `output_unknown` — terminal: the call began, and nobody saw how it ended. It may have changed
+  something.
+- `interrupted` — terminal: the turn ended before the call ran. It changed nothing.
 
-A question card leaves its tool part in `input_available` (the answers arrive as its output). A
+A question card leaves its tool part in `input_available` (the answers arrive as its output). Either
+card marks its part `asked` (§6), which stays with it whatever came of the call. A
 stream that breaks leaves nothing spinning: the client reads the server's record (§7.2), in which
 every call has an outcome.
 
@@ -223,8 +229,19 @@ tools do not add a catch-all option. The answer:
 { "approved": true }
 ```
 
-A denial is final: the tool never runs, it reports a denial the model is told not to retry, and
-the frame is `tool_output_denied`.
+or, to decline — with what the user says instead, where they say it:
+
+```json
+{ "approved": false, "words": "Three days, not two." }
+```
+
+`words` go with a denial alone, and are never blank (`422` otherwise): there is no conditional
+approval — a call runs as it was shown or not at all. A denied call never runs; the frame is
+`tool_output_denied`, and the turn goes on. Without words the denial is final: the model is told not
+to retry. With them, the model reads the denial and the words as what the user said last, in the
+same turn: it may make the call again with the change they ask for, which asks on a card of its own.
+The words are recorded with the call, reach every provider the conversation is replayed to in full,
+and are read by a fold as the user's own.
 
 ### 5.3 Delivery
 
@@ -258,7 +275,8 @@ type AssistantPart =
   | { type: "step_start" }                        // a round that produced output
   | { type: "text"; text: string }
   | { type: "reasoning"; text: string }
-  | { type: "tool"; tool_call_id: string; name: string; input: unknown; state: ToolState; summary?: string }
+  | { type: "tool"; tool_call_id: string; name: string; input: unknown; state: ToolState;
+      asked?: "question" | "approval"; summary?: string; words?: string }
   | { type: "data"; tool_call_id: string; data_type: string; payload: unknown }
   | { type: "notice"; code: NoticeCode }          // why the reply stopped short
   | { type: "error"; code: string; message: string };  // the turn failed
@@ -271,6 +289,9 @@ type NoticeCode =
 - A user entry is a user message. A turn's rounds merge into **one assistant message**: each round
   with output opens with `step_start`, its parts follow in stream order, a tool part carries its
   recorded outcome's state and summary, and the call's data parts follow it.
+- A tool part's `asked` is the kind of the first card the call showed the user, absent for a call that
+  asked nothing: a view tells what the assistant looked at from what the user answered. `words` is
+  what the user said in declining it (`output_denied` alone).
 - A round that stopped short ends with a `notice` (its cause) or an `error` (a provider failure).
 - A fold renders as a `compaction` message at its seam: before the turn's message when the fold
   preceded any output, after the output when it came later.
@@ -434,7 +455,9 @@ base64-encoded); every other route accepts 64 KiB.
 
 - **Versioning.** Additive changes (a new frame kind, a new optional field, a new code) keep the
   version: clients skip what they do not know. A change that alters or removes a shape bumps it
-  (v3: `GET /status` lists the models users choose among instead of one model).
+  (v3: `GET /status` lists the models users choose among instead of one model; v4: a call whose end
+  was never observed is `output_unknown`, where `interrupted` meant that and a call that never ran
+  alike, and a denial may carry the user's words).
 - **Client-executed tools**: never. Tools run server-side under the record-before-execute
   invariant.
 - **Client-owned history**: never (§2).

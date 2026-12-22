@@ -60,7 +60,7 @@ pub use frame::{AbortReason, CompactionMode, FinishReason, Frame, InteractionKin
 pub use http_client::{HttpClient, HttpError, HttpErrorKind, ResponseBody, SharedHttpClient};
 pub use interact::{
     Answer, AskQuestion, InteractionAnswer, InteractionBroker, InteractionError, ParkedInteraction,
-    PendingInteraction, Question, QuestionOption, Resolution,
+    PendingInteraction, Question, QuestionOption, Resolution, Verdict,
 };
 pub use lexicon::{FailureMessages, Lexicon, SummaryDirectives};
 pub use management::ManagementError;

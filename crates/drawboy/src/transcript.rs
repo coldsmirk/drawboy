@@ -22,6 +22,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::failure::FailureClass;
+use crate::frame::InteractionKind;
 use crate::usage::TokenUsage;
 
 /// The entry encoding written today. Bump it — keeping a decoder for every earlier value — when an
@@ -316,14 +317,39 @@ pub struct ToolResultEntry {
     /// after the tool is renamed or retired.
     #[serde(default)]
     pub mutating: bool,
+    /// The kind of the first card the call showed the user — an approval, or a question; `None`
+    /// for a call that asked nothing. Recorded so the restored view tells the calls the user
+    /// answered from those they never met, as the live one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<InteractionKind>,
     pub outcome: ToolOutcome,
     /// What the model reads back: the tool's own value, or drawboy's explanation for a call that
     /// did not produce one.
     pub output: Value,
+    /// What the user said instead of approving, verbatim ([`ToolOutcome::Denied`] alone; `output`
+    /// carries it to the model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
     /// Host data parts the tool emitted while it ran, in emission order — display only, never
     /// sent to the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data: Vec<DataPart>,
+}
+
+impl ToolResultEntry {
+    /// A call's result with nothing asked, said, or emitted beside it.
+    pub fn new(call: &ToolCallBlock, mutating: bool, outcome: ToolOutcome, output: Value) -> Self {
+        Self {
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            mutating,
+            asked: None,
+            outcome,
+            output,
+            words: None,
+            data: Vec::new(),
+        }
+    }
 }
 
 /// How a tool call turned out.
@@ -554,8 +580,10 @@ mod tests {
                 call_id: "call_1".into(),
                 name: "list_notes".into(),
                 mutating: false,
+                asked: None,
                 outcome: ToolOutcome::Succeeded,
                 output: json!({"notes": []}),
+                words: None,
                 data: vec![DataPart {
                     data_type: "sources".into(),
                     payload: json!([]),
@@ -660,6 +688,40 @@ mod tests {
                 .to_string(),
         };
         assert!(matches!(Entry::decode(&user, 0).unwrap(), Entry::User(_)));
+    }
+
+    #[test]
+    fn a_result_records_what_the_call_asked_and_the_words_it_was_declined_with() {
+        let entry = Entry::ToolResult(ToolResultEntry {
+            call_id: "call_1".into(),
+            name: "save_note".into(),
+            mutating: true,
+            asked: Some(InteractionKind::Approval),
+            outcome: ToolOutcome::Denied,
+            output: json!({"error": "declined", "user_said": "三天"}),
+            words: Some("三天".into()),
+            data: vec![],
+        });
+        let stored = entry.encode();
+        assert_eq!(Entry::decode(&stored, 0).unwrap(), entry);
+        let value: Value = serde_json::from_str(&stored.body).unwrap();
+        assert_eq!(value["outcome"], "denied");
+        assert_eq!(value["asked"], "approval");
+        assert_eq!(value["words"], "三天");
+        // A result recorded before either was kept reads without them.
+        let Entry::ToolResult(old) = Entry::decode(
+            &StoredEntry {
+                format: 2,
+                body: json!({"kind": "tool_result", "call_id": "call_1", "name": "save_note",
+                             "mutating": true, "outcome": "denied", "output": {}})
+                .to_string(),
+            },
+            0,
+        )
+        .unwrap() else {
+            panic!("a tool result");
+        };
+        assert_eq!((old.asked, old.words), (None, None));
     }
 
     #[test]

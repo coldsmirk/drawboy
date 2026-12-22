@@ -13,7 +13,9 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::frame::InteractionKind;
-use crate::interact::{Answer, AskQuestion, InteractionAnswer, ParkedInteraction, Resolution};
+use crate::interact::{
+    Answer, AskQuestion, InteractionAnswer, ParkedInteraction, Resolution, Verdict,
+};
 use crate::model::{ModelProfile, ModelSource};
 use crate::provider::ProviderKind;
 use crate::sink::CancelReason;
@@ -365,8 +367,9 @@ struct Harness {
     history: History,
     journal: Arc<Journal>,
     policy: TurnPolicy,
-    /// Answers every interaction card, as the answer would arrive over REST.
-    answer: Option<InteractionAnswer>,
+    /// Answers the interaction cards in order, as the answers would arrive over REST; the last
+    /// one answers every card after it.
+    answers: Vec<InteractionAnswer>,
     /// How long the user takes to answer.
     answer_delay: Duration,
     /// Cancels the turn at the first frame that matches.
@@ -391,7 +394,7 @@ impl Harness {
             history: History::default(),
             journal: Arc::default(),
             policy: policy(),
-            answer: None,
+            answers: Vec::new(),
             answer_delay: Duration::ZERO,
             cancel_at: None,
             leave_at: None,
@@ -425,8 +428,9 @@ impl Harness {
         self
     }
 
+    /// Answers the next card.
     fn answer(mut self, answer: InteractionAnswer) -> Self {
-        self.answer = Some(answer);
+        self.answers.push(answer);
         self
     }
 
@@ -490,6 +494,7 @@ impl Harness {
             .map(|after| tokio::time::Instant::now() + after);
         let mut frames = Vec::new();
         let mut answers = Vec::new();
+        let mut cards = 0;
         let mut left = false;
         loop {
             let frame = match deadline {
@@ -503,13 +508,16 @@ impl Harness {
                 None => receiver.recv().await,
             };
             let Some(frame) = frame else { break };
-            if let (Frame::InteractionRequest { id, .. }, Some(answer)) = (&frame, &self.answer) {
-                let (broker, id, answer) = (broker.clone(), id.clone(), answer.clone());
-                let delay = self.answer_delay;
-                answers.push(tokio::spawn(async move {
-                    tokio::time::sleep(delay).await;
-                    broker.resolve(SESSION, &id, answer)
-                }));
+            if let Frame::InteractionRequest { id, .. } = &frame {
+                if let Some(answer) = self.answers.get(cards).or(self.answers.last()) {
+                    let (broker, id, answer) = (broker.clone(), id.clone(), answer.clone());
+                    let delay = self.answer_delay;
+                    answers.push(tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        broker.resolve(SESSION, &id, answer)
+                    }));
+                }
+                cards += 1;
             }
             if self.cancel_at.is_some_and(|at| at(&frame)) {
                 cancel.cancel(CancelReason::Cancelled);
@@ -623,6 +631,7 @@ fn kind(frame: &Frame) -> &'static str {
         Frame::ToolOutputAvailable { .. } => "tool_output_available",
         Frame::ToolOutputError { .. } => "tool_output_error",
         Frame::ToolOutputDenied { .. } => "tool_output_denied",
+        Frame::ToolOutputUnknown { .. } => "tool_output_unknown",
         Frame::ToolOutputInterrupted { .. } => "tool_output_interrupted",
         Frame::InteractionRequest { .. } => "interaction_request",
         Frame::InteractionResolved { .. } => "interaction_resolved",
@@ -732,7 +741,9 @@ impl ClientView {
                     name: name.clone(),
                     input: Value::Null,
                     state: ToolState::InputStreaming,
+                    asked: None,
                     summary: None,
+                    words: None,
                 },
             ),
             Frame::ToolInputAvailable { id, name, input } => {
@@ -741,7 +752,9 @@ impl ClientView {
                     name: name.clone(),
                     input: input.clone(),
                     state: ToolState::InputAvailable,
+                    asked: None,
                     summary: None,
+                    words: None,
                 };
                 match self.parts.iter_mut().find(|(key, _)| key == id) {
                     Some((_, part)) => *part = complete,
@@ -749,12 +762,13 @@ impl ClientView {
                 }
             }
             Frame::InteractionRequest {
-                kind: InteractionKind::Approval,
-                tool_call_id,
-                ..
+                kind, tool_call_id, ..
             } => {
-                if let AssistantPart::Tool { state, .. } = self.part(tool_call_id) {
-                    *state = ToolState::ApprovalRequested;
+                if let AssistantPart::Tool { state, asked, .. } = self.part(tool_call_id) {
+                    asked.get_or_insert(*kind);
+                    if *kind == InteractionKind::Approval {
+                        *state = ToolState::ApprovalRequested;
+                    }
                 }
             }
             Frame::InteractionResolved { tool_call_id, .. } => {
@@ -770,8 +784,19 @@ impl ClientView {
             Frame::ToolOutputError { id, summary, .. } => {
                 self.settle(id, ToolState::OutputError, summary);
             }
-            Frame::ToolOutputDenied { id, summary, .. } => {
+            Frame::ToolOutputDenied {
+                id,
+                summary,
+                words: said,
+                ..
+            } => {
                 self.settle(id, ToolState::OutputDenied, summary);
+                if let AssistantPart::Tool { words, .. } = self.part(id) {
+                    words.clone_from(said);
+                }
+            }
+            Frame::ToolOutputUnknown { id, summary, .. } => {
+                self.settle(id, ToolState::OutputUnknown, summary);
             }
             Frame::ToolOutputInterrupted { id, summary, .. } => {
                 self.settle(id, ToolState::Interrupted, summary);
@@ -1034,7 +1059,7 @@ async fn a_cancel_the_approval_renewal_carries_in_stops_the_call_before_it_runs(
     let run = Harness::new(model)
         .tools(ToolSet::new().tool_requiring_approval(probe))
         .journal(journal)
-        .answer(InteractionAnswer::Approval { approved: true })
+        .answer(InteractionAnswer::Approval(Verdict::Approved))
         .run()
         .await;
     assert_eq!(
@@ -1347,7 +1372,11 @@ async fn a_superseded_checkpoint_stops_the_turn() {
 
 #[tokio::test]
 async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs() {
-    for (approved, outcome) in [(true, ToolOutcome::Succeeded), (false, ToolOutcome::Denied)] {
+    for (verdict, outcome) in [
+        (Verdict::Approved, ToolOutcome::Succeeded),
+        (Verdict::Denied { words: None }, ToolOutcome::Denied),
+    ] {
+        let approved = verdict == Verdict::Approved;
         let journal = Arc::new(Journal::default());
         let tool = Probe::new("save_note", ToolEffect::Mutating);
         let calls = tool.calls.clone();
@@ -1358,7 +1387,7 @@ async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs(
         let run = Harness::new(model)
             .tools(ToolSet::new().tool_requiring_approval(tool))
             .journal(journal.clone())
-            .answer(InteractionAnswer::Approval { approved })
+            .answer(InteractionAnswer::Approval(verdict))
             .run()
             .await;
         assert_eq!(calls.load(Ordering::SeqCst), usize::from(approved));
@@ -1378,7 +1407,17 @@ async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs(
             })
             .expect("an approval card");
         assert_eq!(card.0, InteractionKind::Approval);
-        assert_eq!(card.1, run.result("save_note").call_id);
+        let result = run.result("save_note");
+        assert_eq!(card.1, result.call_id);
+        assert_eq!(result.asked, Some(InteractionKind::Approval));
+        assert_eq!(result.words, None);
+        // So does the intent a crash mid-run would leave standing.
+        let intended = journal.checkpoints.lock().unwrap().iter().any(|entries| {
+            matches!(entries.last(), Some(Entry::ToolResult(result))
+                if result.outcome == ToolOutcome::Unknown
+                    && result.asked == Some(InteractionKind::Approval))
+        });
+        assert_eq!(intended, approved);
         assert!(run.kinds().contains(&"interaction_resolved"));
         // The card was journaled while it waited, and cleared once answered.
         let parks = journal.parks.lock().unwrap();
@@ -1386,6 +1425,69 @@ async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs(
             matches!(parks.as_slice(), [Some(parked), None] if parked.kind == InteractionKind::Approval)
         );
     }
+}
+
+#[tokio::test]
+async fn a_denial_in_words_is_read_in_the_same_turn_and_the_call_asked_anew() {
+    let journal = Arc::new(Journal::default());
+    let tool = Probe::new("save_note", ToolEffect::Mutating);
+    let calls = tool.calls.clone();
+    let model = Scripted::rounds(vec![
+        vec![
+            call("k1", "save_note", json!({ "title": "milk" })),
+            done(100, 5),
+        ],
+        vec![
+            call("k2", "save_note", json!({ "title": "牛奶" })),
+            done(120, 5),
+        ],
+        vec![text("saved"), done(140, 5)],
+    ]);
+    let requests = model.script.clone();
+    let run = Harness::new(model)
+        .tools(ToolSet::new().tool_requiring_approval(tool))
+        .journal(journal.clone())
+        .answer(InteractionAnswer::Approval(Verdict::Denied {
+            words: Some("标题用中文".into()),
+        }))
+        .answer(InteractionAnswer::Approval(Verdict::Approved))
+        .run()
+        .await;
+    assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "only the approved call ran"
+    );
+    assert_eq!(
+        run.results(),
+        [
+            ("save_note", ToolOutcome::Denied),
+            ("save_note", ToolOutcome::Succeeded)
+        ]
+    );
+    let denied = run.result("save_note");
+    assert_eq!(denied.words.as_deref(), Some("标题用中文"));
+    assert_eq!(denied.output["user_said"], "标题用中文");
+    // Recorded before anything followed it: a checkpoint holds the denial and no later round.
+    assert!(
+        journal
+            .checkpoints
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|checkpoint| matches!(
+                checkpoint.last(),
+                Some(Entry::ToolResult(result)) if result.outcome == ToolOutcome::Denied
+            ))
+    );
+    // The next round read them.
+    let next = serde_json::to_string(&requests.round_requests()[1].messages).unwrap();
+    assert!(next.contains("标题用中文"), "{next}");
+    assert!(run.frames.iter().any(|frame| matches!(
+        frame,
+        Frame::ToolOutputDenied { words: Some(words), .. } if words == "标题用中文"
+    )));
 }
 
 /// A write that refuses titles naming a credential, as a host refuses content its schema allows.
@@ -1438,7 +1540,7 @@ async fn arguments_a_tool_refuses_never_reach_an_approval_card() {
     ]);
     let run = Harness::new(model)
         .tools(ToolSet::new().tool_requiring_approval(Picky(tool)))
-        .answer(InteractionAnswer::Approval { approved: true })
+        .answer(InteractionAnswer::Approval(Verdict::Approved))
         .run()
         .await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -1462,7 +1564,7 @@ async fn an_approval_that_finds_the_lease_lost_never_runs() {
     let run = Harness::new(model)
         .tools(ToolSet::new().tool_requiring_approval(tool))
         .journal(journal)
-        .answer(InteractionAnswer::Approval { approved: true })
+        .answer(InteractionAnswer::Approval(Verdict::Approved))
         .run()
         .await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -2136,8 +2238,10 @@ async fn a_failed_summary_folds_by_truncation_keeping_the_ledger() {
                 call_id: "call_x".into(),
                 name: "save_note".into(),
                 mutating: true,
+                asked: Some(InteractionKind::Approval),
                 outcome: ToolOutcome::Succeeded,
                 output: json!({ "saved": true }),
+                words: None,
                 data: Vec::new(),
             }),
         ],

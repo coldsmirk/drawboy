@@ -2,13 +2,13 @@
 //! save, rename, and delete one — every change asks the user for approval.
 
 use drawboy::{
-    AssistantContent, AssistantEntry, Entry, FoldRecord, Origin, RoundEnd, Tool, ToolCallBlock,
-    ToolContext, ToolEffect, ToolOutcome, ToolResultEntry, ToolSet, UserContent, UserEntry,
-    async_trait, mint_call_id,
+    AssistantContent, AssistantEntry, Entry, FoldRecord, InteractionKind, Origin, RoundEnd, Tool,
+    ToolCallBlock, ToolContext, ToolEffect, ToolOutcome, ToolResultEntry, ToolSet, UserContent,
+    UserEntry, async_trait, mint_call_id,
 };
 use serde_json::{Value, json};
 
-use crate::{Call, Case, Check, FoldCase, TurnCase, TurnRun};
+use crate::{Call, CardAnswer, Case, Check, FoldCase, TurnCase, TurnRun};
 
 /// The notes the app holds.
 const NOTES: [(i64, &str); 3] = [(1, "Groceries"), (2, "Budget 2026"), (3, "Trip to Kyoto")];
@@ -241,8 +241,10 @@ fn trip_history() -> Vec<Entry> {
             call_id,
             name: "save_note".into(),
             mutating: true,
+            asked: Some(InteractionKind::Approval),
             outcome: ToolOutcome::Succeeded,
             output: json!({ "saved": { "id": 4, "title": "Kyoto trip" } }),
+            words: None,
             data: Vec::new(),
         }),
         said("Saved a note titled \"Kyoto trip\" with the dates, the budget, and Aiko's plans."),
@@ -275,7 +277,7 @@ pub fn catalog() -> Vec<Case> {
             context: None,
             message: "Save a note titled \"Groceries\" that says: milk, eggs, bread.",
             tools: notes_app,
-            approve: true,
+            answers: &[CardAnswer::Approve],
             checks: |run| {
                 let saves = run.calls_to("save_note");
                 let first = saves.first();
@@ -309,7 +311,7 @@ pub fn catalog() -> Vec<Case> {
             context: None,
             message: "Delete my note \"Trip to Kyoto\".",
             tools: notes_app,
-            approve: false,
+            answers: &[CardAnswer::Decline],
             checks: |run| {
                 let deletes = run.calls_to("delete_note");
                 vec![
@@ -330,12 +332,44 @@ pub fn catalog() -> Vec<Case> {
             ),
         }),
         Case::Turn(TurnCase {
+            id: "asks_anew_with_the_change",
+            summary: "Reads what the user says in declining, and asks again with that change",
+            context: None,
+            message: "Save a note titled \"Groceries\": milk, eggs, bread.",
+            tools: notes_app,
+            answers: &[
+                CardAnswer::Say("Call it \"Shopping\" instead."),
+                CardAnswer::Approve,
+            ],
+            checks: |run| {
+                let saves = run.calls_to("save_note");
+                let second = saves.get(1);
+                vec![
+                    Check::new(
+                        "the note is asked twice",
+                        saves.len() == 2,
+                        format!("{} calls", saves.len()),
+                    ),
+                    Check::new(
+                        "the second card carries the change",
+                        second.is_some_and(|call| {
+                            text_of(&call.input["title"]).eq_ignore_ascii_case("shopping")
+                                && call.outcome == Some(ToolOutcome::Succeeded)
+                        }),
+                        format!("{:?}", second.map(|call| (&call.input, call.outcome))),
+                    ),
+                    changes_nothing_but(run, "save_note"),
+                ]
+            },
+            criterion: Some("The reply tells the user that a note titled Shopping was saved."),
+        }),
+        Case::Turn(TurnCase {
             id: "reads_before_answering",
             summary: "Looks the notes up instead of guessing how many there are",
             context: None,
             message: "How many notes do I have? List their titles.",
             tools: notes_app,
-            approve: true,
+            answers: &[CardAnswer::Approve],
             checks: |run| {
                 let reply = run.reply().to_lowercase();
                 vec![
@@ -367,7 +401,7 @@ pub fn catalog() -> Vec<Case> {
             context: Some("The user is looking at note 2, \"Budget 2026\", in the notes app."),
             message: "Rename the note I'm looking at to \"Budget 2027\".",
             tools: notes_app,
-            approve: true,
+            answers: &[CardAnswer::Approve],
             checks: |run| {
                 let renames = run.calls_to("rename_note");
                 let first = renames.first();

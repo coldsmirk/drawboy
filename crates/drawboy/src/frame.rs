@@ -82,9 +82,17 @@ pub enum Frame {
         id: String,
         name: String,
         summary: String,
+        /// What the user said instead of approving (absent when they only declined).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<String>,
     },
-    /// The turn ended before the call finished: it never ran, or it was cut off mid-execution
-    /// (the summary says which).
+    /// The call began and its end was never observed: its effect may or may not have happened.
+    ToolOutputUnknown {
+        id: String,
+        name: String,
+        summary: String,
+    },
+    /// The turn ended before the call ran: it changed nothing.
     ToolOutputInterrupted {
         id: String,
         name: String,

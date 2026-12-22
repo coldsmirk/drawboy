@@ -41,6 +41,7 @@ import { parseFrame, PROTOCOL_HEADER, PROTOCOL_VERSION } from "./protocol";
 import {
   appendNotice,
   applyFrame,
+  sentAs,
   settleInterrupted,
   startTurn,
   userMessage
@@ -187,9 +188,10 @@ export interface AssistantClientState {
    */
   queue: QueuedMessage[];
   /**
-   * Messages handed back to the user, oldest first — withdrawn by a stop, rolled back after they
-   * were sent, or queued in a view that was left — until {@link AssistantClient.takeHandedBack}
-   * collects them (the composer puts them back in the draft).
+   * Messages for the user's draft, unsent, oldest first — withdrawn by a stop, rolled back after
+   * they were sent, queued in a view that was left, or put there by the host
+   * ({@link AssistantClient.fillDraft}) — until {@link AssistantClient.takeHandedBack} collects
+   * them (the composer puts them in the draft).
    */
   handedBack: QueuedMessage[];
   /**
@@ -209,12 +211,14 @@ export interface AssistantClientState {
 }
 
 /**
- * What a send resolved to. `"rolled_back"`: the turn provably does not exist server-side and
- * its message left the view — restore the draft. `"queued"`: it waits for the running turn.
+ * What a send resolved to. `"answered"`: it answered the waiting approval, as the words of a
+ * denial. `"rolled_back"`: the turn provably does not exist server-side and its message left the
+ * view, or the words of a denial did not go through; either way they were handed back. `"queued"`:
+ * it waits for the running turn.
  * `"refused"`: the client could not send now (an empty message, a loading view, a compaction
  * holding the session).
  */
-export type SendResolution = "completed" | "rolled_back" | "queued" | "refused";
+export type SendResolution = "completed" | "answered" | "rolled_back" | "queued" | "refused";
 
 export interface SendOptions {
   attachments?: ChatAttachment[];
@@ -259,9 +263,22 @@ export interface AssistantClient {
   getState: () => AssistantClientState;
   subscribe: (listener: () => void) => () => void;
   /**
-   * Send a message: run a turn now, or queue it behind the running one.
+   * Send a message: run a turn now, or queue it behind the running one. While an approval waits, a
+   * message of words alone answers it instead: the call is declined and the running turn reads
+   * the words ({@link answersApproval}).
    */
   send: (text: string, options?: SendOptions) => Promise<SendResolution>;
+  /**
+   * Ask the conversation's latest question again, its images with it, as a message of its own
+   * under the record of the first: what a turn that failed offers. `context` is the host context of
+   * this turn. Refused while a turn runs.
+   */
+  askAgain: (context?: unknown) => Promise<SendResolution>;
+  /**
+   * Put words in the user's draft, unsent. They go ahead of anything typed there; a draft whose
+   * composer is not mounted yet takes them once it is.
+   */
+  fillDraft: (text: string) => void;
   /**
    * Remove a queued message.
    */
@@ -290,7 +307,7 @@ export interface AssistantClient {
    */
   openSession: (id: string) => Promise<void>;
   /**
-   * Answer the waiting card.
+   * Answer the waiting card. An answer that does not go through raises a notice.
    */
   answerInteraction: (answer: InteractionAnswer) => Promise<void>;
   /**
@@ -425,6 +442,14 @@ export function currentModel(state: AssistantClientState): ModelChoice | null {
   return models.find(choice => choice.id === state.model)
     ?? models.find(choice => choice.id === state.assistant?.default_model)
     ?? null;
+}
+
+/**
+ * Whether a message of words alone sent now answers the approval card that waits, rather than
+ * waiting for the turn to end.
+ */
+export function answersApproval(state: AssistantClientState): boolean {
+  return state.pendingInteraction?.kind === "approval" && !state.answering;
 }
 
 // A refusal naming a model the server no longer offers: the status the view chose from is stale.
@@ -729,6 +754,11 @@ export function createAssistantClient(
 
       case "tool_output_denied": {
         settled = "output_denied";
+        break;
+      }
+
+      case "tool_output_unknown": {
+        settled = "output_unknown";
         break;
       }
 
@@ -1153,6 +1183,84 @@ export function createAssistantClient(
     return verdict === "rolled_back" ? "rolled_back" : "completed";
   }
 
+  // Answer the waiting card; resolves whether the answer went through.
+  async function deliverAnswer(answer: InteractionAnswer): Promise<boolean> {
+    const pending = state.pendingInteraction;
+    const { sessionId } = state;
+
+    if (!pending || sessionId === null || state.answering) {
+      return false;
+    }
+
+    // The card stays, inert, while the answer travels — a second answer cannot start.
+    setState({ answering: true });
+
+    try {
+      await call<AnswerResponse>(
+        `${sessionPath(sessionId)}/interactions/${encodeURIComponent(pending.id)}`,
+        { method: "POST", body: answer }
+      );
+
+      if (state.pendingInteraction?.id === pending.id) {
+        setState({ pendingInteraction: null, answering: false });
+      }
+
+      return true;
+    } catch (error) {
+      // A card that no longer waits (409) is gone for good; otherwise the answer never
+      // arrived and the tool still waits: the card stays for another try, drafts intact.
+      const stale = error instanceof TransportError && error.status === 409;
+
+      if (state.pendingInteraction?.id === pending.id) {
+        setState(stale ? { pendingInteraction: null, answering: false } : { answering: false });
+      }
+
+      fail("interaction_failed", error);
+
+      return false;
+    }
+  }
+
+  // Decline the waiting approval with what the user says instead. Words that do not go through go
+  // back to the user.
+  async function decline(words: string, sendOptions: SendOptions): Promise<SendResolution> {
+    if (await deliverAnswer({ approved: false, words })) {
+      return "answered";
+    }
+
+    handBack([
+      {
+        id: nanoid(),
+        text: words,
+        options: sendOptions
+      }
+    ]);
+
+    return "rolled_back";
+  }
+
+  // Run a turn now, and whatever waits behind it after.
+  async function sendNow(text: string, sendOptions: SendOptions): Promise<SendResolution> {
+    const resolution = await runTurn(text, sendOptions);
+
+    drainQueue();
+
+    return resolution;
+  }
+
+  // The options a message goes out with: the model it goes to is the one shown as it is sent — a
+  // queued message keeps it.
+  function addressed(sendOptions: SendOptions): SendOptions {
+    const model = sendOptions.model ?? currentModel(state)?.id;
+
+    return model === undefined ? sendOptions : { ...sendOptions, model };
+  }
+
+  // Whether a message cannot go out from this view, whatever it says.
+  function closed(): boolean {
+    return state.loadingSession || (state.compactingSession !== null && state.compactingSession === state.sessionId);
+  }
+
   // Send the next queued message, if the view is idle.
   function drainQueue(): void {
     const [next, ...rest] = state.queue;
@@ -1186,15 +1294,17 @@ export function createAssistantClient(
 
     send: async (text, sendOptions = {}) => {
       const trimmed = text.trim();
-      const compactionHoldsLease = state.compactingSession !== null && state.compactingSession === state.sessionId;
+      const wordsAlone = (sendOptions.attachments ?? []).length === 0;
 
-      if ((trimmed === "" && (sendOptions.attachments ?? []).length === 0) || state.loadingSession || compactionHoldsLease) {
+      if ((trimmed === "" && wordsAlone) || closed()) {
         return "refused";
       }
 
-      // The model the message goes to is the one shown as it is sent — a queued message keeps it.
-      const model = sendOptions.model ?? currentModel(state)?.id;
-      const options: SendOptions = model === undefined ? sendOptions : { ...sendOptions, model };
+      if (wordsAlone && answersApproval(state)) {
+        return await decline(trimmed, sendOptions);
+      }
+
+      const options = addressed(sendOptions);
 
       if (state.status !== "idle") {
         setState({
@@ -1211,11 +1321,39 @@ export function createAssistantClient(
         return "queued";
       }
 
-      const resolution = await runTurn(trimmed, options);
+      return await sendNow(trimmed, options);
+    },
 
-      drainQueue();
+    askAgain: async context => {
+      const question = state.messages.findLast(message => message.role === "user");
 
-      return resolution;
+      if (question === undefined || state.status !== "idle" || closed()) {
+        return "refused";
+      }
+
+      const {
+        text,
+        images,
+        attachments
+      } = sentAs(question);
+
+      return await sendNow(text, addressed({
+        attachments,
+        attachmentPreviews: images,
+        ...context !== undefined && { context }
+      }));
+    },
+
+    fillDraft: text => {
+      if (text.trim() !== "") {
+        handBack([
+          {
+            id: nanoid(),
+            text,
+            options: {}
+          }
+        ]);
+      }
     },
 
     dequeue: id => {
@@ -1336,36 +1474,7 @@ export function createAssistantClient(
     },
 
     answerInteraction: async answer => {
-      const pending = state.pendingInteraction;
-      const { sessionId } = state;
-
-      if (!pending || sessionId === null || state.answering) {
-        return;
-      }
-
-      // The card stays, inert, while the answer travels — a second answer cannot start.
-      setState({ answering: true });
-
-      try {
-        await call<AnswerResponse>(
-          `${sessionPath(sessionId)}/interactions/${encodeURIComponent(pending.id)}`,
-          { method: "POST", body: answer }
-        );
-
-        if (state.pendingInteraction?.id === pending.id) {
-          setState({ pendingInteraction: null, answering: false });
-        }
-      } catch (error) {
-        // A card that no longer waits (409) is gone for good; otherwise the answer never
-        // arrived and the tool still waits: the card stays for another try, drafts intact.
-        const stale = error instanceof TransportError && error.status === 409;
-
-        if (state.pendingInteraction?.id === pending.id) {
-          setState(stale ? { pendingInteraction: null, answering: false } : { answering: false });
-        }
-
-        fail("interaction_failed", error);
-      }
+      await deliverAnswer(answer);
     },
 
     compactSession: async () => {

@@ -1,7 +1,7 @@
 # @coldsmirk/drawboy-core
 
 Framework-free client core for the [drawboy](https://github.com/coldsmirk/drawboy) assistant
-protocol (v3): the frame and `UiMessage` types (hand-written, pinned by the repo's golden fixtures
+protocol (v4): the frame and `UiMessage` types (hand-written, pinned by the repo's golden fixtures
 recorded from real turns), the SSE data parser, the pure frame→`UiMessage` reducer, and two
 clients:
 

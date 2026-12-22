@@ -17,6 +17,31 @@ function assistant(reduction: TurnReduction): UiMessage {
   return last as UiMessage;
 }
 
+// A call that showed the user a card of `kind`, answered.
+function asked(kind: "approval" | "question", id: string): Frame[] {
+  return [
+    {
+      type: "tool_input_available",
+      id,
+      name: "save_note",
+      input: {}
+    },
+    {
+      type: "interaction_request",
+      id: `i-${id}`,
+      tool_call_id: id,
+      kind,
+      name: "save_note",
+      payload: {}
+    },
+    {
+      type: "interaction_resolved",
+      id: `i-${id}`,
+      tool_call_id: id
+    }
+  ];
+}
+
 describe("applyFrame", () => {
   it("opens the assistant message with its first part, and none without output", () => {
     expect(reduce([
@@ -152,6 +177,39 @@ describe("applyFrame", () => {
 
     expect(assistant(settled)).toMatchObject({
       parts: [{ type: "step_start" }, { state: "output_denied", summary: "{\"error\":\"declined\"}" }]
+    });
+  });
+
+  it("keeps what a call asked, whatever came of it, and what the user said in declining", () => {
+    const settled = reduce([
+      { type: "step_start" },
+      ...asked("approval", "c1"),
+      {
+        type: "tool_output_denied",
+        id: "c1",
+        name: "save_note",
+        summary: "{}",
+        words: "三天"
+      },
+      ...asked("question", "c2"),
+      {
+        type: "tool_output_unknown",
+        id: "c2",
+        name: "save_note",
+        summary: "{}"
+      }
+    ]);
+
+    expect(assistant(settled)).toMatchObject({
+      parts: [
+        { type: "step_start" },
+        {
+          state: "output_denied",
+          asked: "approval",
+          words: "三天"
+        },
+        { state: "output_unknown", asked: "question" }
+      ]
     });
   });
 
@@ -305,6 +363,12 @@ describe("settleInterrupted and appendNotice", () => {
         id: "c2",
         name: "list_notes",
         summary: "{}"
+      },
+      {
+        type: "tool_input_available",
+        id: "c3",
+        name: "sync",
+        input: {}
       }
     ]);
     const settled = appendNotice(settleInterrupted(streamed), "outcome_unknown");
@@ -314,6 +378,8 @@ describe("settleInterrupted and appendNotice", () => {
         { type: "step_start" },
         { tool_call_id: "c1", state: "interrupted" },
         { tool_call_id: "c2", state: "output_available" },
+        // It may have been running as the stream broke: nobody here knows.
+        { tool_call_id: "c3", state: "output_unknown" },
         { type: "notice", code: "outcome_unknown" }
       ]
     });
