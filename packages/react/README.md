@@ -116,8 +116,8 @@ with those words for its reason, and the same turn goes on with them.
 - **`fenceRenderers`**, by language, and **`markdown`** (plugins, components, `allowImage`, `math`) draw
   the prose.
 
-Words can be put in the composer unsent, `client.setDraft({ text, attachments: [] })`, and
-`useFocusComposer()` puts the cursor there.
+Words can be put in the composer unsent, `client.setDraft(draft => ({ ...draft, text }))`, which leaves
+the images it holds, and `useFocusComposer()` puts the cursor there.
 
 ## The kit
 
@@ -202,6 +202,11 @@ function Call({ call }: { call: ToolPart }) {
   const waiting = useWaitingCard(call);
   const { label } = useToolLabel(call);
 
+  // An approval is a press; a question has its own `questions` to draw, and answers by their ids.
+  if (waiting?.interaction.kind === "question") {
+    return <Questions asked={waiting.interaction.questions} onAnswer={answers => waiting.answer({ answers })} />;
+  }
+
   return waiting
     ? <button onClick={() => waiting.answer({ approved: true })}>{label}</button>
     : <p><ToolSaid call={call} /><ToolOutcome call={call} /></p>;
@@ -220,7 +225,7 @@ function Box() {
 
   return (
     <form onSubmit={event => { event.preventDefault(); void submitDraft(); }}>
-      <input value={text} onChange={event => client.setDraft({ text: event.target.value, attachments: [] })} />
+      <input value={text} onChange={event => client.setDraft(draft => ({ ...draft, text: event.target.value }))} />
     </form>
   );
 }

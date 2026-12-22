@@ -273,7 +273,7 @@ server's `Response` on needs nothing. **One that makes a `Response` of its own i
 | adapter `notify`, `state.notice`, `dismissNotice()`, `AssistantNotice` | `onError`, `state.error`, `clearError()`, `AssistantError` (`error` is now `cause`) |
 | notice `compact_noop` | `compactSession()` resolves `"unchanged"` |
 | adapter `sessionCache` | `onSessionChanged(id)`: refresh what you keep of that conversation. The client reads the server itself |
-| `fillDraft(text)` | `setDraft({ text, attachments: [] })`, or `setDraft(draft => …)` to add to what is there |
+| `fillDraft(text)` | `setDraft(draft => ({ ...draft, text }))`, which keeps the images that wait there; `setDraft({ text, attachments: [] })` replaces the draft whole |
 | `state.handedBack`, `takeHandedBack()` | `state.draft`: what comes back is in it already |
 | `send()` that declined a waiting approval | `submitDraft()`. **`send()` never answers a card**: a host that relied on it writes the draft and submits it |
 | `send()` resolving `"completed"`, `"rolled_back"`, `"answered"` | `"sent"`, `"queued"`, `"failed"`, `"refused"`, known as the message lands. For the turn's end, watch `state.status` |
