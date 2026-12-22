@@ -1,11 +1,11 @@
 // An answer's way to the card it is for. The server's word on it is the stream's
 // `interaction_resolved` or, where the stream broke, the turn's record (docs/PROTOCOL.md §5.3): the
 // answer the card kept. A request that broke off says nothing of whether the answer landed: it is
-// sent again, which is safe — a card takes one answer. A refusal of that sending because no card
-// waits says as little: the answer sent before may have been taken, or the turn may have ended with
-// the connection.
+// sent again, which is safe — a card takes one answer. A refusal because no card waits says as little:
+// the card may have taken this very answer, sent before or given in another view, or the turn may have
+// ended.
 
-import type { AnswerResponse } from "./protocol";
+import type { AnswerResponse, RefusalCode } from "./protocol";
 
 import { TransportError } from "./transport";
 
@@ -41,6 +41,11 @@ export interface AnswerRoute {
 }
 
 /**
+ * The refusal of an answer whose card is gone: taken, or ended with its turn.
+ */
+const NO_CARD_WAITS: RefusalCode = "stale_interaction";
+
+/**
  * Whether the server behind any gateway gave its verdict: a client error, or a refusal of
  * drawboy's own.
  */
@@ -74,14 +79,12 @@ export async function deliverAnswer({
       return settled();
     } catch (error) {
       if (isVerdict(error)) {
-        if (error.status !== 409) {
+        if (error.code !== NO_CARD_WAITS) {
           return { outcome: "failed", cause: error };
         }
 
-        // No card waits: it may have taken an earlier sending, which only the turn can tell.
-        if (attempt > 1) {
-          await told();
-        }
+        // No card waits: what the one there was took, only the turn can tell.
+        await told();
 
         return settled(error);
       }

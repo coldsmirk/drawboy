@@ -715,9 +715,9 @@ silent, while it is written — and not while it waits on the user, who has the 
 response after the server took it, and "it did not go through" would then be false: the words would
 stand in the transcript and in the draft, and a second Enter would decline the next card with them. So
 the card stays, inert, until the stream resolves it with the very answer given; a request that broke
-off is sent again — a card takes one answer, so twice is once. A `409` to that sending says only that
-the card no longer waits: a network that cut the request may have cut the stream and ended the turn with
-it. The client waits for what can tell, the stream or the record read back once it broke
+off is sent again — a card takes one answer, so twice is once. A `409`, to the first
+sending or a later one, says only that the card no longer waits: another view may have given it the very
+answer, or a network that cut the request may have cut the stream and ended the turn with it. The client waits for what can tell, the stream or the record read back once it broke
 (`answer-delivery`), where the card stands with the answer it took: ours, and it landed; another's, and
 it is stale. Where neither says, the words go back to the draft: said twice they cost a glance, lost they
 are gone.

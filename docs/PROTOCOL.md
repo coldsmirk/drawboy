@@ -280,9 +280,10 @@ same card: the verdicts are the same wherever the answer lands. The acknowledgem
 the stream — `interaction_resolved` with the answer that counted, then the call's outcome. Until it
 arrives a client keeps the card as it is, taking no second answer. A request that broke off with no
 verdict says nothing of whether the answer landed: the client may send it again, to the same card,
-which takes one answer. A `409` to that sending says no more than ever — no card waits: the one
-before it landed, or the turn ended with the connection — so the stream tells, or, where it broke,
-the turn's record: the card with its `answer`, or with none.
+which takes one answer. A `409 stale_interaction` says only that no card waits, to the first sending
+as to a later one: the card may have taken this very answer, sent before or given in another view, or
+the turn may have ended. So the stream tells, or, where it broke, the turn's record: the card with its
+`answer`, or with none.
 
 ## 6. `UiMessage` — the one message shape
 

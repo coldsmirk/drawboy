@@ -133,13 +133,16 @@ describe("answerInteraction", () => {
     const {
       client,
       live,
+      answers,
       codes
     } = await parked([stale]);
+    const answering = client.answerInteraction("i1", APPROVED);
 
-    expect(await client.answerInteraction("i1", APPROVED)).toBe("stale");
-    expect(codes()).toEqual(["interaction_stale"]);
+    await until(() => answers().length === 1);
     expect(client.getState()).toMatchObject({ pendingInteraction: { interaction: { id: "i1" } }, answering: true });
     live.push(FINISH);
+    expect(await answering).toBe("stale");
+    expect(codes()).toEqual(["interaction_stale"]);
     await until(() => client.getState().status === "idle");
     expect(client.getState().pendingInteraction).toBeNull();
   });
@@ -194,6 +197,40 @@ describe("answerInteraction", () => {
 
     live.push(resolves("i1", answer));
     expect(await answering).toBe(outcome);
+  });
+
+  // Another view of the conversation answered first: whether it gave the same answer is what counts.
+  it.each([
+    {
+      said: "the same",
+      answer: DECLINED,
+      outcome: "landed",
+      codes: []
+    },
+    {
+      said: "another",
+      answer: APPROVED,
+      outcome: "stale",
+      codes: ["interaction_stale"]
+    }
+  ] as const)("takes the stream's word where another view had given the card $said answer", async ({
+    answer,
+    outcome,
+    codes: raised
+  }) => {
+    const {
+      client,
+      live,
+      answers,
+      codes
+    } = await parked([stale]);
+    const answering = client.answerInteraction("i1", DECLINED);
+
+    await until(() => answers().length === 1);
+    live.push(resolves("i1", answer));
+    expect(await answering).toBe(outcome);
+    expect(answers()).toHaveLength(1);
+    expect(codes()).toEqual(raised);
   });
 
   it("is sent again where its request broke off, and takes the stream's word where the card is gone", async () => {
@@ -286,7 +323,11 @@ describe("a message while an approval waits", () => {
     },
     {
       name: "its card had been answered",
-      respond: stale,
+      respond: (live: LiveStream) => {
+        live.push(resolves("i1", APPROVED));
+
+        return stale();
+      },
       code: "interaction_stale"
     }
   ])("goes back to the draft where $name", async ({ respond, code }) => {
