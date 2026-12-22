@@ -665,6 +665,10 @@ async fn deletes_respect_the_lease_and_the_owner(store: &impl SessionStore) {
         DeleteOutcome::Busy,
         "delete: never out from under a running turn"
     );
+    store
+        .checkpoint(&lease("s1", token), 0, &entries(&["u1"]))
+        .await
+        .unwrap();
     store.release(&lease("s1", token)).await.unwrap();
     assert_eq!(
         store.delete(&stranger(), "s1").await.unwrap(),

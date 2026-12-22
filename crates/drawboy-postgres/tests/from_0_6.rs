@@ -49,7 +49,7 @@ INSERT INTO drawboy_entries (session_id, position, format, body) VALUES
     ('s-1', 0, 2, '{"kind":"user","message_id":"u-1","content":[{"type":"text","text":"Save a note"}]}'),
     ('s-1', 1, 2, '{"kind":"assistant","origin":{"provider":"openai_compatible","model":"qwen3-mini"},"content":[{"type":"tool_call","call_id":"c-1","name":"save_note","input":{"title":"Hello"}},{"type":"tool_call","call_id":"c-2","name":"save_note","input":{"title":"Bye"}}],"end":{"type":"tool_use"}}'),
     ('s-1', 2, 2, '{"kind":"tool_result","call_id":"c-1","name":"save_note","mutating":true,"asked":"approval","outcome":"denied","output":{"error":"declined"},"words":"In capitals"}'),
-    ('s-1', 3, 2, '{"kind":"tool_result","call_id":"c-2","name":"save_note","mutating":true,"asked":"approval","outcome":"success","output":{"saved":true}}'),
+    ('s-1', 3, 2, '{"kind":"tool_result","call_id":"c-2","name":"save_note","mutating":true,"asked":"approval","outcome":"succeeded","output":{"saved":true}}'),
     ('s-1', 4, 2, '{"kind":"assistant","origin":{"provider":"openai_compatible","model":"qwen3-mini"},"content":[{"type":"text","text":"One saved."}],"end":{"type":"stop"}}');
 "#;
 
