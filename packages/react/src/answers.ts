@@ -1,13 +1,6 @@
 // What the user answered, read back from a call's cards.
 
-import type { InteractionAnswer, ToolPart } from "@coldsmirk/drawboy-core";
-
-/**
- * An answer's size as the server measures it: its JSON, in UTF-8 bytes.
- */
-export function answerBytes(answer: InteractionAnswer): number {
-  return new TextEncoder().encode(JSON.stringify(answer)).length;
-}
+import type { ToolPart } from "@coldsmirk/drawboy-core";
 
 /**
  * Why the user declined the call, in their own words; `null` where they did not, or gave no reason.

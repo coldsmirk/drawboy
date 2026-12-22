@@ -194,8 +194,8 @@ container: `--drawboy-surface`, `--drawboy-surface-raised`, `--drawboy-surface-h
 
 The main entry has all but the drawing: `transcriptBlocks` says how a message's parts stand,
 `useWaitingCard(call)` is the card a call waits behind, `ToolSaid`, `ToolOutcome`, `ToolSubject` and
-`ToolIcon` are the host's words and the kit's without a style, and `turnEndWords` and `errorWords` say a
-code in the locale's words.
+`ToolIcon` are the host's words and the kit's without a style, and `turnEndWords`, `errorWords` and
+`obstacleWords` say a code in the locale's words.
 
 ```tsx
 function Call({ call }: { call: ToolPart }) {

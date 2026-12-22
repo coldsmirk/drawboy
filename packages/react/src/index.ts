@@ -3,7 +3,7 @@
 // transcript, the card that waits, and the words. `./mantine` is the kit.
 
 export type { AnsweredQuestion } from "./answers";
-export { answerBytes, answeredQuestions, denialReason } from "./answers";
+export { answeredQuestions, denialReason } from "./answers";
 export { useFocusComposer } from "./composer-focus";
 export type {
   AssistantProviderProps,
@@ -37,7 +37,6 @@ export type {
 } from "./faces";
 export { displayOf, faceMember } from "./faces";
 export {
-  attachmentBytes,
   extractImageFiles,
   fileToImageAttachment,
   isFileDrag,
@@ -53,4 +52,4 @@ export type { ActivityStep, ReasoningPart, TranscriptBlock, TranscriptFaces } fr
 export { transcriptBlocks, underWay, worksUnseen } from "./transcript-blocks";
 export { useViewState, ViewStateRoot, ViewStateScope } from "./view-state";
 export { useWaitingCard } from "./waiting-card";
-export { errorWords, turnEndWords } from "./words";
+export { errorWords, obstacleWords, turnEndWords } from "./words";

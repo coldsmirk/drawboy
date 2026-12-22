@@ -2,26 +2,23 @@
 // (attach / host tools / stop / send). It is a view of the client's draft: what a stop withdrew, a
 // send that never landed, words a host put there are all in it, and Enter is the client's
 // `submitDraft` — which queues behind a running reply and, while an approval waits, declines it with
-// the words. The server's limits (a message's length, the images' count and size, an answer's size)
-// and whether the model reads images are checked before anything is sent.
+// the words. What the client would not send (`draftObstacle`) is said beneath the box as it is written.
 
-import type { ClientLimits } from "@coldsmirk/drawboy-core";
 import type { TextareaProps } from "@mantine/core";
 import type { ClipboardEvent, CompositionEvent, KeyboardEvent, ReactNode } from "react";
 
-import type { AssistantLocale } from "../locales";
 import type { ImageIntake } from "./image-intake";
 
-import { attachmentDataUrl, waitingApproval } from "@coldsmirk/drawboy-core";
+import { attachmentDataUrl, canSend, draftObstacle, waitingApproval } from "@coldsmirk/drawboy-core";
 import { ActionIcon, CloseButton, Group, Stack, Text, Textarea, Tooltip } from "@mantine/core";
 import clsx from "clsx";
 import { useEffect, useRef, useState } from "react";
 
-import { answerBytes } from "../answers";
 import { useComposerFocus } from "../composer-focus";
 import { useAssistant, useAssistantLocale, useAssistantSelector, useSubmitDraft } from "../context";
 import { IconArrowUp, IconClock, IconPhoto, IconStop } from "../icons";
 import { extractImageFiles, isFileDrag, SUPPORTED_IMAGE_TYPES } from "../image";
+import { obstacleWords } from "../words";
 import { useImageIntake } from "./image-intake";
 
 /**
@@ -50,19 +47,6 @@ export interface ComposerProps {
   classNames?: Partial<Record<ComposerPart, string>>;
 }
 
-// What the server would refuse the words for: too long for a message, or for the answer they are.
-function excess(text: string, answers: boolean, limits: ClientLimits, locale: AssistantLocale): string | null {
-  if (answers) {
-    const bytes = answerBytes({ approved: false, reason: text });
-
-    return bytes > limits.max_answer_bytes ? locale.denialTooLong(bytes, limits.max_answer_bytes) : null;
-  }
-
-  const { length } = [...text];
-
-  return length > limits.max_message_chars ? locale.composerHints.messageTooLong(length, limits.max_message_chars) : null;
-}
-
 interface Submission {
   /**
    * The words would answer the approval that waits.
@@ -77,30 +61,22 @@ interface Submission {
 }
 
 // What Enter would do with the draft as it stands.
-function useSubmission(vision: boolean): Submission {
+function useSubmission(): Submission {
   const locale = useAssistantLocale();
-  const draft = useAssistantSelector(state => state.draft);
-  const limits = useAssistantSelector(state => state.assistant?.limits ?? null);
-  const approvalWaits = useAssistantSelector(state => waitingApproval(state) !== null);
-  // The view cannot send: the assistant is off, a conversation is loading into it, or a fold holds
-  // the one it shows.
-  const held = useAssistantSelector(state => state.assistant?.enabled === false
-    || state.loadingSession
-    || (state.compactingSession !== null && state.compactingSession === state.sessionId));
-  const text = draft.text.trim();
-  const images = draft.attachments.length > 0;
+  const empty = useAssistantSelector(({ draft }) => draft.text.trim() === "" && draft.attachments.length === 0);
   // Images cannot go with the words of a denial: a message with any waits for the turn to end.
-  const answers = approvalWaits && !images;
-  const tooLong = limits === null ? null : excess(text, answers, limits, locale);
-  // Images the model cannot read (it was picked after they were attached, or they came back from a
-  // send) wait until they are removed, or a model that reads them is picked.
-  const obstacle = tooLong ?? (images && !vision ? locale.composerHints.imagesUnsupported : null);
-  const empty = text === "" && !images;
+  const answers = useAssistantSelector(state => state.draft.attachments.length === 0 && waitingApproval(state) !== null);
+  const open = useAssistantSelector(state => state.assistant?.enabled !== false && canSend(state));
+  const obstacle = useAssistantSelector(state => {
+    const met = draftObstacle(state);
+
+    return met && obstacleWords(met, locale);
+  });
 
   return {
     answers,
     empty,
-    possible: !held && !empty && obstacle === null,
+    possible: open && !empty && obstacle === null,
     obstacle
   };
 }
@@ -387,7 +363,7 @@ export function Composer({
 }: ComposerProps) {
   const submitDraft = useSubmitDraft();
   const intake = useImageIntake();
-  const submission = useSubmission(intake.vision);
+  const submission = useSubmission();
   const hint = submission.obstacle ?? intake.refusal;
 
   function send() {

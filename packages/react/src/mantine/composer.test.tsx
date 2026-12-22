@@ -192,6 +192,26 @@ describe("Composer", () => {
     expect(client.sent).toEqual(["fine"]);
   });
 
+  it("holds images that came back into the draft past the count or the bytes, and says which", () => {
+    const status = {
+      ...STATUS,
+      models: [FLASH],
+      default_model: FLASH.id
+    };
+    const image = { media_type: "image/png", data: "iVBORw0KGgo=" };
+    const client = fakeClient({ assistant: status, draft: { text: "", attachments: Array.from({ length: 9 }, () => image) } }, status);
+
+    renderWithAssistant(<Composer />, client);
+    expect(screen.getByRole("status")).toHaveTextContent("At most 8 images per message.");
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(client.sent).toEqual([]);
+
+    act(() => client.setDraft({ text: "", attachments: [{ ...image, data: "A".repeat(6 * 1024 * 1024) }] }));
+    expect(screen.getByRole("status")).toHaveTextContent("An image is larger than 4 MB even after downscaling.");
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  });
+
   it("says what the host has it say, and sends with the host's context", () => {
     const client = fakeClient();
 

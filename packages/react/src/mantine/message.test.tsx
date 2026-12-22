@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { approvalOf, DONE, toolCall } from "../calls.testing";
 import { Composer } from "./composer";
 import { Message } from "./message";
-import { assistantMessage, fakeClient, renderWithAssistant, STATUS, waitingApproval } from "./testing";
+import { assistantMessage, fakeClient, FLASH, PRO, renderWithAssistant, STATUS, waitingApproval } from "./testing";
 
 describe("Message part routing", () => {
   it("routes tool parts through a registered render when present", () => {
@@ -168,6 +168,7 @@ function offer(): HTMLElement | null {
 }
 
 describe("a turn that failed", () => {
+  const question: UiMessage = { role: "user", parts: [{ type: "text", text: "Sync." }] };
   const failed = assistantMessage([
     {
       type: "error",
@@ -177,7 +178,7 @@ describe("a turn that failed", () => {
   ]);
 
   it("is asked again from its line, with the host's context", () => {
-    const client = fakeClient({ messages: [failed] });
+    const client = fakeClient({ messages: [question, failed] });
 
     renderWithAssistant(<Message live={false} message={failed} />, client, { getContext: () => "the notes page" });
     fireEvent.click(screen.getByRole("button", { name: "Ask again" }));
@@ -187,16 +188,16 @@ describe("a turn that failed", () => {
   });
 
   it("offers it only as the latest word of an idle conversation, with an assistant to ask", () => {
-    const client = fakeClient({ messages: [failed] });
+    const client = fakeClient({ messages: [question, failed] });
 
     renderWithAssistant(<Message live={false} message={failed} />, client);
 
     expect(offer()).toBeInTheDocument();
     act(() => client.setState({ status: "sending" }));
     expect(offer()).not.toBeInTheDocument();
-    act(() => client.setState({ status: "idle", messages: [failed, assistantMessage([{ type: "text", text: "Later." }])] }));
+    act(() => client.setState({ status: "idle", messages: [question, failed, assistantMessage([{ type: "text", text: "Later." }])] }));
     expect(offer()).not.toBeInTheDocument();
-    act(() => client.setState({ messages: [failed], assistant: { ...STATUS, enabled: false } }));
+    act(() => client.setState({ messages: [question, failed], assistant: { ...STATUS, enabled: false } }));
     expect(offer()).not.toBeInTheDocument();
   });
 
@@ -209,7 +210,6 @@ describe("a turn that failed", () => {
         message: "server wording"
       }
     ]);
-    const question: UiMessage = { role: "user", parts: [{ type: "text", text: "Sync." }] };
     const client = fakeClient({ messages: [question, crashed] });
     const { rerender } = renderWithAssistant(<Message live={false} message={crashed} />, client);
 
@@ -221,8 +221,23 @@ describe("a turn that failed", () => {
     expect(offer()).toBeInTheDocument();
   });
 
+  it("is not offered for a question the model now picked cannot be asked", () => {
+    const pictured: UiMessage = { role: "user", parts: [{ type: "image", src: "data:image/png;base64,iVBORw0KGgo=" }] };
+    const status = { ...STATUS, models: [PRO, FLASH] };
+    const client = fakeClient({
+      messages: [pictured, failed],
+      assistant: status,
+      model: FLASH.id
+    }, status);
+
+    renderWithAssistant(<Message live={false} message={failed} />, client);
+    expect(offer()).toBeInTheDocument();
+    act(() => client.selectModel(PRO.id));
+    expect(offer()).not.toBeInTheDocument();
+  });
+
   it("hands the focus to the composer as the turn begins", () => {
-    const client = fakeClient({ messages: [failed] });
+    const client = fakeClient({ messages: [question, failed] });
 
     renderWithAssistant(
       <>
@@ -242,7 +257,7 @@ describe("a turn that failed", () => {
     (code, again) => {
       const message = assistantMessage([{ type: "notice", code }]);
 
-      renderWithAssistant(<Message live={false} message={message} />, fakeClient({ messages: [message] }));
+      renderWithAssistant(<Message live={false} message={message} />, fakeClient({ messages: [question, message] }));
 
       expect(offer() !== null).toBe(again);
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();

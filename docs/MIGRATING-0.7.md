@@ -280,6 +280,7 @@ server's `Response` on needs nothing. **One that makes a `Response` of its own i
 | `answerInteraction(answer)` | `answerInteraction(id, answer)`, resolving `"landed"`, `"stale"` or `"failed"` |
 | `askAgain(context)`, `compactSession()` | both take `{ context, model }` |
 | `openSession()` resolving nothing, `deleteSession()` a boolean | each resolves what it came to: `"opened"`, `"superseded"`, …; `"deleted"`, `"busy"`, `"failed"` |
+| a check of your own of the limits before a send | `draftObstacle(state)`, a `code` with its figures or `null`: `submitDraft()` and `askAgain()` hold to it, and `obstacleWords` of `@coldsmirk/drawboy-react` says it |
 | `answersApproval(state)` | `waitingApproval(state)`: the approval itself, or `null` |
 | `ToolResult`, given to `onToolResult` | the call's own part, a `ToolPart` |
 | `RetryState` (`maxAttempts`, `delayMs`) | `Retry`, as the wire has it (`max_attempts`, `delay_ms`) |
@@ -326,7 +327,7 @@ New: `defaultTool`, `display`, `showReasoning`.
 | `<CallLine part />`, `<ToolJson part />` | `<CallLine call />`, `<ToolJson call />` |
 | `ApprovalCard`, `QuestionCard` with `pending`, `answering`, `answer` | `call` and `waiting`; `QuestionCard` takes the `questions` beside them |
 | `SummaryBlock` | `JsonBlock` |
-| `fileToImageAttachment(file)` giving `{ dataUrl }`, `dataUrlBytes(url)` | a `ChatAttachment`, as the draft holds it; `attachmentBytes(attachment)` |
+| `fileToImageAttachment(file)` giving `{ dataUrl }`, `dataUrlBytes(url)` | a `ChatAttachment`, as the draft holds it, its type told by its bytes; `attachmentBytes(attachment)`, of `@coldsmirk/drawboy-core` |
 
 New: `textareaProps` and `classNames` on the panel and the composer, `classNames` on the conversation.
 

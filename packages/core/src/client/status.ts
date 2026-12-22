@@ -15,6 +15,10 @@ export function modelUnavailable(error: unknown): boolean {
 
 export interface Status {
   /**
+   * Read the server's status into the state; rejects where it cannot be read.
+   */
+  load: () => Promise<AssistantStatus>;
+  /**
    * Read the server's status into the state; `null` when it could not be read.
    */
   read: () => Promise<AssistantStatus | null>;
@@ -25,14 +29,20 @@ export interface Status {
 }
 
 export function createStatus(store: Store, requests: Requests): Status {
+  async function load(): Promise<AssistantStatus> {
+    const report = await requests.call<AssistantStatus>("/status", { method: "GET" });
+
+    store.setState({ assistant: report });
+
+    return report;
+  }
+
   return {
+    load,
+
     read: async () => {
       try {
-        const report = await requests.call<AssistantStatus>("/status", { method: "GET" });
-
-        store.setState({ assistant: report });
-
-        return report;
+        return await load();
       } catch {
         return null;
       }

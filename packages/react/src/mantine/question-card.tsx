@@ -5,11 +5,11 @@ import type { Answer, Question, QuestionAnswer } from "@coldsmirk/drawboy-core";
 
 import type { ToolCardProps } from "../faces";
 
+import { answerObstacle } from "@coldsmirk/drawboy-core";
 import { Badge, Button, Checkbox, Group, Radio, Stack, Text, TextInput } from "@mantine/core";
 import clsx from "clsx";
 import { useState } from "react";
 
-import { answerBytes } from "../answers";
 import { useAssistantLocale, useAssistantSelector } from "../context";
 import { IconCheck } from "../icons";
 import { CardHead } from "./card-head";
@@ -208,13 +208,14 @@ export function QuestionCard({
   waiting
 }: ToolCardProps & { questions: Question[] }) {
   const locale = useAssistantLocale();
-  const maxBytes = useAssistantSelector(state => state.assistant?.limits.max_answer_bytes ?? null);
   const [entries, setEntries] = useState<ReadonlyMap<string, Entry>>(() => new Map());
   const answer: QuestionAnswer = { answers: questions.map(question => answerOf(question, entries.get(question.id) ?? BLANK)) };
   const complete = answer.answers.every(({ selected, text }) => selected.length > 0 || text !== undefined);
-  const bytes = answerBytes(answer);
-  // The limit the answer exceeds, when it does.
-  const exceeded = maxBytes !== null && bytes > maxBytes ? maxBytes : null;
+  const tooLong = useAssistantSelector(state => {
+    const obstacle = answerObstacle(state, answer);
+
+    return obstacle && locale.answerTooLong(obstacle.bytes, obstacle.max);
+  });
 
   return (
     <Stack className="drawboy-card drawboy-raised" gap="sm">
@@ -236,16 +237,16 @@ export function QuestionCard({
       </Stack>
 
       <Group gap="sm" justify="flex-end" wrap="nowrap">
-        {exceeded === null
+        {tooLong === null
           ? null
           : (
               <Text c="red" role="status" size="xs">
-                {locale.answerTooLong(bytes, exceeded)}
+                {tooLong}
               </Text>
             )}
 
         <Button
-          disabled={!complete || exceeded !== null}
+          disabled={!complete || tooLong !== null}
           leftSection={<IconCheck size={16} />}
           loading={waiting.answering}
           size="xs"

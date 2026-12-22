@@ -4,6 +4,7 @@
 import type { AssistantClientAdapters, AssistantClientOptions, AssistantError } from "../client";
 import type {
   AssistantPart,
+  AssistantStatus,
   ChatRequest,
   Frame,
   Interaction,
@@ -19,6 +20,7 @@ import { expect } from "vitest";
 
 import errorFixture from "../../../../protocol/fixtures/rest/error.json";
 import sessionFixture from "../../../../protocol/fixtures/rest/session.json";
+import statusFixture from "../../../../protocol/fixtures/rest/status.json";
 import toolRounds from "../../../../protocol/fixtures/turns/tool_rounds.json";
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "../protocol";
 import { createAssistantClient } from "./create-assistant-client";
@@ -108,6 +110,19 @@ export function hanging(init: TransportInit): Promise<Response> {
       reject(new DOMException("aborted", "AbortError"));
     });
   });
+}
+
+/**
+ * The status as recorded: its default model reads no images, and {@link READER} does.
+ */
+export const STATUS: AssistantStatus = statusFixture;
+export const READER = "deepseek/deepseek-v4-flash";
+
+/**
+ * `respond`, on a server that says what it takes.
+ */
+export function withStatus(respond: Responder, status = STATUS): Responder {
+  return (path, init) => path === "/status" ? json(status) : respond(path, init);
 }
 
 /**

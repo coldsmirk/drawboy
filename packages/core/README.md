@@ -43,11 +43,17 @@ stream, since it was opened mid-reply or the stream broke.
   | `"sent"` | in the conversation |
   | `"queued"` | in `state.queue`, until the running turn ends |
   | `"failed"` | in the draft again: they never landed |
-  | `"refused"` | still the caller's: there was nothing to say, or the view cannot send now |
+  | `"refused"` | still the caller's: there was nothing to say, the view cannot send now, or the server would not take it |
 
 - **The draft is the client's** (`state.draft`, `setDraft`), so what the user typed outlives the view
   that drew it. Whatever comes back — a send that never landed, the queue a stop withdrew — goes into
   it, ahead of what was typed since. A host that puts words in the box writes them there.
+- **What the server would refuse is not sent.** `draftObstacle(state)` says why the draft cannot go, as a
+  `code` with its figures: `message_too_long`, `too_many_images`, `image_too_large`,
+  `images_unsupported` or, for words that would decline an approval, `answer_too_long`. `submitDraft()`
+  and `askAgain()` hold to it, reading the status first where it has not been read; `send()` holds to
+  the same (`messageObstacle(state, message)`) by the status as you have read it, so read it before you
+  send. `answerObstacle(state, answer)` says it of an answer to a card.
 - **`submitDraft()`** is what Enter does: it sends the draft or, where the draft is words alone and an
   approval waits, declines the approval with them for its reason.
 - **`answerInteraction(id, answer)`** answers the card `id` names and no other: `"landed"`, `"stale"`

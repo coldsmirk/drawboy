@@ -1,14 +1,17 @@
 // What becomes of a message the user sends.
 
-import type { AssistantClient, AssistantClientState, SendOptions, SendOutcome } from "../client";
+import type { AssistantClient, AssistantClientState, Draft, SendOptions, SendOutcome } from "../client";
+import type { DraftAnswer } from "../obstacle";
 import type { Cards } from "./cards";
 import type { Drafts } from "./draft";
+import type { Errors } from "./errors";
 import type { Queue } from "./queue";
+import type { Status } from "./status";
 import type { Store } from "./store";
 import type { Landing, Turns } from "./turn";
 
-import { currentModel, waitingApproval } from "../client";
-import { sentAs } from "../reducer";
+import { currentModel } from "../client";
+import { canSend, draftAnswer, draftObstacle, messageObstacle, repeatableQuestion } from "../obstacle";
 
 export interface Sending extends Pick<AssistantClient, "askAgain" | "send" | "submitDraft"> {
   /**
@@ -19,6 +22,8 @@ export interface Sending extends Pick<AssistantClient, "askAgain" | "send" | "su
 
 export interface SendingParts {
   store: Store;
+  errors: Errors;
+  status: Status;
   turns: Turns;
   queue: Queue;
   cards: Cards;
@@ -33,21 +38,26 @@ function addressed(state: AssistantClientState, options: SendOptions): SendOptio
   return model === undefined ? options : { ...options, model };
 }
 
-// Whether a message cannot go out from this view, whatever it says.
-function closed({
-  loadingSession,
-  compactingSession,
-  sessionId
-}: AssistantClientState): boolean {
-  return loadingSession || (compactingSession !== null && compactingSession === sessionId);
-}
-
 function isEmpty(text: string, { attachments = [] }: SendOptions): boolean {
   return text.trim() === "" && attachments.length === 0;
 }
 
+// What the draft is as it goes: the answer to the approval that waits, or a message; `null` where it
+// cannot go.
+function submissionOf(state: AssistantClientState, model: string | undefined): Draft | DraftAnswer | null {
+  const { draft } = state;
+
+  if (isEmpty(draft.text, draft) || draftObstacle(state, model) !== null) {
+    return null;
+  }
+
+  return draftAnswer(state) ?? (canSend(state) ? draft : null);
+}
+
 export function createSending({
   store,
+  errors,
+  status,
   turns,
   queue,
   cards,
@@ -68,10 +78,15 @@ export function createSending({
     }
   }
 
+  function unread(): boolean {
+    return store.getState().assistant === null;
+  }
+
   async function send(text: string, options: SendOptions = {}): Promise<SendOutcome> {
     const state = store.getState();
+    const { attachments = [], model } = options;
 
-    if (isEmpty(text, options) || closed(state)) {
+    if (isEmpty(text, options) || !canSend(state) || messageObstacle(state, { text, attachments }, model) !== null) {
       return "refused";
     }
 
@@ -87,17 +102,18 @@ export function createSending({
     return await start(words, going);
   }
 
-  // Decline the approval `id` with the draft's words, which go back into it where they do not land.
-  async function decline(id: string): Promise<"answered" | "failed"> {
-    const words = drafts.take();
+  // The server says what it takes: it is asked before what a user wrote goes out, where it has not
+  // been. Resolves whether it said.
+  async function readLimits(): Promise<boolean> {
+    try {
+      await status.load();
 
-    if (await cards.answer(id, { approved: false, reason: words.text.trim() }) === "landed") {
-      return "answered";
+      return true;
+    } catch (error) {
+      errors.fail("send_rejected", error);
+
+      return false;
     }
-
-    drafts.giveBack([words]);
-
-    return "failed";
   }
 
   return {
@@ -105,33 +121,44 @@ export function createSending({
     send,
 
     submitDraft: async (options = {}) => {
-      const state = store.getState();
-      const { text, attachments } = state.draft;
-      const approval = attachments.length === 0 && text.trim() !== "" ? waitingApproval(state) : null;
-
-      if (approval !== null) {
-        return await decline(approval.id);
-      }
-
-      if (isEmpty(text, { attachments }) || closed(state)) {
+      if (submissionOf(store.getState(), options.model) === null || (unread() && !await readLimits())) {
         return "refused";
       }
 
-      drafts.take();
+      const submission = submissionOf(store.getState(), options.model);
 
-      return await send(text, { ...options, attachments });
+      if (submission === null) {
+        return "refused";
+      }
+
+      const written = drafts.take();
+
+      if ("answer" in submission) {
+        const outcome = await cards.answer(submission.id, submission.answer);
+
+        if (outcome !== "landed") {
+          drafts.giveBack([written]);
+
+          return "failed";
+        }
+
+        return "answered";
+      }
+
+      return await send(written.text, { ...options, attachments: written.attachments });
     },
 
     askAgain: async (options = {}) => {
-      const state = store.getState();
-      const question = state.messages.findLast(message => message.role === "user");
-      const sent = question === undefined ? null : sentAs(question);
-
-      if (sent === null || state.status !== "idle" || closed(state)) {
+      if (repeatableQuestion(store.getState(), options.model) === null || (unread() && !await readLimits())) {
         return "refused";
       }
 
-      return await start(sent.text, addressed(state, { ...options, attachments: sent.attachments }));
+      const state = store.getState();
+      const question = repeatableQuestion(state, options.model);
+
+      return question === null
+        ? "refused"
+        : await start(question.text, addressed(state, { ...options, attachments: question.attachments }));
     }
   };
 }

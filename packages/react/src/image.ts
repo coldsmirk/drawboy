@@ -1,10 +1,10 @@
-// Client-side image intake: accept png/jpeg/webp/gif, downscale oversized bitmaps on a canvas
-// before base64-encoding (the server's per-image ceiling, `limits.max_attachment_bytes`, is for
-// clients that don't).
+// Client-side image intake: whatever image the browser reads becomes one the server takes — its type
+// told by its bytes, since the server judges by them and a file's name may lie — and an oversized one
+// is downscaled before it is sent.
 
 import type { ChatAttachment } from "@coldsmirk/drawboy-core";
 
-import { attachmentFromDataUrl } from "@coldsmirk/drawboy-core";
+import { attachmentDataUrl, attachmentFromDataUrl, attachmentType } from "@coldsmirk/drawboy-core";
 
 export const SUPPORTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
@@ -68,34 +68,24 @@ function decoded(dataUrl: string): Promise<HTMLImageElement> {
   });
 }
 
-// The image at the edge an attachment keeps; `original` where it already fits.
-function downscaled(image: HTMLImageElement, type: string, original: string): string {
-  const longest = Math.max(image.naturalWidth, image.naturalHeight);
+// The image drawn anew, its longest edge within the cap.
+function redrawn(image: HTMLImageElement, type: string): string {
+  const scale = Math.min(1, MAX_EDGE / Math.max(image.naturalWidth, image.naturalHeight));
   const canvas = document.createElement("canvas");
-  const context = longest > MAX_EDGE ? canvas.getContext("2d") : null;
+  const context = canvas.getContext("2d");
 
   if (context === null) {
-    return original;
+    throw new Error("this environment cannot draw images");
   }
-
-  const scale = MAX_EDGE / longest;
 
   canvas.width = Math.round(image.naturalWidth * scale);
   canvas.height = Math.round(image.naturalHeight * scale);
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
-  // JPEG for photographs' size, unless transparency may matter.
-  return canvas.toDataURL(type === "image/png" ? "image/png" : "image/jpeg", 0.9);
+  return canvas.toDataURL(type, 0.9);
 }
 
-/**
- * An image file as a draft holds it, downscaled where its longest edge exceeds the cap. A GIF is
- * taken as it is (encoding it again drops the animation). Rejects where the file is no image the
- * browser reads.
- */
-export async function fileToImageAttachment(file: File): Promise<ChatAttachment> {
-  const original = await readAsDataUrl(file);
-  const dataUrl = file.type === "image/gif" ? original : downscaled(await decoded(original), file.type, original);
+function attachmentOf(dataUrl: string): ChatAttachment {
   const attachment = attachmentFromDataUrl(dataUrl);
 
   if (attachment === null) {
@@ -106,10 +96,24 @@ export async function fileToImageAttachment(file: File): Promise<ChatAttachment>
 }
 
 /**
- * An attachment's decoded size, in bytes: what `limits.max_attachment_bytes` is held against.
+ * An image file as a draft holds it, downscaled where its longest edge exceeds the cap. A GIF is
+ * taken as it is (encoding it again drops the animation), and an image of a type the server does not
+ * take is encoded anew. Rejects where the file is no image the browser reads.
  */
-export function attachmentBytes({ data }: ChatAttachment): number {
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+export async function fileToImageAttachment(file: File): Promise<ChatAttachment> {
+  const original = attachmentOf(await readAsDataUrl(file));
+  const type = attachmentType(original);
 
-  return Math.floor((data.length * 3) / 4) - padding;
+  if (type === "image/gif") {
+    return { ...original, media_type: type };
+  }
+
+  const image = await decoded(attachmentDataUrl(original));
+
+  if (type !== null && Math.max(image.naturalWidth, image.naturalHeight) <= MAX_EDGE) {
+    return { ...original, media_type: type };
+  }
+
+  // JPEG for photographs' size, unless transparency may matter.
+  return attachmentOf(redrawn(image, type === "image/png" ? "image/png" : "image/jpeg"));
 }

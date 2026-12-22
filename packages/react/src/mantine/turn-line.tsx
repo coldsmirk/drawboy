@@ -3,6 +3,7 @@
 
 import type { AssistantClientState, AssistantPart, NoticeCode, TurnErrorCode } from "@coldsmirk/drawboy-core";
 
+import { repeatableQuestion } from "@coldsmirk/drawboy-core";
 import { Button } from "@mantine/core";
 import clsx from "clsx";
 
@@ -23,20 +24,20 @@ const COMMIT_PENDING: TurnErrorCode = "commit_pending";
 
 /**
  * Whether the conversation's latest question can be asked again from `part`, its latest word: the
- * view is idle, with an assistant to ask, and every call the turn made is known to have ended —
- * where one is not, asking twice may do twice.
+ * client would send it, there is an assistant to ask, and every call the turn made is known to have
+ * ended — where one is not, asking twice may do twice.
  */
 function canAskAgain(state: AssistantClientState, part: TurnLinePart): boolean {
   const { messages } = state;
   const last = messages.at(-1);
 
-  return state.status === "idle"
-    && state.assistant?.enabled !== false
+  return state.assistant?.enabled !== false
     && last?.role === "assistant"
     && last.parts.at(-1) === part
     && messages
       .slice(messages.findLastIndex(message => message.role === "user") + 1)
-      .every(message => message.role !== "assistant" || message.parts.every(each => each.type !== "tool" || each.state !== "output_unknown"));
+      .every(message => message.role !== "assistant" || message.parts.every(each => each.type !== "tool" || each.state !== "output_unknown"))
+      && repeatableQuestion(state) !== null;
 }
 
 type TurnLinePart = Extract<AssistantPart, { type: "error" | "notice" }>;

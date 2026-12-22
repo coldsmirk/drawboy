@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import errorFixture from "../../../../protocol/fixtures/rest/error.json";
 import messageFixture from "../../../../protocol/fixtures/rest/message.json";
+import { draftObstacle, repeatableQuestion } from "../obstacle";
 import { TransportError } from "../transport";
 import {
   chats,
@@ -19,15 +20,18 @@ import {
   messageIdOf,
   NEVER,
   notFound,
+  READER,
   recordedTurn,
   recordOf,
   refusal,
   SESSION,
   sse,
+  STATUS,
   storedSession,
   TURN_START,
   until,
-  userSaid
+  userSaid,
+  withStatus
 } from "./testing";
 
 const IMAGE = { media_type: "image/png", data: "iVBORw0KGgo=" };
@@ -357,8 +361,9 @@ describe("the queue", () => {
 
 describe("submitDraft", () => {
   it("sends the draft with what the host gives the turn, and leaves it empty", async () => {
-    const { client, calls } = clientOf(() => sse(recordedTurn.frames));
+    const { client, calls } = clientOf(withStatus(() => sse(recordedTurn.frames)));
 
+    client.selectModel(READER);
     client.setDraft({ text: "  what is this? ", attachments: [IMAGE] });
     expect(await client.submitDraft({ context: { page: "notes" } })).toBe("sent");
 
@@ -381,7 +386,103 @@ describe("submitDraft", () => {
   });
 });
 
+describe("what the server would refuse", () => {
+  const limits = {
+    ...STATUS.limits,
+    max_message_chars: 10,
+    max_attachments: 2
+  };
+
+  it("stays in the draft, though a stop withdrew more than one message carries", async () => {
+    const live = controlledStream();
+    const {
+      client,
+      calls,
+      codes
+    } = clientOf(withStatus(path => path.endsWith("/cancel") ? json({ status: "requested" }) : live.response, { ...STATUS, limits }));
+
+    await client.refreshStatus();
+    client.selectModel(READER);
+    void client.send("go");
+    live.push(TURN_START);
+    await until(() => client.getState().status === "streaming");
+    expect(await client.send("these", { attachments: [IMAGE, IMAGE] })).toBe("queued");
+    client.setDraft({ text: "too", attachments: [IMAGE] });
+    void client.cancel();
+    live.push(FINISH);
+    await until(() => client.getState().status === "idle");
+
+    const draft = { text: "these\ntoo", attachments: [IMAGE, IMAGE, IMAGE] };
+
+    expect(client.getState().draft).toEqual(draft);
+    expect(draftObstacle(client.getState())).toEqual({
+      code: "too_many_images",
+      images: 3,
+      max: 2
+    });
+    expect(await client.submitDraft()).toBe("refused");
+    expect(client.getState().draft).toEqual(draft);
+    expect(chats(calls)).toHaveLength(1);
+    expect(codes()).toEqual([]);
+  });
+
+  it("stays the caller's", async () => {
+    const { client, calls } = clientOf(withStatus(() => NEVER, { ...STATUS, limits }));
+
+    await client.refreshStatus();
+    expect(await client.send("far too many words")).toBe("refused");
+    expect(await client.send("this", { attachments: [IMAGE] })).toBe("refused");
+    expect(chats(calls)).toEqual([]);
+    // The model a message names is the one it is judged by.
+    void client.send("this", { attachments: [IMAGE], model: READER });
+    expect(client.getState().status).toBe("sending");
+  });
+
+  it("is known before a draft goes, though nobody read the status", async () => {
+    const { client, paths } = clientOf(withStatus(() => sse(recordedTurn.frames), { ...STATUS, limits }));
+
+    client.setDraft(words("far too many words"));
+    expect(await client.submitDraft()).toBe("refused");
+    client.setDraft(words("few words"));
+    expect(await client.submitDraft()).toBe("sent");
+    expect(paths()).toEqual(["/status", "/chat"]);
+  });
+
+  it("leaves the draft, and says so, where the server does not say what it takes", async () => {
+    const {
+      client,
+      calls,
+      errors
+    } = clientOf(() => gatewayError());
+
+    client.setDraft(words("hello"));
+    expect(await client.submitDraft()).toBe("refused");
+    expect(client.getState()).toMatchObject({
+      draft: words("hello"),
+      status: "idle",
+      error: { code: "send_rejected" }
+    });
+    expect(errors[0]?.cause).toBeInstanceOf(TransportError);
+    expect(chats(calls)).toEqual([]);
+  });
+});
+
 describe("askAgain", () => {
+  it("refuses a question with images once a model that reads none is picked", async () => {
+    const { client, calls } = clientOf(withStatus(() => sse(recordedTurn.frames)));
+
+    client.selectModel(READER);
+    await client.send("what is this?", { attachments: [IMAGE] });
+    await until(() => client.getState().status === "idle");
+    await client.refreshStatus();
+    expect(repeatableQuestion(client.getState())).toEqual({ text: "what is this?", attachments: [IMAGE] });
+
+    client.selectModel(null);
+    expect(repeatableQuestion(client.getState())).toBeNull();
+    expect(await client.askAgain()).toBe("refused");
+    expect(chats(calls)).toHaveLength(1);
+  });
+
   it("asks the latest question again, its images with it, under the record of the first", async () => {
     const failed: Frame[] = [
       TURN_START,
@@ -392,12 +493,12 @@ describe("askAgain", () => {
       },
       { type: "finish", reason: "error" }
     ];
-    const { client, calls } = clientOf(() => sse(failed));
+    const { client, calls } = clientOf(withStatus(() => sse(failed)));
 
     expect(await client.askAgain()).toBe("refused");
     await client.send("what is this?", { attachments: [IMAGE] });
     await until(() => client.getState().status === "idle");
-    expect(await client.askAgain({ context: { page: "notes" }, model: "deepseek/deepseek-v4-pro" })).toBe("sent");
+    expect(await client.askAgain({ context: { page: "notes" }, model: READER })).toBe("sent");
     await until(() => client.getState().status === "idle");
 
     const [first, second] = chats(calls);
@@ -407,7 +508,7 @@ describe("askAgain", () => {
       message: "what is this?",
       attachments: [IMAGE],
       context: { page: "notes" },
-      model: "deepseek/deepseek-v4-pro"
+      model: READER
     });
     expect(second?.message_id).not.toBe(first?.message_id);
     expect(client.getState().messages.map(message => message.role)).toEqual(["user", "assistant", "user", "assistant"]);

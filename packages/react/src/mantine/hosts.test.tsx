@@ -310,7 +310,7 @@ function PlainPanel() {
       }}
     >
       {messages.map((message, index) => message.role === "assistant" ? <PlainMessage key={index} message={message} /> : null)}
-      <input aria-label="Message" value={text} onChange={event => client.setDraft({ text: event.target.value, attachments: [] })} />
+      <input aria-label="Message" value={text} onChange={event => client.setDraft(draft => { return { ...draft, text: event.target.value }; })} />
       <button type="submit">Send</button>
     </form>
   );
@@ -368,7 +368,11 @@ describe("a view without React", () => {
       log.textContent = messages.map(message => messageText(message)).join("");
       box.value = draft.text;
     });
-    box.addEventListener("input", () => client.setDraft({ text: box.value, attachments: [] }));
+    box.addEventListener("input", () => {
+      client.setDraft(draft => {
+        return { ...draft, text: box.value };
+      });
+    });
     box.addEventListener("keydown", event => {
       if (event.key === "Enter") {
         void client.submitDraft();
@@ -377,6 +381,7 @@ describe("a view without React", () => {
 
     fireEvent.input(box, { target: { value: "Hello" } });
     fireEvent.keyDown(box, { key: "Enter" });
+    await vi.waitFor(() => expect(client.getState().status).toBe("streaming"));
     await host.say(...prose("Hello yourself."));
 
     expect(log).toHaveTextContent("Hello yourself.");

@@ -171,8 +171,9 @@ export interface AssistantClientState {
 /**
  * Where a message's words are. `"sent"`: in the conversation. `"queued"`: in the queue, until the
  * running turn ends. `"failed"`: back in the draft, never having landed. `"refused"`: still the
- * caller's — there was nothing to say, or the view cannot send now (it is loading a conversation,
- * or a compaction holds the one it shows).
+ * caller's — there was nothing to say, the view cannot send now ({@link canSend}), something the
+ * server would refuse is in the way ({@link messageObstacle}, {@link draftObstacle}), or what the
+ * server takes could not be read (`state.error` says so).
  */
 export type SendOutcome = "sent" | "queued" | "failed" | "refused";
 
@@ -229,18 +230,20 @@ export interface AssistantClient {
   /**
    * Send a message, or queue it behind the running turn. Never answers a card, and neither reads
    * nor clears the draft. Resolves as the message has landed or has not: its turn's end is
-   * `state.status`.
+   * `state.status`. Held to {@link messageObstacle}, by the status as it has been read.
    */
   send: (text: string, options?: SendOptions) => Promise<SendOutcome>;
   /**
    * What Enter does: send the draft or, while an approval waits and the draft is words alone,
    * decline the approval with them for its reason ({@link waitingApproval}) — `"answered"`, the
-   * running turn reading them.
+   * running turn reading them. A draft something is in the way of ({@link draftObstacle}) is
+   * `"refused"`, and stays as it is; the server's status is read first where it has not been.
    */
   submitDraft: (options?: TurnOptions) => Promise<SendOutcome | "answered">;
   /**
    * Ask the conversation's latest question again, its images with it, as a message of its own
-   * under the record of the first: what a turn that failed offers. Refused while a turn runs.
+   * under the record of the first: what a turn that failed offers. `"refused"` where there is none
+   * to ask now ({@link repeatableQuestion}); the server's status is read first where it has not been.
    */
   askAgain: (options?: TurnOptions) => Promise<Exclude<SendOutcome, "queued">>;
   /**

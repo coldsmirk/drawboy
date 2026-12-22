@@ -3,15 +3,12 @@
 
 import type { ChatAttachment } from "@coldsmirk/drawboy-core";
 
-import { currentModel } from "@coldsmirk/drawboy-core";
+import { currentModel, messageObstacle } from "@coldsmirk/drawboy-core";
 import { useState } from "react";
 
 import { useAssistant, useAssistantLocale, useAssistantSelector } from "../context";
-import { attachmentBytes, fileToImageAttachment } from "../image";
-
-function megabytes(bytes: number): string {
-  return (bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "");
-}
+import { fileToImageAttachment } from "../image";
+import { obstacleWords } from "../words";
 
 export interface ImageIntake {
   /**
@@ -28,25 +25,28 @@ export interface ImageIntake {
 
 export function useImageIntake(): ImageIntake {
   const client = useAssistant();
-  const { composerHints: hints } = useAssistantLocale();
+  const locale = useAssistantLocale();
   const vision = useAssistantSelector(state => currentModel(state)?.vision ?? false);
-  const limits = useAssistantSelector(state => state.assistant?.limits ?? null);
   const [refusal, setRefusal] = useState<string | null>(null);
 
-  // What of `images` the server takes beside those the draft holds already, and why not the rest.
-  function admitted(images: ChatAttachment[], held: number): { taken: ChatAttachment[]; why: string | null } {
-    if (limits === null) {
-      return { taken: images, why: null };
+  // What of `images` can go with those the draft holds, and why not the rest. Judged by the state as
+  // it is now: another intake may have added to the draft while these were read.
+  function admitted(images: ChatAttachment[]): { taken: ChatAttachment[]; why: string | null } {
+    const state = client.getState();
+    const taken: ChatAttachment[] = [];
+    let why: string | null = null;
+
+    for (const image of images) {
+      const obstacle = messageObstacle(state, { text: "", attachments: [...state.draft.attachments, ...taken, image] });
+
+      if (obstacle === null) {
+        taken.push(image);
+      } else {
+        why ??= obstacleWords(obstacle, locale);
+      }
     }
 
-    const fitting = images.filter(image => attachmentBytes(image) <= limits.max_attachment_bytes);
-    const taken = fitting.slice(0, Math.max(0, limits.max_attachments - held));
-
-    if (fitting.length < images.length) {
-      return { taken, why: hints.imageTooLarge(megabytes(limits.max_attachment_bytes)) };
-    }
-
-    return { taken, why: taken.length < fitting.length ? hints.tooManyImages(limits.max_attachments) : null };
+    return { taken, why };
   }
 
   async function add(files: File[]): Promise<void> {
@@ -54,18 +54,18 @@ export function useImageIntake(): ImageIntake {
       return;
     }
 
-    if (!vision) {
-      setRefusal(hints.imagesUnsupported);
+    // Known before a file is read; what is not known yet is judged as the draft is sent.
+    if (currentModel(client.getState())?.vision === false) {
+      setRefusal(locale.composerHints.imagesUnsupported);
 
       return;
     }
 
     const read = await Promise.allSettled(files.map(file => fileToImageAttachment(file)));
     const images = read.filter(result => result.status === "fulfilled").map(result => result.value);
-    // Counted against the draft as it is now: another intake may have added to it meanwhile.
-    const { taken, why } = admitted(images, client.getState().draft.attachments.length);
+    const { taken, why } = admitted(images);
 
-    setRefusal(images.length < files.length ? hints.imageUnreadable : why);
+    setRefusal(images.length < files.length ? locale.composerHints.imageUnreadable : why);
     client.setDraft(draft => {
       return { ...draft, attachments: [...draft.attachments, ...taken] };
     });

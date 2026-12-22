@@ -1,7 +1,7 @@
 export type { AdminClient } from "./admin";
 
 export { createAdminClient } from "./admin";
-export { attachmentDataUrl, attachmentFromDataUrl } from "./attachments";
+export { attachmentBytes, attachmentDataUrl, attachmentFromDataUrl, attachmentType } from "./attachments";
 export type {
   AnswerOutcome,
   AssistantClient,
@@ -21,6 +21,9 @@ export type {
 
 export { currentModel, waitingApproval } from "./client";
 export { createAssistantClient } from "./client/create-assistant-client";
+export { answerBytes } from "./interactions";
+export type { AnswerObstacle, MessageObstacle } from "./obstacle";
+export { answerObstacle, canSend, draftObstacle, messageObstacle, repeatableQuestion } from "./obstacle";
 export type {
   AbortReason,
   Answer,

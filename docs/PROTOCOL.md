@@ -518,6 +518,10 @@ The runtime's `Limits` (host-configurable), served by `GET /status`:
 | bytes of one interaction answer | 6 000 |
 | sessions per list page | 200 |
 
+A client holds what its user writes to these before it sends it: the refusal of one that does not is
+`invalid_request`, whose message is for whoever debugs the client. It reads `GET /status` first, and
+takes an image's type from its bytes, since the server does.
+
 `POST /chat` accepts a body up to what those limits admit (every attachment at its ceiling,
 base64-encoded); every other route accepts 64 KiB.
 

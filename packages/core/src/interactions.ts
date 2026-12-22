@@ -31,3 +31,10 @@ export function sameAnswer(one: InteractionAnswer, other: InteractionAnswer): bo
 export function answerOf(call: ToolPart, id: string): InteractionAnswer | undefined {
   return call.interactions?.find(card => card.id === id)?.answer;
 }
+
+/**
+ * An answer's size as the server measures it: its JSON, in UTF-8 bytes.
+ */
+export function answerBytes(answer: InteractionAnswer): number {
+  return new TextEncoder().encode(JSON.stringify(answer)).length;
+}

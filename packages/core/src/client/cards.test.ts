@@ -16,6 +16,7 @@ import {
   inputOf,
   json,
   QUESTION,
+  READER,
   recordedCall,
   recordOf,
   refusal,
@@ -24,8 +25,8 @@ import {
   storedSession,
   TURN_START,
   until,
-  userSaid
-
+  userSaid,
+  withStatus
 } from "./testing";
 
 const APPROVED: InteractionAnswer = { approved: true };
@@ -42,13 +43,13 @@ function brokenOff(): never {
 // back from `record`.
 async function parked(responses: Array<(live: LiveStream) => Response>, record: () => Response = () => json(storedSession)) {
   const live = controlledStream();
-  const wired = clientOf(path => {
+  const wired = clientOf(withStatus(path => {
     if (path.includes("/interactions/")) {
       return (responses.length > 1 ? responses.shift()! : responses[0]!)(live);
     }
 
     return path.startsWith("/sessions/") ? record() : live.response;
-  }, {}, { reconcilePauseMs: 5 });
+  }), {}, { reconcilePauseMs: 5 });
   const { client, calls } = wired;
 
   void client.send("save it");
@@ -294,6 +295,7 @@ describe("a message while an approval waits", () => {
   it("queues as the submitted draft where it has images, which no answer carries", async () => {
     const { client, answers } = await parked([delivered]);
 
+    client.selectModel(READER);
     client.setDraft({ text: "like this", attachments: [{ media_type: "image/png", data: "iVBORw0KGgo=" }] });
     expect(await client.submitDraft()).toBe("queued");
     expect(answers()).toEqual([]);
