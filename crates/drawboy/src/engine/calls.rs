@@ -468,19 +468,21 @@ impl Turn {
         )
     }
 
-    /// A callable tool by name: the core, or a loaded group's.
-    fn lookup(&self, name: &str) -> Option<&RegisteredTool> {
+    /// The tools the model can call now, in a stable order: the core, then each loaded group's.
+    pub(super) fn callable(&self) -> impl Iterator<Item = &RegisteredTool> {
+        let loaded = self
+            .tools
+            .groups
+            .iter()
+            .filter(|group| self.active_groups.contains(&group.id));
         self.tools
             .tools
             .iter()
-            .chain(
-                self.tools
-                    .groups
-                    .iter()
-                    .filter(|group| self.active_groups.contains(&group.id))
-                    .flat_map(|group| group.tools.iter()),
-            )
-            .find(|tool| tool.name == name)
+            .chain(loaded.flat_map(|group| &group.tools))
+    }
+
+    fn lookup(&self, name: &str) -> Option<&RegisteredTool> {
+        self.callable().find(|tool| tool.name == name)
     }
 
     /// The error value for a call to a tool that is not callable: which group to load, or which
@@ -500,19 +502,7 @@ impl Turn {
                 ),
             });
         }
-        let mut available: Vec<&str> = self
-            .tools
-            .tools
-            .iter()
-            .chain(
-                self.tools
-                    .groups
-                    .iter()
-                    .filter(|group| self.active_groups.contains(&group.id))
-                    .flat_map(|group| group.tools.iter()),
-            )
-            .map(|tool| tool.name.as_str())
-            .collect();
+        let mut available: Vec<&str> = self.callable().map(|tool| tool.name.as_str()).collect();
         if !self.tools.groups.is_empty() {
             available.push(LOAD_TOOL_GROUP);
         }

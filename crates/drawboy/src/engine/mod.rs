@@ -494,20 +494,11 @@ impl Turn {
         entries
     }
 
-    /// The tools the model may call this round: the core, the loaded groups' tools, and the group
-    /// loader when groups exist — in a stable order.
+    /// What the model is told it may call this round: every callable tool, and the group loader when
+    /// groups exist.
     fn tool_definitions(&self) -> Vec<ToolDefinition> {
         let mut definitions: Vec<ToolDefinition> = self
-            .tools
-            .tools
-            .iter()
-            .chain(
-                self.tools
-                    .groups
-                    .iter()
-                    .filter(|group| self.active_groups.contains(&group.id))
-                    .flat_map(|group| group.tools.iter()),
-            )
+            .callable()
             .map(|tool| {
                 ToolDefinition::new(
                     ToolName::new(&tool.name).expect("a ToolSet leaves out a tool with no name"),
