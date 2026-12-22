@@ -1,6 +1,6 @@
 {
   "name": "drawboy",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Embeddable AI-assistant framework: an owned tool loop over rig transports, a framework-agnostic host runtime, axum and Postgres adapters, and a Mantine chat UI.",
   "license": "MIT",
