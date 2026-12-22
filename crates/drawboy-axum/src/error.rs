@@ -159,7 +159,6 @@ impl From<AnswerError> for ApiError {
                 "stale_interaction",
                 "no card with this id is waiting (answered already, or its turn ended)",
             ),
-            AnswerError::KindMismatch => Self::invalid("the answer is for the other kind of card"),
             AnswerError::Invalid(message) => Self::invalid(message),
             AnswerError::Store(error) => error.into(),
         }

@@ -27,7 +27,7 @@
     },
     {
       "code": "truncated",
-      "message": "The model's reply was cut off by the connection. Please try again.",
+      "message": "the connection cut the model's reply off",
       "type": "error"
     },
     {
@@ -62,7 +62,7 @@
         },
         {
           "code": "truncated",
-          "message": "The model's reply was cut off by the connection. Please try again.",
+          "message": "the connection cut the model's reply off",
           "type": "error"
         }
       ],

@@ -13,7 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use drawboy::{
-    FoldRecord, MemoryKind, MemoryScope, MemorySettings, Occupancy, ParkedInteraction, StoredEntry,
+    FoldRecord, Interaction, MemoryKind, MemoryScope, MemorySettings, Occupancy, StoredEntry,
 };
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -33,7 +33,7 @@ use crate::store::{
 struct Session {
     id: String,
     owner: Principal,
-    title: String,
+    title: Option<String>,
     occupancy: Option<Occupancy>,
     active_groups: Vec<String>,
     token: Option<Uuid>,
@@ -42,7 +42,7 @@ struct Session {
     last_message_id: Option<String>,
     last_turn_token: Option<Uuid>,
     cancel_requested: bool,
-    parked: Option<ParkedInteraction>,
+    parked: Option<Interaction>,
     entries: Vec<StoredEntry>,
     folds: Vec<FoldRow>,
     created_at: DateTime<Utc>,
@@ -228,7 +228,7 @@ impl SessionStore for InMemorySessionStore {
     async fn park(
         &self,
         lease: &Lease,
-        interaction: Option<&ParkedInteraction>,
+        interaction: Option<&Interaction>,
     ) -> Result<LeaseStatus, StoreError> {
         let mut sessions = self.lock();
         let Some(session) = sessions.get_mut(&lease.session_id) else {
@@ -378,10 +378,10 @@ impl SessionStore for InMemorySessionStore {
             .filter(|session| session.owner == *owner)
             .filter_map(|session| {
                 let memo = session.memo();
-                let found = session.title.to_lowercase().contains(&needle)
-                    || memo
-                        .as_deref()
-                        .is_some_and(|memo| memo.to_lowercase().contains(&needle));
+                let found = [session.title.as_deref(), memo.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| text.to_lowercase().contains(&needle));
                 found.then(|| SessionSearchHit {
                     id: session.id.clone(),
                     title: session.title.clone(),

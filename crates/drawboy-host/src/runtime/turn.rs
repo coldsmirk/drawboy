@@ -15,10 +15,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::Utc;
 use drawboy::{
-    AbortReason, AssistantConfig, AssistantEntry, Entry, FinishReason, FoldRecord, Frame,
-    FrameSink, History, ImageType, InterruptReason, Lexicon, Occupancy, Origin, RequestUsage,
-    RoundEnd, StoredEntry, Transport, TurnCancel, TurnChannels, TurnEnd, TurnRequest, UserContent,
-    UserEntry, decode_entries, derive_title, encode_entries, run_turn,
+    AbortReason, AssistantConfig, AssistantEntry, CommitFailure, Entry, FinishReason, FoldRecord,
+    Frame, FrameSink, History, ImageType, InterruptReason, Occupancy, Origin, RequestUsage,
+    RoundEnd, StoredEntry, Transport, TurnCancel, TurnChannels, TurnEnd, TurnErrorCode,
+    TurnRequest, UserContent, UserEntry, decode_entries, derive_title, encode_entries, run_turn,
 };
 use futures::FutureExt;
 use serde_json::Value;
@@ -131,8 +131,6 @@ struct Prepared {
     text: String,
     context: Option<Value>,
     host_context: HostContext,
-    /// The words the turn is answered in, as the host chose them for its request.
-    lexicon: Lexicon,
 }
 
 pub(crate) async fn start(
@@ -153,8 +151,7 @@ pub(crate) async fn start(
             Unchosen::Off => TurnRefusal::NotConfigured,
             Unchosen::NotOffered(id) => TurnRefusal::ModelUnavailable(id),
         })?;
-    let lexicon = inner.host.lexicon(&request.host_context);
-    let prepared = prepare(request, &config, &inner.limits, lexicon)?;
+    let prepared = prepare(request, &config, &inner.limits)?;
     let transport = Transport::connect(&config, &inner.http);
     let (sender, receiver) = mpsc::channel(FRAME_BUFFER);
     let (ready, handshake) = oneshot::channel();
@@ -177,7 +174,6 @@ fn prepare(
     request: ChatRequest,
     config: &AssistantConfig,
     limits: &Limits,
-    lexicon: Lexicon,
 ) -> Result<Prepared, TurnRefusal> {
     let invalid = |message: String| TurnRefusal::Invalid(message);
     let text = request.message.trim().to_owned();
@@ -268,7 +264,6 @@ fn prepare(
         text,
         context: request.context,
         host_context: request.host_context,
-        lexicon,
     })
 }
 
@@ -597,7 +592,6 @@ impl TurnTask {
                 active_groups: start.meta.active_groups.clone(),
                 policy: inner.policy,
                 directives: inner.directives.clone(),
-                lexicon: prepared.lexicon.clone(),
             },
             TurnChannels {
                 frames: frames.clone(),
@@ -627,20 +621,10 @@ impl TurnTask {
         match settled {
             Settled::Committed => {}
             Settled::Pending => {
-                let _ = frames
-                    .send(Frame::Error {
-                        code: "commit_pending".to_owned(),
-                        message: prepared.lexicon.commit_pending.clone(),
-                    })
-                    .await;
+                let _ = frames.send(commit_failure(CommitFailure::Pending)).await;
             }
             Settled::Failed => {
-                let _ = frames
-                    .send(Frame::Error {
-                        code: "commit_failed".to_owned(),
-                        message: prepared.lexicon.commit_failed.clone(),
-                    })
-                    .await;
+                let _ = frames.send(commit_failure(CommitFailure::Failed)).await;
                 reason = FinishReason::Error;
             }
             Settled::Superseded => {
@@ -657,6 +641,15 @@ impl TurnTask {
         recovery.lock().expect("recovery poisoned").finish = Some(reason);
         record_usage(&inner, &principal, &session_id, &config, &outcome.usage).await;
         let _ = frames.send(Frame::Finish { reason }).await;
+    }
+}
+
+/// The frame that says a turn's commit did not land.
+fn commit_failure(failure: CommitFailure) -> Frame {
+    let code = TurnErrorCode::Commit(failure);
+    Frame::Error {
+        code,
+        message: code.message().to_owned(),
     }
 }
 
@@ -690,7 +683,7 @@ async fn claim_or_create(
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string()),
         owner: principal.clone(),
-        title: derive_title(&prepared.text, &prepared.lexicon),
+        title: derive_title(&prepared.text),
         token,
         lease: inner.lease.duration,
         message_id: prepared.message_id.clone(),

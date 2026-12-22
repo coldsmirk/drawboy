@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use drawboy::{
-    CancelReason, Entry, JournalOutcome, ParkedInteraction, StoredEntry, TurnCancel, TurnJournal,
+    CancelReason, Entry, Interaction, JournalOutcome, StoredEntry, TurnCancel, TurnJournal,
     encode_entries,
 };
 
@@ -84,7 +84,7 @@ impl TurnJournal for StoreJournal {
         self.verdict(status, "renewal")
     }
 
-    async fn parked(&self, interaction: Option<&ParkedInteraction>) -> JournalOutcome {
+    async fn parked(&self, interaction: Option<&Interaction>) -> JournalOutcome {
         let status = with_retry(|| self.store.park(&self.lease, interaction)).await;
         self.verdict(status, "park")
     }

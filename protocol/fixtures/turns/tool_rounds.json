@@ -28,26 +28,26 @@
       "type": "reasoning_end"
     },
     {
-      "id": "call_1",
       "name": "get_note",
+      "tool_call_id": "call_1",
       "type": "tool_input_start"
     },
     {
       "delta": "{\"id\":",
-      "id": "call_1",
+      "tool_call_id": "call_1",
       "type": "tool_input_delta"
     },
     {
       "delta": "7}",
-      "id": "call_1",
+      "tool_call_id": "call_1",
       "type": "tool_input_delta"
     },
     {
-      "id": "call_1",
       "input": {
         "id": 7
       },
       "name": "get_note",
+      "tool_call_id": "call_1",
       "type": "tool_input_available"
     },
     {
@@ -60,9 +60,12 @@
       "type": "data"
     },
     {
-      "id": "call_1",
       "name": "get_note",
-      "summary": "{\"id\":7,\"title\":\"Old\"}",
+      "output": {
+        "id": 7,
+        "title": "Old"
+      },
+      "tool_call_id": "call_1",
       "type": "tool_output_available"
     },
     {
@@ -72,44 +75,53 @@
       "type": "step_start"
     },
     {
-      "id": "call_2",
       "name": "save_note",
+      "tool_call_id": "call_2",
       "type": "tool_input_start"
     },
     {
       "delta": "{\"id\":7,\"title\":\"Hello\"}",
-      "id": "call_2",
+      "tool_call_id": "call_2",
       "type": "tool_input_delta"
     },
     {
-      "id": "call_2",
       "input": {
         "id": 7,
         "title": "Hello"
       },
       "name": "save_note",
+      "tool_call_id": "call_2",
       "type": "tool_input_available"
     },
     {
-      "id": "interaction_1",
-      "kind": "approval",
-      "name": "save_note",
-      "payload": {
-        "id": 7,
-        "title": "Hello"
+      "interaction": {
+        "id": "interaction_1",
+        "input": {
+          "id": 7,
+          "title": "Hello"
+        },
+        "kind": "approval"
       },
+      "name": "save_note",
       "tool_call_id": "call_2",
       "type": "interaction_request"
     },
     {
-      "id": "interaction_1",
+      "answer": {
+        "approved": true
+      },
+      "interaction_id": "interaction_1",
       "tool_call_id": "call_2",
       "type": "interaction_resolved"
     },
     {
-      "id": "call_2",
       "name": "save_note",
-      "summary": "{\"saved\":true,\"id\":7,\"title\":\"Hello\"}",
+      "output": {
+        "id": 7,
+        "saved": true,
+        "title": "Hello"
+      },
+      "tool_call_id": "call_2",
       "type": "tool_output_available"
     },
     {
@@ -174,8 +186,11 @@
             "id": 7
           },
           "name": "get_note",
+          "output": {
+            "id": 7,
+            "title": "Old"
+          },
           "state": "output_available",
-          "summary": "{\"id\":7,\"title\":\"Old\"}",
           "tool_call_id": "call_1",
           "type": "tool"
         },
@@ -192,14 +207,30 @@
           "type": "step_start"
         },
         {
-          "asked": "approval",
           "input": {
             "id": 7,
             "title": "Hello"
           },
+          "interactions": [
+            {
+              "answer": {
+                "approved": true
+              },
+              "id": "interaction_1",
+              "input": {
+                "id": 7,
+                "title": "Hello"
+              },
+              "kind": "approval"
+            }
+          ],
           "name": "save_note",
+          "output": {
+            "id": 7,
+            "saved": true,
+            "title": "Hello"
+          },
           "state": "output_available",
-          "summary": "{\"saved\":true,\"id\":7,\"title\":\"Hello\"}",
           "tool_call_id": "call_2",
           "type": "tool"
         },

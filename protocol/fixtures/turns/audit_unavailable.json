@@ -23,29 +23,28 @@
       "type": "text_end"
     },
     {
-      "id": "call_1",
       "name": "save_note",
+      "tool_call_id": "call_1",
       "type": "tool_input_start"
     },
     {
       "delta": "{\"id\":7,\"title\":\"Hello\"}",
-      "id": "call_1",
+      "tool_call_id": "call_1",
       "type": "tool_input_delta"
     },
     {
-      "id": "call_1",
       "input": {
         "id": 7,
         "title": "Hello"
       },
       "name": "save_note",
+      "tool_call_id": "call_1",
       "type": "tool_input_available"
     },
     {
-      "id": "call_1",
       "name": "save_note",
-      "summary": "{\"error\":\"the turn ended before this call ran; it was not executed\"}",
-      "type": "tool_output_interrupted"
+      "tool_call_id": "call_1",
+      "type": "tool_not_executed"
     },
     {
       "type": "step_end"
@@ -90,8 +89,7 @@
             "title": "Hello"
           },
           "name": "save_note",
-          "state": "interrupted",
-          "summary": "{\"error\":\"the turn ended before this call ran; it was not executed\"}",
+          "state": "not_executed",
           "tool_call_id": "call_1",
           "type": "tool"
         },

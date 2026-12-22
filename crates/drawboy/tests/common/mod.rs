@@ -10,10 +10,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use drawboy::{
     AssistantConfig, CancelReason, Entry, Frame, FrameSink, History, InteractionAnswer,
-    InteractionBroker, Lexicon, NoJournal, Resolution, RetryPolicy, SharedHttpClient,
-    SummaryDirectives, Tool, ToolContext, ToolEffect, ToolSet, Transport, TurnCancel, TurnChannels,
-    TurnJournal, TurnOutcome, TurnPolicy, TurnRequest, UiMessage, UserContent, UserEntry,
-    derive_ui_messages, run_turn,
+    InteractionBroker, NoJournal, Resolution, RetryPolicy, SharedHttpClient, SummaryDirectives,
+    Tool, ToolContext, ToolEffect, ToolError, ToolOutput, ToolSet, Transport, TurnCancel,
+    TurnChannels, TurnJournal, TurnOutcome, TurnPolicy, TurnRequest, UiMessage, UserContent,
+    UserEntry, derive_ui_messages, run_turn,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -69,7 +69,6 @@ impl Recorded {
             &self.outcome.entries,
             self.first_position,
             &self.outcome.folds,
-            &Lexicon::default(),
         )
     }
 
@@ -106,7 +105,6 @@ pub async fn drive(config: &AssistantConfig, script: Script) -> Recorded {
         active_groups: Vec::new(),
         policy: script.policy,
         directives: SummaryDirectives::default(),
-        lexicon: Lexicon::default(),
     };
     let channels = TurnChannels {
         frames: FrameSink::new(sender, Duration::from_secs(5)),
@@ -122,10 +120,10 @@ pub async fn drive(config: &AssistantConfig, script: Script) -> Recorded {
     let turn = tokio::spawn(run_turn(request, channels));
     let mut cards = 0;
     while let Some(frame) = receiver.recv().await {
-        if let Frame::InteractionRequest { id, .. } = &frame {
+        if let Frame::InteractionRequest { interaction, .. } = &frame {
             if let Some(answer) = script.answers.get(cards).or(script.answers.last()) {
                 assert_eq!(
-                    broker.resolve(SESSION, id, answer.clone()),
+                    broker.resolve(SESSION, interaction.id(), answer.clone()),
                     Resolution::Delivered
                 );
             }
@@ -173,10 +171,10 @@ impl Tool for GetNote {
         ToolEffect::ReadOnly
     }
 
-    async fn call(&self, input: Value, context: &ToolContext) -> Value {
+    async fn call(&self, input: Value, context: &ToolContext) -> Result<ToolOutput, ToolError> {
         let note = json!({ "id": input["id"], "title": "Old" });
         context.emit_data("note.preview", note.clone()).await;
-        note
+        Ok(note.into())
     }
 }
 
@@ -209,8 +207,16 @@ impl Tool for SaveNote {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
-        json!({ "saved": true, "id": input["id"], "title": input["title"] })
+    /// Titles come with stray whitespace.
+    fn prepare_input(&self, mut input: Value) -> Value {
+        if let Some(Value::String(title)) = input.get_mut("title") {
+            *title = title.trim().to_owned();
+        }
+        input
+    }
+
+    async fn call(&self, input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
+        Ok(json!({ "saved": true, "id": input["id"], "title": input["title"] }).into())
     }
 }
 

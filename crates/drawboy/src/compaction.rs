@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::frame::CompactionMode;
 use crate::transcript::{
-    AssistantContent, Entry, InterruptReason, RoundEnd, ToolOutcome, ToolResultEntry, UserContent,
+    AssistantContent, Entry, InterruptReason, RoundEnd, ToolOutcome, UserContent,
 };
 
 /// The fold-record encoding written today (see [`crate::transcript::ENTRY_FORMAT`]).
@@ -147,6 +147,39 @@ impl FoldRecord {
             ));
         }
         Some(sections.join("\n\n"))
+    }
+}
+
+/// What the summarizer is told about style: a memo's language and its sections are the host's to
+/// choose, while the mechanism — one tool-less completion over a plaintext transcript, with
+/// drawboy's own framing for updates and split turns — is drawboy's.
+#[derive(Clone, Debug)]
+pub struct SummaryDirectives {
+    /// The summarizer's system prompt: instruct it to produce one standalone memo that will
+    /// replace the original history.
+    pub system_prompt: String,
+}
+
+impl Default for SummaryDirectives {
+    fn default() -> Self {
+        Self {
+            system_prompt: "You are a conversation compactor. Compress the given conversation \
+                            into one structured memo that will replace the original history and \
+                            become the assistant's only memory of it.\n\
+                            Requirements:\n\
+                            - Write in the conversation's dominant language.\n\
+                            - Use these sections: Goal; Constraints & preferences; Progress (done, \
+                            in progress, blocked); Key decisions (with rationale); Resources \
+                            touched (exact names, keys, and ids); Open issues; Latest exchange.\n\
+                            - Preserve error diagnoses and verified conclusions with their key \
+                            evidence, and pitfalls already hit.\n\
+                            - The Latest exchange section covers the most recent request and its \
+                            state at the highest resolution.\n\
+                            - Be as detailed as the content warrants, without padding.\n\
+                            - Record only what the conversation contains; never infer or \
+                            embellish."
+                .to_owned(),
+        }
     }
 }
 
@@ -429,21 +462,20 @@ fn transcript_lines(entries: &[Entry]) -> Vec<String> {
                     ));
                 }
             }
-            // The user's own words are prose, kept whole like the rest of what they said.
-            Entry::ToolResult(ToolResultEntry {
-                name,
-                words: Some(words),
-                ..
-            }) => lines.push(format!(
-                "User (declining {name}, which did not run):\n{}",
-                words.trim()
-            )),
-            Entry::ToolResult(result) => lines.push(format!(
-                "Tool result ({}, {}): {}",
-                result.name,
-                outcome_label(result.outcome),
-                clip_chars(&compact_json(&result.output), TRANSCRIPT_RESULT_CHARS)
-            )),
+            Entry::ToolResult(result) => lines.push(match result.denial_reason() {
+                // The user's own words are prose, kept whole like the rest of what they said.
+                Some(reason) => format!(
+                    "User (declining {}, which did not run):\n{}",
+                    result.name,
+                    reason.trim()
+                ),
+                None => format!(
+                    "Tool result ({}, {}): {}",
+                    result.name,
+                    outcome_label(result.outcome),
+                    clip_chars(&compact_json(&result.output), TRANSCRIPT_RESULT_CHARS)
+                ),
+            }),
         }
     }
     lines
@@ -504,7 +536,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::transcript::{AssistantEntry, Origin, ToolCallBlock, UserEntry};
+    use crate::interact::{Interaction, InteractionAnswer, Verdict};
+    use crate::transcript::{AssistantEntry, Origin, ToolCallBlock, ToolResultEntry, UserEntry};
 
     fn user(text: &str) -> Entry {
         Entry::User(UserEntry {
@@ -549,10 +582,10 @@ mod tests {
             call_id: id.into(),
             name: name.into(),
             mutating,
-            asked: None,
+            interactions: vec![],
             outcome,
             output: json!({"ok": true}),
-            words: None,
+            display: None,
             data: vec![],
         })
     }
@@ -652,10 +685,10 @@ mod tests {
                 call_id: "c1".into(),
                 name: "fetch".into(),
                 mutating: false,
-                asked: None,
+                interactions: vec![],
                 outcome: ToolOutcome::Succeeded,
                 output: json!(big),
-                words: None,
+                display: None,
                 data: vec![],
             }),
         ];
@@ -711,15 +744,20 @@ mod tests {
 
     #[test]
     fn what_the_user_said_in_declining_reaches_the_summarizer_whole() {
-        let words = "改成三天，".repeat(400);
+        let reason = "改成三天，".repeat(400);
+        let card = Interaction::approval("i1", json!({"days": 2})).answered(
+            InteractionAnswer::Approval(Verdict::Denied {
+                reason: Some(reason.clone()),
+            }),
+        );
         let declined = Entry::ToolResult(ToolResultEntry {
             call_id: "c1".into(),
             name: "save_note".into(),
             mutating: true,
-            asked: Some(crate::frame::InteractionKind::Approval),
+            interactions: vec![card],
             outcome: ToolOutcome::Denied,
-            output: json!({"error": "declined", "user_said": words}),
-            words: Some(words.clone()),
+            output: json!({"error": "declined", "reason": reason}),
+            display: None,
             data: vec![],
         });
         let folded = [
@@ -728,12 +766,12 @@ mod tests {
             declined,
         ];
         assert!(
-            words.chars().count() > TRANSCRIPT_RESULT_CHARS,
+            reason.chars().count() > TRANSCRIPT_RESULT_CHARS,
             "a tool's output this long is clipped"
         );
         let request = summary_request(None, &folded, true, 100_000);
         assert!(request.contains(&format!(
-            "User (declining save_note, which did not run):\n{words}"
+            "User (declining save_note, which did not run):\n{reason}"
         )));
         assert!(!request.contains("[truncated]"));
         assert!(extend_ledger(&[], &folded).is_empty());

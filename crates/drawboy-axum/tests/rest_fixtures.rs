@@ -12,7 +12,10 @@ use drawboy::mock::{
     check_fixture, completion, finish_chunk_with_usage, sse, start_mock, text_chunk,
     tool_call_parts,
 };
-use drawboy::{CompactionPolicy, Tool, ToolContext, ToolEffect, ToolSet, TurnPolicy, async_trait};
+use drawboy::{
+    CompactionPolicy, Tool, ToolContext, ToolEffect, ToolError, ToolOutput, ToolSet, TurnPolicy,
+    async_trait,
+};
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
 use drawboy_host::{Assistant, Host, MemoryTools, Principal, TurnContext};
 use futures::StreamExt;
@@ -109,8 +112,8 @@ impl Tool for SaveNote {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
-        json!({ "saved": true, "title": input["title"] })
+    async fn call(&self, input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
+        Ok(json!({ "saved": true, "title": input["title"] }).into())
     }
 }
 
@@ -169,7 +172,7 @@ async fn converse(
                 let url = format!(
                     "{base}/assistant/sessions/{}/interactions/{}",
                     body["session_id"].as_str().unwrap(),
-                    frame["id"].as_str().unwrap()
+                    frame["interaction"]["id"].as_str().unwrap()
                 );
                 let reply = http.post(url).json(answer).send().await.unwrap();
                 answered = Some(reply.json().await.unwrap());

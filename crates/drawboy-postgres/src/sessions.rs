@@ -6,9 +6,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use drawboy::{
-    InteractionKind, Occupancy, ParkedInteraction, StoredEntry, StoredFold, UsageSource,
-};
+use drawboy::{Interaction, Occupancy, StoredEntry, StoredFold, UsageSource};
 use drawboy_host::Principal;
 use drawboy_host::store::{
     CancelOutcome, ClaimOutcome, ClaimRequest, CompleteOutcome, DeleteOutcome, FoldRow, Lease,
@@ -24,8 +22,8 @@ use crate::error::store_error;
 
 /// The metadata columns, with the lease's liveness judged on the database clock.
 const META: &str = "id, owner, title, length, occupancy, occupancy_estimated, active_groups, \
-                    turn_message_id, last_message_id, parked_id, parked_kind, created_at, \
-                    updated_at, (turn_token IS NOT NULL AND locked_until > now()) AS turn_active";
+                    turn_message_id, last_message_id, parked::text AS parked, created_at, updated_at, \
+                    (turn_token IS NOT NULL AND locked_until > now()) AS turn_active";
 
 pub struct PostgresSessionStore {
     pool: PgPool,
@@ -45,8 +43,7 @@ fn meta_from(row: &PgRow) -> Result<SessionMeta, StoreError> {
     let read = || -> Result<SessionMeta, sqlx::Error> {
         let turn_active: bool = row.try_get("turn_active")?;
         let turn_message_id: Option<String> = row.try_get("turn_message_id")?;
-        let parked_id: Option<String> = row.try_get("parked_id")?;
-        let parked_kind: Option<String> = row.try_get("parked_kind")?;
+        let parked: Option<String> = row.try_get("parked")?;
         Ok(SessionMeta {
             id: row.try_get("id")?,
             owner: Principal::new(row.try_get::<String, _>("owner")?),
@@ -60,10 +57,10 @@ fn meta_from(row: &PgRow) -> Result<SessionMeta, StoreError> {
             turn_active,
             turn_message_id: turn_message_id.filter(|_| turn_active),
             last_message_id: row.try_get("last_message_id")?,
-            parked: parked_id
-                .zip(parked_kind.as_deref().and_then(kind_from))
+            parked: parked
                 .filter(|_| turn_active)
-                .map(|(id, kind)| ParkedInteraction { id, kind }),
+                .as_deref()
+                .and_then(card_from),
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
         })
@@ -71,20 +68,11 @@ fn meta_from(row: &PgRow) -> Result<SessionMeta, StoreError> {
     read().map_err(store_error)
 }
 
-/// A card's kind as the `parked_kind` column holds it.
-fn kind_name(kind: InteractionKind) -> &'static str {
-    match kind {
-        InteractionKind::Question => "question",
-        InteractionKind::Approval => "approval",
-    }
-}
-
-fn kind_from(name: &str) -> Option<InteractionKind> {
-    match name {
-        "question" => Some(InteractionKind::Question),
-        "approval" => Some(InteractionKind::Approval),
-        _ => None,
-    }
+/// The card a turn waits on. One this build cannot read — a newer replica's — takes no answer here.
+fn card_from(body: &str) -> Option<Interaction> {
+    serde_json::from_str(body)
+        .inspect_err(|error| tracing::warn!(%error, "a parked card cannot be read"))
+        .ok()
 }
 
 fn occupancy_from(tokens: Option<i64>, estimated: bool) -> Option<Occupancy> {
@@ -276,8 +264,7 @@ impl SessionStore for PostgresSessionStore {
         let claimed = sqlx::query(AssertSqlSafe(format!(
             "UPDATE drawboy_sessions \
              SET turn_token = $3, locked_until = now() + make_interval(secs => $4), \
-                 turn_message_id = $5, cancel_requested = false, parked_id = NULL, \
-                 parked_kind = NULL \
+                 turn_message_id = $5, cancel_requested = false, parked = NULL \
              WHERE id = $1 AND owner = $2 \
                AND (turn_token IS NULL OR locked_until <= now() OR turn_token = $3) \
              RETURNING {META}"
@@ -390,16 +377,19 @@ impl SessionStore for PostgresSessionStore {
     async fn park(
         &self,
         lease: &Lease,
-        interaction: Option<&ParkedInteraction>,
+        interaction: Option<&Interaction>,
     ) -> Result<LeaseStatus, StoreError> {
+        let card = interaction
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| StoreError::Permanent(error.to_string()))?;
         let parked: Option<(bool,)> = sqlx::query_as(
-            "UPDATE drawboy_sessions SET parked_id = $3, parked_kind = $4 \
+            "UPDATE drawboy_sessions SET parked = $3::json \
              WHERE id = $1 AND turn_token = $2 RETURNING cancel_requested",
         )
         .bind(&lease.session_id)
         .bind(lease.token)
-        .bind(interaction.map(|parked| parked.id.as_str()))
-        .bind(interaction.map(|parked| kind_name(parked.kind)))
+        .bind(card)
         .fetch_optional(&self.pool)
         .await
         .map_err(store_error)?;
@@ -479,8 +469,7 @@ impl SessionStore for PostgresSessionStore {
                  last_message_id = CASE WHEN $5 AND turn_message_id IS NOT NULL \
                      THEN turn_message_id ELSE last_message_id END, \
                  last_turn_token = turn_token, turn_token = NULL, locked_until = NULL, \
-                 turn_message_id = NULL, cancel_requested = false, parked_id = NULL, \
-                 parked_kind = NULL, updated_at = now() \
+                 turn_message_id = NULL, cancel_requested = false, parked = NULL, updated_at = now() \
              WHERE id = $1",
         )
         .bind(&lease.session_id)
@@ -507,8 +496,7 @@ impl SessionStore for PostgresSessionStore {
     async fn release(&self, lease: &Lease) -> Result<LeaseStatus, StoreError> {
         let released: Option<(bool,)> = sqlx::query_as(
             "UPDATE drawboy_sessions SET turn_token = NULL, locked_until = NULL, \
-                 turn_message_id = NULL, cancel_requested = false, parked_id = NULL, \
-                 parked_kind = NULL \
+                 turn_message_id = NULL, cancel_requested = false, parked = NULL \
              WHERE id = $1 AND turn_token = $2 RETURNING true",
         )
         .bind(&lease.session_id)

@@ -11,7 +11,7 @@ use axum::response::Response;
 use drawboy::mock::{
     ScriptedResponse, finish_chunk_with_usage, sse, start_mock, text_chunk, tool_call_parts,
 };
-use drawboy::{Tool, ToolContext, ToolEffect, ToolSet, async_trait};
+use drawboy::{Tool, ToolContext, ToolEffect, ToolError, ToolOutput, ToolSet, async_trait};
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
 use drawboy_host::{Assistant, Host, MemoryTools, Principal, TurnContext};
 use futures::StreamExt;
@@ -37,9 +37,9 @@ impl Tool for SaveNote {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, _input: Value, _context: &ToolContext) -> Value {
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        json!({ "saved": true })
+        Ok(json!({ "saved": true }).into())
     }
 }
 
@@ -121,7 +121,7 @@ impl Server {
             .await
             .unwrap();
         assert_eq!(response.status(), 200);
-        assert_eq!(response.headers()["x-drawboy-protocol"], "4");
+        assert_eq!(response.headers()["x-drawboy-protocol"], "5");
         let mut stream = response.bytes_stream();
         let mut buffer = String::new();
         let mut frames = Vec::new();
@@ -142,7 +142,7 @@ impl Server {
                 {
                     let path = format!(
                         "/assistant/sessions/{session_id}/interactions/{}",
-                        frame["id"].as_str().unwrap()
+                        frame["interaction"]["id"].as_str().unwrap()
                     );
                     let reply = self
                         .as_user(reqwest::Method::POST, &path, user)
@@ -168,7 +168,7 @@ fn reply(text: &str) -> ScriptedResponse {
 async fn error_of(response: reqwest::Response) -> (u16, Value) {
     let status = response.status().as_u16();
     // A refusal is drawboy's own, recognizably: the protocol header rides on errors too.
-    assert_eq!(response.headers()["x-drawboy-protocol"], "4");
+    assert_eq!(response.headers()["x-drawboy-protocol"], "5");
     let body: Value = response.json().await.unwrap();
     (status, body["error"].clone())
 }
@@ -200,7 +200,7 @@ async fn a_turn_streams_and_reads_back_over_http() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.headers()["x-drawboy-protocol"], "4");
+    assert_eq!(response.headers()["x-drawboy-protocol"], "5");
     let detail: Value = response.json().await.unwrap();
     assert_eq!(detail["last_message_id"], "m-1");
     assert_eq!(detail["length"], 2);
@@ -383,7 +383,7 @@ async fn cards_are_answered_on_their_session() {
 }
 
 #[tokio::test]
-async fn a_denial_in_words_goes_on_in_its_turn_and_reads_back_with_them() {
+async fn a_denial_for_a_reason_goes_on_in_its_turn_and_reads_back_with_it() {
     let server = Server::start(vec![
         sse(&[
             tool_call_parts(0, Some("c1"), Some("save_note"), r#"{"title":"Hello"}"#),
@@ -396,16 +396,17 @@ async fn a_denial_in_words_goes_on_in_its_turn_and_reads_back_with_them() {
         .chat(
             "alice",
             json!({ "message": "save it" }),
-            Some(json!({ "approved": false, "words": "标题用中文" })),
+            Some(json!({ "approved": false, "reason": "标题用中文" })),
         )
         .await;
     assert_eq!(frames.last().unwrap()["reason"], "stop");
     assert_eq!(server.saves.load(Ordering::SeqCst), 0);
-    let denied = frames
+    let resolved = frames
         .iter()
-        .find(|frame| frame["type"] == "tool_output_denied")
+        .find(|frame| frame["type"] == "interaction_resolved")
         .expect("the denial");
-    assert_eq!(denied["words"], "标题用中文");
+    let denial = json!({ "approved": false, "reason": "标题用中文" });
+    assert_eq!(resolved["answer"], denial);
 
     let session_id = frames[0]["session_id"].as_str().unwrap();
     let session: Value = server
@@ -422,14 +423,14 @@ async fn a_denial_in_words_goes_on_in_its_turn_and_reads_back_with_them() {
         .unwrap();
     let part = &session["messages"][1]["parts"][1];
     assert_eq!(part["state"], "output_denied");
-    assert_eq!(part["asked"], "approval");
-    assert_eq!(part["words"], "标题用中文");
+    assert_eq!(part["interactions"][0]["kind"], "approval");
+    assert_eq!(part["interactions"][0]["answer"], denial);
 
-    // Words are never blank, go with no approval, and count towards the answer's limit.
+    // A reason is never blank, goes with no approval, and counts towards the answer's limit.
     for refused in [
-        json!({ "approved": false, "words": " " }),
-        json!({ "approved": true, "words": "but in Chinese" }),
-        json!({ "approved": false, "words": "长".repeat(2_000) }),
+        json!({ "approved": false, "reason": " " }),
+        json!({ "approved": true, "reason": "but in Chinese" }),
+        json!({ "approved": false, "reason": "长".repeat(2_000) }),
     ] {
         let response = server
             .as_user(

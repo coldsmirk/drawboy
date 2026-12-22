@@ -1,4 +1,4 @@
-# drawboy wire protocol — v4
+# drawboy wire protocol — v5
 
 **Status: current.** This document is the versioned contract between a drawboy server
 (`drawboy-axum` over `drawboy-host`) and a drawboy client (`@coldsmirk/drawboy-core`). Every frame
@@ -27,7 +27,7 @@ silently. Regenerate deliberately with `UPDATE_PROTOCOL_FIXTURES=1 cargo test`.
 - Every frame is a JSON object with a snake_case **`type` tag**. A client skips a frame whose type
   it does not know (forward compatibility), and a frame missing a field its type requires
   (§3); it ignores unknown fields on a known frame.
-- **Every response carries `x-drawboy-protocol: 4`** — the stream, every JSON answer, and every
+- **Every response carries `x-drawboy-protocol: 5`** — the stream, every JSON answer, and every
   error. A client that sees another version warns once. Because drawboy's own refusals carry the
   header, a client tells them apart from a gateway's (§7.2 refusals).
 - Exactly one **`finish`** frame terminates every stream that reached the turn at all —
@@ -47,7 +47,7 @@ tool part states, one UI message shape) and departs from it deliberately in thre
    the transcript (it is the audit record of approval-gated side effects; a client-supplied
    history could rewrite what was approved), owns context assembly (fold memo + tail), and owns
    the turn lease that serializes turns across replicas.
-2. **Interactions are first-class.** A parked tool (an approval card, a question card) is its own
+2. **Interactions are first-class.** A card the user answers (an approval, questions) is its own
    frame (`interaction_request`), and the answer travels over REST — it may land on a replica
    other than the one holding the parked tool (the relay forwards it), and an approval re-arms
    the turn lease before the tool runs, which a stream-borne answer could not carry.
@@ -88,9 +88,9 @@ step       := step_start ( text | reasoning | tool_input )* tool_run* step_end
 text       := text_start text_delta* text_end
 reasoning  := reasoning_start reasoning_delta* reasoning_end
 tool_input := tool_input_start? tool_input_delta* tool_input_available
-tool_run   := ( interaction_request interaction_resolved? )? data*
-              ( tool_output_available | tool_output_error | tool_output_denied
-              | tool_output_unknown | tool_output_interrupted )
+tool_run   := ( interaction_request interaction_resolved? | data )*
+              ( tool_output_available | tool_output_error | tool_output_unknown
+              | tool_output_denied | tool_not_executed )
 fold       := compaction_start compaction_end usage?     # the gauge, when the fold landed
 ```
 
@@ -105,7 +105,7 @@ the turn stopped in the middle of still closes its open block and its step befor
 | `step_start` | — | One provider round's output begins. |
 | `step_end` | — | The round settled: the model finished, or every tool call it made has an outcome. |
 | `retry` | `attempt`, `max_attempts`, `delay_ms`, `code: FailureClass` | A provider request failed transiently before producing output; it is retried after `delay_ms`. |
-| `error` | `code: string`, `message: string` | The turn failed. From the engine: a provider failure, `code` its failure class. From the commit: `commit_pending` (the record is being saved in the background) or `commit_failed`. `message` is display-ready, in the host's language. |
+| `error` | `code: TurnErrorCode`, `message: string` | The turn failed. A view says it by its `code`, in its own words; `message` is English, for whoever diagnoses. |
 | `abort` | `reason: AbortReason` | The runtime terminated the turn — machine-readable; the client localizes. |
 | `finish` | `reason: FinishReason` | Terminal: always the last frame, exactly one per stream. |
 
@@ -118,6 +118,10 @@ server). A client that went away gets no `abort` — nobody is listening.
 `FinishReason`: `stop` (the model finished), `length` (the output limit cut the reply),
 `content_filter` (the provider's filter stopped it), `max_rounds` (the turn reached its round
 limit), `error` (an `error` preceded), `aborted` (an `abort` preceded).
+
+`TurnErrorCode`: a `FailureClass` (the provider request failed), `commit_pending` (storage is
+unavailable: the end of the turn is saved in the background), or `commit_failed` (storage refused
+it: what the turn recorded before its end stands).
 
 `FailureClass`: `context_overflow`, `rate_limited`, `overloaded`, `server_error`, `timeout`,
 `network`, `authentication`, `permission_denied`, `quota_exceeded`, `invalid_request`,
@@ -141,24 +145,31 @@ are kept aside for replaying the call to it) — so every tool frame addresses i
 
 | frame | payload | meaning |
 | --- | --- | --- |
-| `tool_input_start` | `id`, `name` | The model began a call; its arguments stream next. |
-| `tool_input_delta` | `id`, `delta: string` | A fragment of the arguments' raw text (display only). |
-| `tool_input_available` | `id`, `name`, `input: json` | The call is complete. Calls run in order once the round's stream ends. |
-| `tool_output_available` | `id`, `name`, `summary` | The tool succeeded. |
-| `tool_output_error` | `id`, `name`, `summary` | The tool's output is an error value, or its arguments were refused before it ran (errors never break the turn). |
-| `tool_output_denied` | `id`, `name`, `summary`, `words?: string` | The user denied the approval card; the tool never ran. The denial is final and wire-distinct. `words` is what the user said instead of approving, verbatim — absent when they only declined (§5.2). |
-| `tool_output_unknown` | `id`, `name`, `summary` | The call began and its end was never observed: its effect may or may not have happened. |
-| `tool_output_interrupted` | `id`, `name`, `summary` | The turn ended before the call ran: it changed nothing. |
+| `tool_input_start` | `tool_call_id`, `name` | The model began a call; its arguments stream next. |
+| `tool_input_delta` | `tool_call_id`, `delta: string` | A fragment of the arguments' raw text (display only). |
+| `tool_input_available` | `tool_call_id`, `name`, `input: json` | The call is complete. Calls run in order once the round's stream ends. |
+| `tool_output_available` | `tool_call_id`, `name`, `output: json`, `clipped?: true` | The tool succeeded. |
+| `tool_output_error` | `tool_call_id`, `name`, `error: json`, `clipped?: true` | The tool failed, or its input was refused before it ran (errors never break the turn). |
+| `tool_output_unknown` | `tool_call_id`, `name`, `error?: json`, `clipped?: true` | The call may have taken effect: its tool says so, with an `error`, or its end was never observed, with none. |
+| `tool_output_denied` | `tool_call_id`, `name` | The user denied the approval card; the tool never ran. The denial is final and wire-distinct; what they said in it is the card's answer (§3.5). |
+| `tool_not_executed` | `tool_call_id`, `name` | The turn ended before the call ran: it changed nothing. |
 
-`summary` is the display rendering of the output, clipped structurally at 16 KiB so it stays valid
-JSON; the model always reads the full output.
+`output` and `error` are what the call's **view** is given, as JSON values: what the tool gives its
+view in their place, where it gives one (a count for a long list; a `null` that shows the reader
+nothing), else the output or the error itself. An `error` is a text, or an object of the host's own
+whose `message`, where it has one, is its text. The value is at most 16 KiB of JSON: a longer one is
+cut — lists and texts shortened from their end, then members left out — and `clipped: true` stands
+beside it; nothing is ever written into it. The model reads the whole, whatever the view is given.
+What drawboy tells the model of a call that was denied, never ran, or ended unseen is not sent.
 
 ### 3.5 Interactions
 
 | frame | payload | meaning |
 | --- | --- | --- |
-| `interaction_request` | `id`, `tool_call_id`, `kind: "question" \| "approval"`, `name`, `payload: json` | A tool parked awaiting the user. `tool_call_id` binds the card to its tool part. Payloads in §5. |
-| `interaction_resolved` | `id`, `tool_call_id` | The parked tool unparked — an answer arrived, on this replica or another. Clears the card in every view; the `tool_output_*` frame that follows carries the outcome. |
+| `interaction_request` | `tool_call_id`, `name`, `interaction: Interaction` | The call waits on the user. `interaction` is the card (§5), without an `answer`. |
+| `interaction_resolved` | `tool_call_id`, `interaction_id`, `answer: InteractionAnswer` | The card has its answer, given on this replica or another: the very body that was posted. Clears the card in every view; the frame that tells the call's end follows. |
+
+A call shows its cards one at a time.
 
 ### 3.6 Data, gauges, compaction
 
@@ -180,7 +191,7 @@ input_streaming ──> input_available ──┬──────────�
                                       │                              ├──> output_error
                                       └──> approval_requested ──┬──> approval_responded ──┘
                                                                 └──> output_denied
-                        (any non-terminal state) ──> output_unknown | interrupted
+                        (any non-terminal state) ──> output_unknown | not_executed
 ```
 
 - `input_streaming` — the model is still writing the call (live only; `input` is `null`).
@@ -189,75 +200,89 @@ input_streaming ──> input_available ──┬──────────�
 - `approval_responded` — the card was approved; executing.
 - `output_available` / `output_error` / `output_denied` — terminal: the call ran, ran and failed (or
   was refused before it ran), was declined.
-- `output_unknown` — terminal: the call began, and nobody saw how it ended. It may have changed
-  something.
-- `interrupted` — terminal: the turn ended before the call ran. It changed nothing.
+- `output_unknown` — terminal: the call may have changed something, and nobody can say.
+- `not_executed` — terminal: the turn ended before the call ran. It changed nothing.
 
-A question card leaves its tool part in `input_available` (the answers arrive as its output). Either
-card marks its part `asked` (§6), which stays with it whatever came of the call. A
-stream that breaks leaves nothing spinning: the client reads the server's record (§7.2), in which
-every call has an outcome.
+A question card leaves its tool part in `input_available` (the answers arrive as its output). Every
+card a call shows joins its part's `interactions` (§6), and its answer joins the card. A stream that
+breaks leaves nothing spinning: the client reads the server's record (§7.2), in which every call has
+an outcome.
 
 ## 5. Interactions
 
-### 5.1 Question cards (`kind: "question"`)
+One shape, wherever a card is spoken of — the frame that announces it, the call's part, the record,
+the journal of the card a turn waits on:
 
-```json
-{
-  "questions": [
-    {
-      "question": "Which workspace?",
-      "options": [{ "label": "erp", "description": "the ERP workspace" }],
-      "multi_select": false
-    }
-  ]
-}
+```ts
+type Interaction = { id: string } & (
+  | { kind: "approval"; input: unknown; answer?: ApprovalAnswer }
+  | { kind: "question"; questions: Question[]; answer?: QuestionAnswer });
+
+type InteractionAnswer = ApprovalAnswer | QuestionAnswer;            // the very body that is posted
+type ApprovalAnswer = { approved: true } | { approved: false; reason?: string };
+type QuestionAnswer = { answers: Answer[] };
+
+interface Question { id: string; question: string; multi_select: boolean; options: QuestionOption[] }
+interface QuestionOption { id: string; label: string; description?: string }
+interface Answer { question_id: string; selected: string[]; text?: string }
 ```
 
-Options may be empty (free text only); the client always offers a free-text choice of its own, so
-tools do not add a catch-all option. The answer:
+`answer` is absent while the card waits, and where the turn ended first.
+
+### 5.1 Question cards
+
+`options` may be empty (free text only); the client always offers a free-text choice of its own, so
+tools do not add a catch-all option. Ids tell questions and options apart from what is read: a
+question's is unique on its card, an option's in its question. An answer holds one entry a question,
+in the card's order: `selected` names the options chosen by their ids, each once and at most one
+where `multi_select` is `false`; `text` is what the user typed, never blank. An entry chooses, or
+types, or both.
 
 ```json
-{ "answers": [{ "question": "Which workspace?", "selected": ["erp"] }] }
+{ "answers": [{ "question_id": "q1", "selected": ["o2"] },
+              { "question_id": "q2", "selected": [], "text": "Friday, if it fits" }] }
 ```
 
-### 5.2 Approval cards (`kind: "approval"`)
+### 5.2 Approval cards
 
-`payload` is the pending call's input verbatim. The answer:
+`input` is what the card shows and what runs: the model's input as its tool takes it, which may not
+be what the model wrote (a number it sent as text, whitespace its tool trims). From then on it is
+the call's `input` in every view (§6). The answer:
 
 ```json
 { "approved": true }
 ```
 
-or, to decline — with what the user says instead, where they say it:
+or, to decline — with the reason, where the user gives one:
 
 ```json
-{ "approved": false, "words": "Three days, not two." }
+{ "approved": false, "reason": "Three days, not two." }
 ```
 
-`words` go with a denial alone, and are never blank (`422` otherwise): there is no conditional
-approval — a call runs as it was shown or not at all. A denied call never runs; the frame is
-`tool_output_denied`, and the turn goes on. Without words the denial is final: the model is told not
-to retry. With them, the model reads the denial and the words as what the user said last, in the
-same turn: it may make the call again with the change they ask for, which asks on a card of its own.
-The words are recorded with the call, reach every provider the conversation is replayed to in full,
-and are read by a fold as the user's own.
+A `reason` goes with a denial alone, and is never blank: there is no conditional approval — a call
+runs as it was shown or not at all. A denied call never runs; the frame is `tool_output_denied`, and
+the turn goes on. Without a reason the denial is final: the model is told not to retry. With one, the
+model reads the denial and the reason as the user's latest words, in the same turn: it may make the
+call again with the change they ask for, which asks on a card of its own. The reason is recorded with
+the card, reaches every provider the conversation is replayed to in full, and is read by a fold as
+the user's own words.
 
 ### 5.3 Delivery
 
-`POST /sessions/{session_id}/interactions/{interaction_id}` with exactly one of the two answer
-shapes (anything else is `422`, as is an answer of the other card kind). The answer's JSON is at
-most **6 000 bytes** (UTF-8) — it travels through the relay. `200 {"delivery": "delivered"}`: the
-card waited on this replica; `200 {"delivery": "relayed"}`: it was handed to the replica running
-the turn. `409 stale_interaction`: no card with this id waits (answered already, or its turn
-ended). The running turn records the card it waits on before announcing it, so every replica
-checks an answer against the same record: the verdicts are the same wherever the answer lands.
-The acknowledgement that counts is on the stream — `interaction_resolved`, then the call's
-outcome. Until it arrives a client keeps the card as it is, taking no second answer. A request that
-broke off with no verdict says nothing of whether the answer landed: the client may send it again, to
-the same card, which takes one answer. A `409` to that sending says no more than ever — no card waits:
-the one before it landed, or the turn ended with the connection — so the stream tells, or, where it
-broke, the turn's record: the call answered, with the `words` said, or `interrupted`.
+`POST /sessions/{session_id}/interactions/{interaction_id}` with an `InteractionAnswer`. It is
+judged against its card: of the card's kind, and of what the card asks (§5.1, §5.2). Anything else
+is `422 invalid_request`, and the card waits on. The answer's JSON is at most **6 000 bytes** (UTF-8)
+— it travels through the relay. `200 {"delivery": "delivered"}`: the card waited on this replica;
+`200 {"delivery": "relayed"}`: it was handed to the replica running the turn. `409
+stale_interaction`: no card with this id waits (answered already, or its turn ended). The running
+turn records the card, whole, before announcing it, so every replica judges an answer against the
+same card: the verdicts are the same wherever the answer lands. The acknowledgement that counts is on
+the stream — `interaction_resolved` with the answer that counted, then the call's outcome. Until it
+arrives a client keeps the card as it is, taking no second answer. A request that broke off with no
+verdict says nothing of whether the answer landed: the client may send it again, to the same card,
+which takes one answer. A `409` to that sending says no more than ever — no card waits: the one
+before it landed, or the turn ended with the connection — so the stream tells, or, where it broke,
+the turn's record: the card with its `answer`, or with none.
 
 ## 6. `UiMessage` — the one message shape
 
@@ -279,11 +304,17 @@ type AssistantPart =
   | { type: "step_start" }                        // a round that produced output
   | { type: "text"; text: string }
   | { type: "reasoning"; text: string }
-  | { type: "tool"; tool_call_id: string; name: string; input: unknown; state: ToolState;
-      asked?: "question" | "approval"; summary?: string; words?: string }
+  | ToolPart
   | { type: "data"; tool_call_id: string; data_type: string; payload: unknown }
   | { type: "notice"; code: NoticeCode }          // why the reply stopped short
-  | { type: "error"; code: string; message: string };  // the turn failed
+  | { type: "error"; code: TurnErrorCode; message: string };  // the turn failed
+
+type ToolPart = { type: "tool"; tool_call_id: string; name: string; input: unknown; interactions?: Interaction[] } & (
+  | { state: "input_streaming" | "input_available" | "approval_requested" | "approval_responded" }
+  | { state: "output_available"; output: unknown; clipped?: true }
+  | { state: "output_error"; error: unknown; clipped?: true }
+  | { state: "output_unknown"; error?: unknown; clipped?: true }
+  | { state: "output_denied" | "not_executed" });
 
 type NoticeCode =
   | AbortReason | "client_gone" | "max_rounds" | "length" | "content_filter"
@@ -292,10 +323,10 @@ type NoticeCode =
 
 - A user entry is a user message. A turn's rounds merge into **one assistant message**: each round
   with output opens with `step_start`, its parts follow in stream order, a tool part carries its
-  recorded outcome's state and summary, and the call's data parts follow it.
-- A tool part's `asked` is the kind of the first card the call showed the user, absent for a call that
-  asked nothing: a view tells what the assistant looked at from what the user answered. `words` is
-  what the user said in declining it (`output_denied` alone).
+  recorded outcome's state and what its view is given (§3.4), and the call's data parts follow it.
+- A tool part's `interactions` are the cards the call showed the user, in the order it showed them,
+  each with the answer it got; absent for a call that asked nothing. Once the call has shown an
+  approval, the part's `input` is that approval's.
 - A round that stopped short ends with a `notice` (its cause) or an `error` (a provider failure).
 - A fold renders as a `compaction` message at its seam: before the turn's message when the fold
   preceded any output, after the output when it came later.
@@ -371,7 +402,7 @@ with a conventional status. `code` is stable and machine-readable; `message` is 
 
 | route | answer |
 | --- | --- |
-| `GET /sessions?limit=&cursor=` | `{"sessions": [{id, title, turn_active, created_at, updated_at}], "next_cursor": string \| null}` — the caller's sessions, most recently active first. `limit` defaults to 50 (at most `max_page`); `next_cursor` is opaque. |
+| `GET /sessions?limit=&cursor=` | `{"sessions": [{id, title, turn_active, created_at, updated_at}], "next_cursor": string \| null}` — the caller's sessions, most recently active first. `title` is taken from the first message; `null` where it gave none (an image alone). `limit` defaults to 50 (at most `max_page`); `next_cursor` is opaque. |
 | `GET /sessions/{id}?since=` | `{id, title, created_at, updated_at, length, since, turn_active, turn_message_id, last_message_id, model, messages: UiMessage[], context: {tokens, window, source}}`. `since` (a `turn_start` position, default `0`) reads the transcript from that turn on; any other position is `422`. `length` counts the entries recorded — a running turn's checkpoints included (each one whole: a call the turn has not run yet reads as not executed until a later checkpoint says otherwise). `model` is the id of the model the latest reply the read holds ran on — whether or not it is still offered; `null` when the read holds no reply: a client opening the conversation picks it again while it is offered. |
 | `GET /sessions/{id}/messages/{message_id}` | `{"position": number}` — where the user message was recorded; `404` when the session does not hold it (or there is no such session). |
 | `DELETE /sessions/{id}` | `204`; `409 session_busy` while a turn runs. |
@@ -461,7 +492,9 @@ base64-encoded); every other route accepts 64 KiB.
   version: clients skip what they do not know. A change that alters or removes a shape bumps it
   (v3: `GET /status` lists the models users choose among instead of one model; v4: a call whose end
   was never observed is `output_unknown`, where `interrupted` meant that and a call that never ran
-  alike, and a denial may carry the user's words).
+  alike, and a denial may carry the user's words; v5: outputs and errors are JSON values, a card is
+  one `Interaction` with its answer wherever it is spoken of, questions and options have ids, a call
+  that never ran is `not_executed`, a session may have no title, and every code is a closed set).
 - **Client-executed tools**: never. Tools run server-side under the record-before-execute
   invariant.
 - **Client-owned history**: never (§2).

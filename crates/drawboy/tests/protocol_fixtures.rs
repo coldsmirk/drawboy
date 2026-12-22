@@ -23,10 +23,11 @@ use drawboy::mock::{
     start_mock, text_chunk, tool_call_parts,
 };
 use drawboy::{
-    AbortReason, AssistantContent, AssistantEntry, CompactionMode, Entry, FailureClass,
-    FinishReason, Frame, History, InteractionAnswer, InteractionKind, JournalOutcome,
-    ModelSettings, Origin, ParkedInteraction, RoundEnd, ToolSet, TurnJournal, UiMessage,
-    UsageSource, UserContent, UserEntry, Verdict,
+    AbortReason, Answer, AskQuestion, AssistantContent, AssistantEntry, CommitFailure,
+    CompactionMode, Entry, FailureClass, FinishReason, Frame, History, Interaction,
+    InteractionAnswer, JournalOutcome, ModelSettings, Origin, Question, QuestionAnswer,
+    QuestionOption, RoundEnd, Tool, ToolContext, ToolEffect, ToolError, ToolOutput, ToolSet,
+    TurnErrorCode, TurnJournal, UiMessage, UsageSource, UserContent, UserEntry, Verdict,
 };
 use serde_json::{Value, json};
 
@@ -42,7 +43,20 @@ fn check_or_update(name: &str, value: &Value) {
 
 /// One exemplar of every frame kind, in PROTOCOL.md §3 order.
 fn every_frame() -> Vec<Frame> {
-    let summary = |text: &str| text.to_owned();
+    let call = |id: &str| id.to_owned();
+    let approval = Interaction::approval("interaction_1", json!({ "id": 7, "title": "Hello" }));
+    let questions = Interaction::question(
+        "interaction_2",
+        vec![
+            Question::new("q1", "覆盖还是新建？")
+                .option(QuestionOption::new("覆盖").with_id("o1"))
+                .option(
+                    QuestionOption::new("新建")
+                        .with_id("o2")
+                        .with_description("保留原件"),
+                ),
+        ],
+    );
     vec![
         Frame::TurnStart {
             session_id: SESSION.into(),
@@ -64,71 +78,84 @@ fn every_frame() -> Vec<Frame> {
         },
         Frame::ReasoningEnd { id: "b2".into() },
         Frame::ToolInputStart {
-            id: "call_1".into(),
+            tool_call_id: call("call_1"),
             name: "get_note".into(),
         },
         Frame::ToolInputDelta {
-            id: "call_1".into(),
+            tool_call_id: call("call_1"),
             delta: "{\"id\":".into(),
         },
         Frame::ToolInputAvailable {
-            id: "call_1".into(),
+            tool_call_id: call("call_1"),
             name: "get_note".into(),
             input: json!({ "id": 7 }),
         },
         Frame::ToolOutputAvailable {
-            id: "call_1".into(),
+            tool_call_id: call("call_1"),
             name: "get_note".into(),
-            summary: summary("{\"id\":7}"),
+            output: json!({ "id": 7 }),
+            clipped: false,
+        },
+        Frame::ToolOutputAvailable {
+            tool_call_id: call("call_1"),
+            name: "get_note".into(),
+            output: json!({ "text": "Once upon a" }),
+            clipped: true,
         },
         Frame::ToolOutputError {
-            id: "call_1".into(),
+            tool_call_id: call("call_1"),
             name: "get_note".into(),
-            summary: summary("{\"error\":\"no such note\"}"),
-        },
-        Frame::ToolOutputDenied {
-            id: "call_2".into(),
-            name: "save_note".into(),
-            summary: summary("{\"error\":\"The user declined this operation.\"}"),
-            words: None,
-        },
-        Frame::ToolOutputDenied {
-            id: "call_2".into(),
-            name: "save_note".into(),
-            summary: summary("{\"error\":\"declined\",\"user_said\":\"标题用中文\"}"),
-            words: Some("标题用中文".into()),
+            error: json!("no such note"),
+            clipped: false,
         },
         Frame::ToolOutputUnknown {
-            id: "call_2".into(),
+            tool_call_id: call("call_2"),
             name: "save_note".into(),
-            summary: summary("{\"error\":\"its effect may or may not have happened\"}"),
+            error: Some(json!({ "message": "the save timed out" })),
+            clipped: false,
         },
-        Frame::ToolOutputInterrupted {
-            id: "call_2".into(),
+        Frame::ToolOutputUnknown {
+            tool_call_id: call("call_2"),
             name: "save_note".into(),
-            summary: summary("{\"error\":\"the turn ended before this call ran\"}"),
+            error: None,
+            clipped: false,
+        },
+        Frame::ToolOutputDenied {
+            tool_call_id: call("call_2"),
+            name: "save_note".into(),
+        },
+        Frame::ToolNotExecuted {
+            tool_call_id: call("call_2"),
+            name: "save_note".into(),
         },
         Frame::InteractionRequest {
-            id: "interaction_1".into(),
-            tool_call_id: "call_2".into(),
-            kind: InteractionKind::Approval,
+            tool_call_id: call("call_2"),
             name: "save_note".into(),
-            payload: json!({ "id": 7, "title": "Hello" }),
+            interaction: approval,
         },
         Frame::InteractionRequest {
-            id: "interaction_2".into(),
-            tool_call_id: "call_3".into(),
-            kind: InteractionKind::Question,
+            tool_call_id: call("call_3"),
             name: "ask_question".into(),
-            payload: json!({ "questions": [{
-                "question": "覆盖还是新建？",
-                "options": [{ "label": "覆盖" }, { "label": "新建", "description": "保留原件" }],
-                "multi_select": false,
-            }] }),
+            interaction: questions,
         },
         Frame::InteractionResolved {
-            id: "interaction_1".into(),
-            tool_call_id: "call_2".into(),
+            tool_call_id: call("call_2"),
+            interaction_id: "interaction_1".into(),
+            answer: InteractionAnswer::Approval(Verdict::Approved),
+        },
+        Frame::InteractionResolved {
+            tool_call_id: call("call_2"),
+            interaction_id: "interaction_1".into(),
+            answer: InteractionAnswer::Approval(Verdict::Denied {
+                reason: Some("标题用中文".into()),
+            }),
+        },
+        Frame::InteractionResolved {
+            tool_call_id: call("call_3"),
+            interaction_id: "interaction_2".into(),
+            answer: InteractionAnswer::Question(QuestionAnswer {
+                answers: vec![Answer::new("q1").selecting("o2").with_text("叫 Hello 2")],
+            }),
         },
         Frame::Data {
             tool_call_id: "call_1".into(),
@@ -168,8 +195,20 @@ fn every_frame() -> Vec<Frame> {
             code: FailureClass::Overloaded,
         },
         Frame::Error {
-            code: "authentication".into(),
-            message: "The model provider rejected the credentials.".into(),
+            code: TurnErrorCode::Provider(FailureClass::Authentication),
+            message: FailureClass::Authentication.message().into(),
+        },
+        Frame::Error {
+            code: TurnErrorCode::Commit(CommitFailure::Pending),
+            message: TurnErrorCode::Commit(CommitFailure::Pending)
+                .message()
+                .into(),
+        },
+        Frame::Error {
+            code: TurnErrorCode::Commit(CommitFailure::Failed),
+            message: TurnErrorCode::Commit(CommitFailure::Failed)
+                .message()
+                .into(),
         },
         Frame::Abort {
             reason: AbortReason::Cancelled,
@@ -213,8 +252,9 @@ fn recording(frames: &[Frame], messages: &[UiMessage]) -> Value {
     let mut renames: Vec<(String, String)> = Vec::new();
     for frame in frames {
         let (id, prefix) = match frame {
-            Frame::ToolInputStart { id, .. } | Frame::ToolInputAvailable { id, .. } => (id, "call"),
-            Frame::InteractionRequest { id, .. } => (id, "interaction"),
+            Frame::ToolInputStart { tool_call_id, .. }
+            | Frame::ToolInputAvailable { tool_call_id, .. } => (tool_call_id.as_str(), "call"),
+            Frame::InteractionRequest { interaction, .. } => (interaction.id(), "interaction"),
             _ => continue,
         };
         if !renames.iter().any(|(from, _)| from == id) {
@@ -223,7 +263,7 @@ fn recording(frames: &[Frame], messages: &[UiMessage]) -> Value {
                 .filter(|(_, to)| to.starts_with(prefix))
                 .count()
                 + 1;
-            renames.push((id.clone(), format!("{prefix}_{ordinal}")));
+            renames.push((id.to_owned(), format!("{prefix}_{ordinal}")));
         }
     }
     let mut value = json!({ "frames": frames, "messages": messages });
@@ -310,7 +350,9 @@ async fn a_denied_write() {
         ],
         Script {
             tools: note_tools(),
-            answers: vec![InteractionAnswer::Approval(Verdict::Denied { words: None })],
+            answers: vec![InteractionAnswer::Approval(Verdict::Denied {
+                reason: None,
+            })],
             ..Script::default()
         },
     )
@@ -318,7 +360,7 @@ async fn a_denied_write() {
 }
 
 #[tokio::test]
-async fn a_write_declined_in_words_is_asked_anew() {
+async fn a_write_declined_for_a_reason_is_asked_anew() {
     let save = |call: &'static str, title: &str| {
         let arguments = json!({ "id": 7, "title": title }).to_string();
         sse(&[
@@ -327,7 +369,7 @@ async fn a_write_declined_in_words_is_asked_anew() {
         ])
     };
     record(
-        "denied_with_words",
+        "denied_with_reason",
         vec![
             save("call_w", "Hello"),
             save("call_x", "你好"),
@@ -340,10 +382,169 @@ async fn a_write_declined_in_words_is_asked_anew() {
             tools: note_tools(),
             answers: vec![
                 InteractionAnswer::Approval(Verdict::Denied {
-                    words: Some("标题用中文".into()),
+                    reason: Some("标题用中文".into()),
                 }),
                 InteractionAnswer::Approval(Verdict::Approved),
             ],
+            ..Script::default()
+        },
+    )
+    .await;
+}
+
+/// A tool that ends as it is told.
+struct Ends {
+    name: &'static str,
+    effect: ToolEffect,
+    end: fn() -> Result<ToolOutput, ToolError>,
+}
+
+#[async_trait]
+impl Tool for Ends {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn description(&self) -> &str {
+        "Ends as it is told."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn effect(&self) -> ToolEffect {
+        self.effect
+    }
+
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
+        (self.end)()
+    }
+}
+
+/// Every end a tool gives, one call after another: what each view is given of it, and what its
+/// tool gives the view in its place.
+#[tokio::test]
+async fn every_end_a_tool_gives() {
+    use ToolEffect::{Mutating, ReadOnly};
+    type End = fn() -> Result<ToolOutput, ToolError>;
+    let ends: [(&'static str, ToolEffect, End); 8] = [
+        ("list_notes", ReadOnly, || {
+            let notes: Vec<Value> = (1..=3).map(|id| json!({ "id": id })).collect();
+            Ok(ToolOutput::new(json!({ "notes": notes })).display(json!({ "count": 3 })))
+        }),
+        ("count_visit", Mutating, || {
+            Ok(ToolOutput::new(json!({ "visits": 12 })).display(Value::Null))
+        }),
+        ("check_links", ReadOnly, || {
+            Ok(json!({ "error": "the word a broken link was found by", "broken": 1 }).into())
+        }),
+        ("read_archive", ReadOnly, || {
+            let lines: Vec<Value> = (1..=400)
+                .map(|line| json!({ "line": line, "text": "One more line of the old notes." }))
+                .collect();
+            Ok(json!({ "total": 400, "lines": lines }).into())
+        }),
+        ("find_note", ReadOnly, || Err("no such note".into())),
+        ("open_note", ReadOnly, || {
+            Err(
+                ToolError::failed(json!({ "message": "locked", "by": "u-17" }))
+                    .display(json!({ "message": "locked" })),
+            )
+        }),
+        ("publish_note", Mutating, || {
+            Err(ToolError::unknown("the site did not answer in time"))
+        }),
+        ("mail_note", Mutating, || {
+            Err(ToolError::unknown("the mail server hung up").display(Value::Null))
+        }),
+    ];
+    let mut round: Vec<Value> = (0u32..)
+        .zip(&ends)
+        .map(|(index, (name, _, _))| {
+            tool_call_parts(index, Some(&format!("call_p{index}")), Some(name), "{}")
+        })
+        .collect();
+    round.push(finish_chunk_with_usage("tool_calls", 1_200, 60));
+    let tools = ends
+        .into_iter()
+        .fold(ToolSet::new(), |tools, (name, effect, end)| {
+            tools.tool(Ends { name, effect, end })
+        });
+    record(
+        "tool_ends",
+        vec![
+            sse(&round),
+            sse(&[
+                text_chunk("Two of these may not have happened."),
+                finish_chunk_with_usage("stop", 1_500, 12),
+            ]),
+        ],
+        Script {
+            tools,
+            ..Script::default()
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn questions_answered_by_an_option_and_by_a_text() {
+    record(
+        "questions",
+        vec![
+            sse(&[
+                tool_call_parts(
+                    0,
+                    Some("call_q"),
+                    Some(AskQuestion::NAME),
+                    r#"{"questions":[{"question":"覆盖还是新建？","options":["覆盖",{"label":"新建","description":"保留原件"}]},{"question":"新笔记叫什么？"}]}"#,
+                ),
+                finish_chunk_with_usage("tool_calls", 900, 40),
+            ]),
+            sse(&[
+                text_chunk("好的，新建一篇。"),
+                finish_chunk_with_usage("stop", 1_000, 10),
+            ]),
+        ],
+        Script {
+            tools: ToolSet::new().tool(AskQuestion),
+            answers: vec![InteractionAnswer::Question(QuestionAnswer {
+                answers: vec![
+                    Answer::new("q1").selecting("o2"),
+                    Answer::new("q2").with_text("周会纪要"),
+                ],
+            })],
+            ..Script::default()
+        },
+    )
+    .await;
+}
+
+/// The card shows, and the tool runs with, what the model's input became: trimmed by the tool,
+/// repaired by the schema.
+#[tokio::test]
+async fn an_approval_of_an_input_that_is_not_the_models() {
+    record(
+        "prepared_input",
+        vec![
+            sse(&[
+                tool_call_parts(
+                    0,
+                    Some("call_w"),
+                    Some("save_note"),
+                    r#"{"id":"7","title":"  Hello "}"#,
+                ),
+                finish_chunk_with_usage("tool_calls", 900, 20),
+            ]),
+            sse(&[
+                text_chunk("Renamed."),
+                finish_chunk_with_usage("stop", 1_000, 10),
+            ]),
+        ],
+        Script {
+            tools: note_tools(),
+            answers: vec![InteractionAnswer::Approval(Verdict::Approved)],
             ..Script::default()
         },
     )
@@ -370,7 +571,7 @@ impl TurnJournal for RefusingJournal {
         JournalOutcome::Recorded
     }
 
-    async fn parked(&self, _interaction: Option<&ParkedInteraction>) -> JournalOutcome {
+    async fn parked(&self, _interaction: Option<&Interaction>) -> JournalOutcome {
         JournalOutcome::Recorded
     }
 }

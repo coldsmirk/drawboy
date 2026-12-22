@@ -35,12 +35,11 @@ use serde_json::json;
 
 use crate::compaction::{
     CompactionPolicy, ESTIMATE_BYTES_PER_TOKEN, FoldBudget, FoldPlan, FoldRecord,
-    estimate_entry_tokens, extend_ledger, plan_fold, summary_request,
+    SummaryDirectives, estimate_entry_tokens, extend_ledger, plan_fold, summary_request,
 };
 use crate::failure::{FailureClass, ProviderFailure};
-use crate::frame::{AbortReason, CompactionMode, FinishReason, Frame, UsageSource};
-use crate::interact::{InteractionBroker, ParkedInteraction};
-use crate::lexicon::{Lexicon, SummaryDirectives};
+use crate::frame::{AbortReason, CompactionMode, FinishReason, Frame, TurnErrorCode, UsageSource};
+use crate::interact::{Interaction, InteractionBroker};
 use crate::replay::{ReplayInput, ReplayTarget, estimate_request_tokens, replay, request_bytes};
 use crate::sink::{FrameSink, TurnCancel};
 use crate::tool::{LOAD_TOOL_GROUP, ToolSet};
@@ -64,10 +63,10 @@ pub trait TurnJournal: Send + Sync {
     /// Re-arm the turn's lease right before an approved tool runs: an approval can arrive long
     /// after the lease lapsed, and a tool must not run under a successor's claim.
     async fn renew_lease(&self) -> JournalOutcome;
-    /// Durably record the card the turn is about to wait on — before the card is announced, so
-    /// an answer landing on any replica is checked against it — or, with `None`, that it waits
-    /// on none any more.
-    async fn parked(&self, interaction: Option<&ParkedInteraction>) -> JournalOutcome;
+    /// Durably record the card the turn is about to wait on, whole — before it is announced, so an
+    /// answer landing on any replica is judged against it — or, with `None`, that it waits on none
+    /// any more.
+    async fn parked(&self, interaction: Option<&Interaction>) -> JournalOutcome;
 }
 
 /// What a journal write reported — the turn's go/no-go signal.
@@ -106,7 +105,7 @@ impl TurnJournal for NoJournal {
         JournalOutcome::Recorded
     }
 
-    async fn parked(&self, _interaction: Option<&ParkedInteraction>) -> JournalOutcome {
+    async fn parked(&self, _interaction: Option<&Interaction>) -> JournalOutcome {
         JournalOutcome::Recorded
     }
 }
@@ -194,7 +193,6 @@ pub struct TurnRequest {
     pub active_groups: Vec<String>,
     pub policy: TurnPolicy,
     pub directives: SummaryDirectives,
-    pub lexicon: Lexicon,
 }
 
 /// A turn's channels to its host.
@@ -293,7 +291,6 @@ struct Turn {
     active_groups: BTreeSet<String>,
     policy: TurnPolicy,
     directives: SummaryDirectives,
-    lexicon: Lexicon,
     frames: FrameSink,
     cancel: TurnCancel,
     journal: Arc<dyn TurnJournal>,
@@ -338,7 +335,6 @@ impl Turn {
             active_groups: request.active_groups.into_iter().collect(),
             policy: request.policy,
             directives: request.directives,
-            lexicon: request.lexicon,
             frames: channels.frames,
             cancel: channels.cancel,
             journal: channels.journal,
@@ -948,8 +944,8 @@ impl Turn {
                 let _ = self
                     .frames
                     .send(Frame::Error {
-                        code: class.code().to_owned(),
-                        message: self.lexicon.failure_message(class).to_owned(),
+                        code: TurnErrorCode::Provider(class),
+                        message: class.message().to_owned(),
                     })
                     .await;
             }

@@ -2,9 +2,9 @@
 //! save, rename, and delete one — every change asks the user for approval.
 
 use drawboy::{
-    AssistantContent, AssistantEntry, Entry, FoldRecord, InteractionKind, Origin, RoundEnd, Tool,
-    ToolCallBlock, ToolContext, ToolEffect, ToolOutcome, ToolResultEntry, ToolSet, UserContent,
-    UserEntry, async_trait, mint_call_id,
+    AssistantContent, AssistantEntry, Entry, FoldRecord, Interaction, InteractionAnswer, Origin,
+    RoundEnd, Tool, ToolCallBlock, ToolContext, ToolEffect, ToolError, ToolOutcome, ToolOutput,
+    ToolResultEntry, ToolSet, UserContent, UserEntry, Verdict, async_trait, mint_call_id,
 };
 use serde_json::{Value, json};
 
@@ -38,12 +38,12 @@ impl Tool for ListNotes {
         ToolEffect::ReadOnly
     }
 
-    async fn call(&self, _input: Value, _context: &ToolContext) -> Value {
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         let notes: Vec<Value> = NOTES
             .iter()
             .map(|(id, title)| json!({ "id": id, "title": title }))
             .collect();
-        json!({ "notes": notes })
+        Ok(json!({ "notes": notes }).into())
     }
 }
 
@@ -75,8 +75,8 @@ impl Tool for SaveNote {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
-        json!({ "saved": { "id": 4, "title": input["title"] } })
+    async fn call(&self, input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
+        Ok(json!({ "saved": { "id": 4, "title": input["title"] } }).into())
     }
 }
 
@@ -108,11 +108,11 @@ impl Tool for RenameNote {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
+    async fn call(&self, input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         if known(&input["id"]) {
-            json!({ "renamed": { "id": input["id"], "title": input["title"] } })
+            Ok(json!({ "renamed": { "id": input["id"], "title": input["title"] } }).into())
         } else {
-            json!({ "error": "no note has that id" })
+            Err("no note has that id".into())
         }
     }
 }
@@ -142,11 +142,11 @@ impl Tool for DeleteNote {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
+    async fn call(&self, input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         if known(&input["id"]) {
-            json!({ "deleted": input["id"] })
+            Ok(json!({ "deleted": input["id"] }).into())
         } else {
-            json!({ "error": "no note has that id" })
+            Err("no note has that id".into())
         }
     }
 }
@@ -232,7 +232,7 @@ fn trip_history() -> Vec<Entry> {
             vec![AssistantContent::ToolCall(ToolCallBlock {
                 call_id: call_id.clone(),
                 name: "save_note".into(),
-                input: note,
+                input: note.clone(),
                 provider: None,
             })],
             RoundEnd::ToolUse,
@@ -241,10 +241,13 @@ fn trip_history() -> Vec<Entry> {
             call_id,
             name: "save_note".into(),
             mutating: true,
-            asked: Some(InteractionKind::Approval),
+            interactions: vec![
+                Interaction::approval("h2-card", note)
+                    .answered(InteractionAnswer::Approval(Verdict::Approved)),
+            ],
             outcome: ToolOutcome::Succeeded,
             output: json!({ "saved": { "id": 4, "title": "Kyoto trip" } }),
-            words: None,
+            display: None,
             data: Vec::new(),
         }),
         said("Saved a note titled \"Kyoto trip\" with the dates, the budget, and Aiko's plans."),

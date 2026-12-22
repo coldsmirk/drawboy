@@ -12,20 +12,21 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::frame::InteractionKind;
 use crate::interact::{
-    Answer, AskQuestion, InteractionAnswer, ParkedInteraction, Resolution, Verdict,
+    Answer, AskQuestion, InteractionAnswer, Question, QuestionAnswer, Resolution, Verdict,
 };
 use crate::model::{ModelProfile, ModelSource};
 use crate::provider::ProviderKind;
 use crate::sink::CancelReason;
-use crate::tool::{Tool, ToolContext, ToolEffect, ToolGroup};
+use crate::tool::{Tool, ToolContext, ToolEffect, ToolError, ToolGroup, ToolOutput};
 use crate::transcript::{
     AssistantContent, ProviderCall, ToolOutcome, ToolResultEntry, UserContent,
 };
 use crate::transport::scripted::{Script, Step};
 use crate::transport::{Completion, RoundEvent, classify_response};
-use crate::ui_message::{AssistantPart, ToolState, UiMessage, UserPart, derive_ui_messages};
+use crate::ui_message::{
+    AssistantPart, NoticeCode, ToolPart, ToolState, UiMessage, UserPart, derive_ui_messages,
+};
 
 const SESSION: &str = "s1";
 
@@ -197,7 +198,7 @@ struct Journal {
     /// The running turn's cancel (the harness hands it over).
     turn: Mutex<Option<TurnCancel>>,
     /// Every card record, in order.
-    parks: Mutex<Vec<Option<ParkedInteraction>>>,
+    parks: Mutex<Vec<Option<Interaction>>>,
 }
 
 impl Journal {
@@ -230,7 +231,7 @@ impl TurnJournal for Journal {
         self.refuse_renewal.unwrap_or(JournalOutcome::Recorded)
     }
 
-    async fn parked(&self, interaction: Option<&ParkedInteraction>) -> JournalOutcome {
+    async fn parked(&self, interaction: Option<&Interaction>) -> JournalOutcome {
         self.parks.lock().unwrap().push(interaction.cloned());
         JournalOutcome::Recorded
     }
@@ -287,7 +288,7 @@ impl Tool for Probe {
         self.effect
     }
 
-    async fn call(&self, _input: Value, context: &ToolContext) -> Value {
+    async fn call(&self, _input: Value, context: &ToolContext) -> Result<ToolOutput, ToolError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(journal) = &self.journal {
             *self.seen.lock().unwrap() = journal.checkpoints.lock().unwrap().last().cloned();
@@ -296,7 +297,7 @@ impl Tool for Probe {
             .emit_data("probe.ran", json!({ "tool": self.name }))
             .await;
         tokio::time::sleep(self.delay).await;
-        json!({ "ok": true })
+        Ok(json!({ "ok": true }).into())
     }
 }
 
@@ -321,8 +322,37 @@ impl Tool for Panicker {
         self.0
     }
 
-    async fn call(&self, _input: Value, _context: &ToolContext) -> Value {
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         panic!("host bug")
+    }
+}
+
+/// A tool that ends as it is told.
+struct Ends {
+    effect: ToolEffect,
+    end: Result<ToolOutput, ToolError>,
+}
+
+#[async_trait]
+impl Tool for Ends {
+    fn name(&self) -> &str {
+        "ends"
+    }
+
+    fn description(&self) -> &str {
+        "Ends as it is told."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn effect(&self) -> ToolEffect {
+        self.effect
+    }
+
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
+        self.end.clone()
     }
 }
 
@@ -347,15 +377,13 @@ impl Tool for Interviewer {
         ToolEffect::ReadOnly
     }
 
-    async fn call(&self, _input: Value, context: &ToolContext) -> Value {
-        let question = crate::interact::Question {
-            question: "Which system?".into(),
-            options: Vec::new(),
-            multi_select: false,
-        };
-        match context.ask(vec![question]).await {
-            Ok(answers) => json!({ "answers": answers }),
-            Err(error) => json!({ "error": error.to_string() }),
+    async fn call(&self, _input: Value, context: &ToolContext) -> Result<ToolOutput, ToolError> {
+        match context
+            .ask(vec![Question::new("system", "Which system?")])
+            .await
+        {
+            Ok(answers) => Ok(json!({ "answers": answers }).into()),
+            Err(error) => Err(error.to_string().into()),
         }
     }
 }
@@ -478,7 +506,6 @@ impl Harness {
             active_groups: Vec::new(),
             policy: self.policy,
             directives: SummaryDirectives::default(),
-            lexicon: Lexicon::default(),
         };
         *self.journal.turn.lock().unwrap() = Some(cancel.clone());
         let journal = self.journal.clone();
@@ -508,9 +535,10 @@ impl Harness {
                 None => receiver.recv().await,
             };
             let Some(frame) = frame else { break };
-            if let Frame::InteractionRequest { id, .. } = &frame {
+            if let Frame::InteractionRequest { interaction, .. } = &frame {
                 if let Some(answer) = self.answers.get(cards).or(self.answers.last()) {
-                    let (broker, id, answer) = (broker.clone(), id.clone(), answer.clone());
+                    let (broker, id, answer) =
+                        (broker.clone(), interaction.id().to_owned(), answer.clone());
                     let delay = self.answer_delay;
                     answers.push(tokio::spawn(async move {
                         tokio::time::sleep(delay).await;
@@ -601,7 +629,6 @@ impl Run {
             &self.outcome.entries,
             self.first_position,
             &self.outcome.folds,
-            &Lexicon::default(),
         )
     }
 
@@ -632,7 +659,7 @@ fn kind(frame: &Frame) -> &'static str {
         Frame::ToolOutputError { .. } => "tool_output_error",
         Frame::ToolOutputDenied { .. } => "tool_output_denied",
         Frame::ToolOutputUnknown { .. } => "tool_output_unknown",
-        Frame::ToolOutputInterrupted { .. } => "tool_output_interrupted",
+        Frame::ToolNotExecuted { .. } => "tool_not_executed",
         Frame::InteractionRequest { .. } => "interaction_request",
         Frame::InteractionResolved { .. } => "interaction_resolved",
         Frame::Data { .. } => "data",
@@ -646,11 +673,12 @@ fn kind(frame: &Frame) -> &'static str {
     }
 }
 
-fn wire_name(value: impl serde::Serialize) -> String {
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .expect("a unit variant serializes as its name")
+/// A code as the notice of the same name.
+fn notice(code: impl serde::Serialize) -> AssistantPart {
+    AssistantPart::Notice {
+        code: serde_json::from_value(serde_json::to_value(code).unwrap())
+            .expect("every reason has a notice of its name"),
+    }
 }
 
 /// The turn as a client rebuilds it from the frames alone, by the reducer's rules (PROTOCOL.md
@@ -700,10 +728,10 @@ impl ClientView {
         }
     }
 
-    fn settle(&mut self, id: &str, settled: ToolState, text: &str) {
-        if let AssistantPart::Tool { state, summary, .. } = self.part(id) {
-            *state = settled;
-            *summary = Some(text.to_owned());
+    fn call(&mut self, tool_call_id: &str) -> &mut ToolPart {
+        match self.part(tool_call_id) {
+            AssistantPart::Tool(call) => call,
+            other => panic!("expected a call, got {other:?}"),
         }
     }
 
@@ -734,72 +762,98 @@ impl ClientView {
                     text.push_str(delta);
                 }
             }
-            Frame::ToolInputStart { id, name } => self.push(
-                id,
-                AssistantPart::Tool {
-                    tool_call_id: id.clone(),
+            Frame::ToolInputStart { tool_call_id, name } => self.push(
+                tool_call_id,
+                AssistantPart::Tool(ToolPart {
+                    tool_call_id: tool_call_id.clone(),
                     name: name.clone(),
                     input: Value::Null,
+                    interactions: vec![],
                     state: ToolState::InputStreaming,
-                    asked: None,
-                    summary: None,
-                    words: None,
-                },
+                }),
             ),
-            Frame::ToolInputAvailable { id, name, input } => {
-                let complete = AssistantPart::Tool {
-                    tool_call_id: id.clone(),
+            Frame::ToolInputAvailable {
+                tool_call_id,
+                name,
+                input,
+            } => {
+                let complete = AssistantPart::Tool(ToolPart {
+                    tool_call_id: tool_call_id.clone(),
                     name: name.clone(),
                     input: input.clone(),
+                    interactions: vec![],
                     state: ToolState::InputAvailable,
-                    asked: None,
-                    summary: None,
-                    words: None,
-                };
-                match self.parts.iter_mut().find(|(key, _)| key == id) {
+                });
+                match self.parts.iter_mut().find(|(key, _)| key == tool_call_id) {
                     Some((_, part)) => *part = complete,
-                    None => self.push(id, complete),
+                    None => self.push(tool_call_id, complete),
                 }
             }
             Frame::InteractionRequest {
-                kind, tool_call_id, ..
-            } => {
-                if let AssistantPart::Tool { state, asked, .. } = self.part(tool_call_id) {
-                    asked.get_or_insert(*kind);
-                    if *kind == InteractionKind::Approval {
-                        *state = ToolState::ApprovalRequested;
-                    }
-                }
-            }
-            Frame::InteractionResolved { tool_call_id, .. } => {
-                if let AssistantPart::Tool { state, .. } = self.part(tool_call_id)
-                    && *state == ToolState::ApprovalRequested
-                {
-                    *state = ToolState::ApprovalResponded;
-                }
-            }
-            Frame::ToolOutputAvailable { id, summary, .. } => {
-                self.settle(id, ToolState::OutputAvailable, summary);
-            }
-            Frame::ToolOutputError { id, summary, .. } => {
-                self.settle(id, ToolState::OutputError, summary);
-            }
-            Frame::ToolOutputDenied {
-                id,
-                summary,
-                words: said,
+                tool_call_id,
+                interaction,
                 ..
             } => {
-                self.settle(id, ToolState::OutputDenied, summary);
-                if let AssistantPart::Tool { words, .. } = self.part(id) {
-                    words.clone_from(said);
+                let call = self.call(tool_call_id);
+                if let Interaction::Approval { input, .. } = interaction {
+                    call.input = input.clone();
+                    call.state = ToolState::ApprovalRequested;
+                }
+                call.interactions.push(interaction.clone());
+            }
+            Frame::InteractionResolved {
+                tool_call_id,
+                interaction_id,
+                answer,
+            } => {
+                let call = self.call(tool_call_id);
+                for card in &mut call.interactions {
+                    if card.id() == interaction_id {
+                        *card = card.clone().answered(answer.clone());
+                    }
+                }
+                if call.state == ToolState::ApprovalRequested {
+                    call.state = ToolState::ApprovalResponded;
                 }
             }
-            Frame::ToolOutputUnknown { id, summary, .. } => {
-                self.settle(id, ToolState::OutputUnknown, summary);
+            Frame::ToolOutputAvailable {
+                tool_call_id,
+                output,
+                clipped,
+                ..
+            } => {
+                self.call(tool_call_id).state = ToolState::OutputAvailable {
+                    output: output.clone(),
+                    clipped: *clipped,
+                };
             }
-            Frame::ToolOutputInterrupted { id, summary, .. } => {
-                self.settle(id, ToolState::Interrupted, summary);
+            Frame::ToolOutputError {
+                tool_call_id,
+                error,
+                clipped,
+                ..
+            } => {
+                self.call(tool_call_id).state = ToolState::OutputError {
+                    error: error.clone(),
+                    clipped: *clipped,
+                };
+            }
+            Frame::ToolOutputUnknown {
+                tool_call_id,
+                error,
+                clipped,
+                ..
+            } => {
+                self.call(tool_call_id).state = ToolState::OutputUnknown {
+                    error: error.clone(),
+                    clipped: *clipped,
+                };
+            }
+            Frame::ToolOutputDenied { tool_call_id, .. } => {
+                self.call(tool_call_id).state = ToolState::OutputDenied;
+            }
+            Frame::ToolNotExecuted { tool_call_id, .. } => {
+                self.call(tool_call_id).state = ToolState::NotExecuted;
             }
             Frame::Data {
                 tool_call_id,
@@ -847,16 +901,11 @@ impl ClientView {
                     self.messages.insert(at, seam);
                 }
             }
-            Frame::Abort { reason } => self.push(
-                "",
-                AssistantPart::Notice {
-                    code: wire_name(reason),
-                },
-            ),
+            Frame::Abort { reason } => self.push("", notice(reason)),
             Frame::Error { code, message } => self.push(
                 "",
                 AssistantPart::Error {
-                    code: code.clone(),
+                    code: *code,
                     message: message.clone(),
                 },
             ),
@@ -865,12 +914,7 @@ impl ClientView {
                     reason,
                     FinishReason::Length | FinishReason::ContentFilter | FinishReason::MaxRounds
                 ) {
-                    self.push(
-                        "",
-                        AssistantPart::Notice {
-                            code: wire_name(reason),
-                        },
-                    );
+                    self.push("", notice(reason));
                 }
             }
             _ => {}
@@ -1148,7 +1192,7 @@ async fn an_unrecordable_intent_stops_the_turn_before_the_side_effect() {
     assert_eq!(
         run.parts().last(),
         Some(&AssistantPart::Notice {
-            code: "audit_unavailable".into()
+            code: NoticeCode::AuditUnavailable
         })
     );
 }
@@ -1263,12 +1307,12 @@ impl Tool for Chatty {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, _input: Value, context: &ToolContext) -> Value {
+    async fn call(&self, _input: Value, context: &ToolContext) -> Result<ToolOutput, ToolError> {
         self.ran.lock().unwrap().push(self.name);
         for step in 0..self.frames {
             context.emit_data("progress", json!({ "step": step })).await;
         }
-        json!({ "ok": true })
+        Ok(json!({ "ok": true }).into())
     }
 }
 
@@ -1314,7 +1358,6 @@ async fn a_client_that_stops_reading_mid_round_gets_no_further_call() {
             active_groups: Vec::new(),
             policy: policy(),
             directives: SummaryDirectives::default(),
-            lexicon: Lexicon::default(),
         },
         TurnChannels {
             frames: FrameSink::new(sender, Duration::from_millis(10)),
@@ -1374,7 +1417,7 @@ async fn a_superseded_checkpoint_stops_the_turn() {
 async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs() {
     for (verdict, outcome) in [
         (Verdict::Approved, ToolOutcome::Succeeded),
-        (Verdict::Denied { words: None }, ToolOutcome::Denied),
+        (Verdict::Denied { reason: None }, ToolOutcome::Denied),
     ] {
         let approved = verdict == Verdict::Approved;
         let journal = Arc::new(Journal::default());
@@ -1387,7 +1430,7 @@ async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs(
         let run = Harness::new(model)
             .tools(ToolSet::new().tool_requiring_approval(tool))
             .journal(journal.clone())
-            .answer(InteractionAnswer::Approval(verdict))
+            .answer(InteractionAnswer::Approval(verdict.clone()))
             .run()
             .await;
         assert_eq!(calls.load(Ordering::SeqCst), usize::from(approved));
@@ -1396,39 +1439,40 @@ async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs(
             usize::from(approved)
         );
         assert_eq!(run.results(), [("save_note", outcome)]);
-        let card = run
+        let (tool_call_id, card) = run
             .frames
             .iter()
             .find_map(|frame| match frame {
                 Frame::InteractionRequest {
-                    kind, tool_call_id, ..
-                } => Some((*kind, tool_call_id.clone())),
+                    tool_call_id,
+                    interaction,
+                    ..
+                } => Some((tool_call_id.clone(), interaction.clone())),
                 _ => None,
             })
             .expect("an approval card");
-        assert_eq!(card.0, InteractionKind::Approval);
+        let answered = card
+            .clone()
+            .answered(InteractionAnswer::Approval(verdict.clone()));
+        assert!(matches!(card, Interaction::Approval { answer: None, .. }));
         let result = run.result("save_note");
-        assert_eq!(card.1, result.call_id);
-        assert_eq!(result.asked, Some(InteractionKind::Approval));
-        assert_eq!(result.words, None);
+        assert_eq!(tool_call_id, result.call_id);
+        assert_eq!(result.interactions, std::slice::from_ref(&answered));
         // So does the intent a crash mid-run would leave standing.
         let intended = journal.checkpoints.lock().unwrap().iter().any(|entries| {
             matches!(entries.last(), Some(Entry::ToolResult(result))
                 if result.outcome == ToolOutcome::Unknown
-                    && result.asked == Some(InteractionKind::Approval))
+                    && result.interactions == std::slice::from_ref(&answered))
         });
         assert_eq!(intended, approved);
         assert!(run.kinds().contains(&"interaction_resolved"));
-        // The card was journaled while it waited, and cleared once answered.
-        let parks = journal.parks.lock().unwrap();
-        assert!(
-            matches!(parks.as_slice(), [Some(parked), None] if parked.kind == InteractionKind::Approval)
-        );
+        // The card was journaled whole while it waited, and cleared once answered.
+        assert_eq!(*journal.parks.lock().unwrap(), [Some(card), None]);
     }
 }
 
 #[tokio::test]
-async fn a_denial_in_words_is_read_in_the_same_turn_and_the_call_asked_anew() {
+async fn a_denial_with_a_reason_is_read_in_the_same_turn_and_the_call_asked_anew() {
     let journal = Arc::new(Journal::default());
     let tool = Probe::new("save_note", ToolEffect::Mutating);
     let calls = tool.calls.clone();
@@ -1448,7 +1492,7 @@ async fn a_denial_in_words_is_read_in_the_same_turn_and_the_call_asked_anew() {
         .tools(ToolSet::new().tool_requiring_approval(tool))
         .journal(journal.clone())
         .answer(InteractionAnswer::Approval(Verdict::Denied {
-            words: Some("标题用中文".into()),
+            reason: Some("标题用中文".into()),
         }))
         .answer(InteractionAnswer::Approval(Verdict::Approved))
         .run()
@@ -1467,8 +1511,8 @@ async fn a_denial_in_words_is_read_in_the_same_turn_and_the_call_asked_anew() {
         ]
     );
     let denied = run.result("save_note");
-    assert_eq!(denied.words.as_deref(), Some("标题用中文"));
-    assert_eq!(denied.output["user_said"], "标题用中文");
+    assert_eq!(denied.denial_reason(), Some("标题用中文"));
+    assert_eq!(denied.output["reason"], "标题用中文");
     // Recorded before anything followed it: a checkpoint holds the denial and no later round.
     assert!(
         journal
@@ -1484,10 +1528,116 @@ async fn a_denial_in_words_is_read_in_the_same_turn_and_the_call_asked_anew() {
     // The next round read them.
     let next = serde_json::to_string(&requests.round_requests()[1].messages).unwrap();
     assert!(next.contains("标题用中文"), "{next}");
-    assert!(run.frames.iter().any(|frame| matches!(
-        frame,
-        Frame::ToolOutputDenied { words: Some(words), .. } if words == "标题用中文"
-    )));
+}
+
+/// A turn whose one call goes to `tool`, named `name`.
+async fn one_call(name: &str, tool: impl Tool + 'static) -> Run {
+    let model = Scripted::rounds(vec![
+        vec![call("k1", name, json!({})), done(100, 5)],
+        vec![text("ok"), done(120, 5)],
+    ]);
+    Harness::new(model)
+        .tools(ToolSet::new().tool(tool))
+        .run()
+        .await
+}
+
+const MAY_HAVE_HAPPENED: &str =
+    "unknown: it may have taken effect; verify the current state before calling again";
+
+#[tokio::test]
+async fn a_call_is_recorded_and_read_as_its_tool_ends_it() {
+    use ToolEffect::{Mutating, ReadOnly};
+    let value = json!({ "error": "a member like any other", "rows": 2 });
+    let error = json!({ "code": "locked", "message": "it is locked" });
+    let unknown = || ToolError::unknown("it timed out");
+    for (effect, end, outcome, read) in [
+        (
+            Mutating,
+            Ok(value.clone().into()),
+            ToolOutcome::Succeeded,
+            value.clone(),
+        ),
+        (
+            ReadOnly,
+            Ok(json!("plain text").into()),
+            ToolOutcome::Succeeded,
+            json!("plain text"),
+        ),
+        (
+            Mutating,
+            Err(error.clone().into()),
+            ToolOutcome::Failed,
+            json!({ "error": error }),
+        ),
+        (
+            Mutating,
+            Err(unknown()),
+            ToolOutcome::Unknown,
+            json!({ "error": "it timed out", "outcome": MAY_HAVE_HAPPENED }),
+        ),
+        // A read changed nothing, whatever it says.
+        (
+            ReadOnly,
+            Err(unknown()),
+            ToolOutcome::Failed,
+            json!({ "error": "it timed out" }),
+        ),
+    ] {
+        let run = one_call("ends", Ends { effect, end }).await;
+        let result = run.result("ends");
+        assert_eq!((result.outcome, &result.output), (outcome, &read));
+        assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
+    }
+}
+
+/// The harness holds the stream and the record to one view; this one holds the view to the tool.
+#[tokio::test]
+async fn a_view_is_given_the_display_and_the_model_never_reads_it() {
+    let long = json!({ "text": "x".repeat(100_000) });
+    let shown = |end| async move {
+        let run = one_call(
+            "ends",
+            Ends {
+                effect: ToolEffect::Mutating,
+                end,
+            },
+        )
+        .await;
+        let read = run.result("ends").output.to_string();
+        let state = run.parts().into_iter().find_map(|part| match part {
+            AssistantPart::Tool(call) => Some(call.state),
+            _ => None,
+        });
+        (state.expect("the call"), read)
+    };
+    let whole = |output| ToolState::OutputAvailable {
+        output,
+        clipped: false,
+    };
+    for display in [json!({ "count": 3 }), Value::Null] {
+        let output = ToolOutput::new(json!({ "rows": [1, 2, 3] })).display(display.clone());
+        let (state, read) = shown(Ok(output)).await;
+        assert_eq!(state, whole(display.clone()));
+        assert_eq!(read, r#"{"rows":[1,2,3]}"#);
+
+        let error = ToolError::unknown("it timed out").display(display.clone());
+        let (state, read) = shown(Err(error)).await;
+        assert_eq!(
+            state,
+            ToolState::OutputUnknown {
+                error: Some(display),
+                clipped: false
+            }
+        );
+        assert!(read.contains("it timed out"));
+    }
+    let (state, read) = shown(Ok(long.clone().into())).await;
+    assert!(matches!(
+        state,
+        ToolState::OutputAvailable { clipped: true, .. }
+    ));
+    assert_eq!(read, long.to_string(), "the record keeps the whole");
 }
 
 /// A write that refuses titles naming a credential, as a host refuses content its schema allows.
@@ -1514,20 +1664,23 @@ impl Tool for Picky {
         self.tool.effect()
     }
 
-    fn check_arguments(&self, input: &Value) -> Result<(), Value> {
+    fn check_input(&self, input: &Value) -> Result<(), ToolError> {
         match input["title"].as_str() {
-            Some(title) if title.contains("password") => Err(self.refusal.clone()),
+            // Nothing ran: whatever the tool says, the call failed.
+            Some(title) if title.contains("password") => {
+                Err(ToolError::unknown(self.refusal.clone()))
+            }
             _ => Ok(()),
         }
     }
 
-    async fn call(&self, input: Value, context: &ToolContext) -> Value {
+    async fn call(&self, input: Value, context: &ToolContext) -> Result<ToolOutput, ToolError> {
         self.tool.call(input, context).await
     }
 }
 
 #[tokio::test]
-async fn arguments_a_tool_refuses_never_reach_an_approval_card_and_say_why_as_a_failed_call_does() {
+async fn an_input_its_tool_refuses_never_reaches_a_card_and_says_why_as_a_failed_call_does() {
     for refusal in [
         json!("no credentials here"),
         json!({ "code": "credential", "message": "no credentials here" }),
@@ -1597,7 +1750,7 @@ async fn a_client_leaving_an_approval_card_ends_the_turn_without_running_the_too
     assert_eq!(
         run.parts().last(),
         Some(&AssistantPart::Notice {
-            code: "client_gone".into()
+            code: NoticeCode::ClientGone
         })
     );
 }
@@ -1616,37 +1769,29 @@ async fn a_question_card_hands_the_answers_back_to_the_model() {
         ],
         vec![text("Using the ERP."), done(120, 5)],
     ]);
-    let answers = vec![Answer {
-        question: "Which system?".into(),
-        selected: vec!["erp".into()],
-    }];
+    let answers = vec![Answer::new("q1").selecting("o1").with_text("the new one")];
     let run = Harness::new(model)
         .tools(ToolSet::new().tool(AskQuestion))
-        .answer(InteractionAnswer::Question {
-            answers: answers.clone(),
-        })
+        .answer(InteractionAnswer::Question(QuestionAnswer { answers }))
         .run()
         .await;
-    let payload = run
-        .frames
-        .iter()
-        .find_map(|frame| match frame {
-            Frame::InteractionRequest {
-                kind: InteractionKind::Question,
-                payload,
-                ..
-            } => Some(payload.clone()),
-            _ => None,
-        })
-        .expect("a question card");
-    assert_eq!(payload["questions"][0]["options"][1]["label"], "crm");
     let result = run.result(AskQuestion::NAME);
     assert_eq!(result.outcome, ToolOutcome::Succeeded);
-    assert_eq!(result.output, json!({ "answers": answers }));
+    let [Interaction::Question { questions, .. }] = result.interactions.as_slice() else {
+        panic!("expected one card of questions");
+    };
+    assert_eq!(questions[0].options()[1].label(), "crm");
+    // The model reads what it asked and what was said, never an id.
+    assert_eq!(
+        result.output,
+        json!({ "answers": [
+            { "question": "Which system?", "selected": ["erp"], "text": "the new one" }
+        ] })
+    );
 }
 
 #[tokio::test]
-async fn invalid_arguments_are_refused_before_the_card_and_the_tool() {
+async fn an_input_its_schema_refuses_stops_before_the_card_and_the_tool() {
     let tool = Probe::new("save_note", ToolEffect::Mutating);
     let calls = tool.calls.clone();
     let model = Scripted::rounds(vec![
@@ -1664,7 +1809,7 @@ async fn invalid_arguments_are_refused_before_the_card_and_the_tool() {
     assert!(!run.kinds().contains(&"interaction_request"));
     let result = run.result("save_note");
     assert_eq!(result.outcome, ToolOutcome::Failed);
-    assert!(result.output["violations"].is_array());
+    assert!(result.output["error"]["violations"].is_array());
     assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
 }
 
@@ -1729,7 +1874,7 @@ async fn a_permanent_failure_is_not_retried_and_is_recorded() {
     assert!(!run.kinds().contains(&"retry"));
     assert!(matches!(
         run.parts().last(),
-        Some(AssistantPart::Error { code, .. }) if code == "authentication"
+        Some(AssistantPart::Error { code, .. }) if *code == TurnErrorCode::Provider(FailureClass::Authentication)
     ));
 }
 
@@ -1815,7 +1960,7 @@ async fn a_length_stop_is_the_turns_finish_reason() {
     assert_eq!(
         run.parts().last(),
         Some(&AssistantPart::Notice {
-            code: "length".into()
+            code: NoticeCode::Length
         })
     );
 }
@@ -1846,7 +1991,7 @@ async fn a_cancel_mid_stream_commits_the_partial_round() {
                 text: "partial".into()
             },
             AssistantPart::Notice {
-                code: "cancelled".into()
+                code: NoticeCode::Cancelled
             },
         ]
     );
@@ -1965,7 +2110,7 @@ async fn the_round_limit_finishes_the_turn_with_a_notice() {
     assert_eq!(
         run.parts().last(),
         Some(&AssistantPart::Notice {
-            code: "max_rounds".into()
+            code: NoticeCode::MaxRounds
         })
     );
 }
@@ -1993,9 +2138,9 @@ async fn tool_input_streams_under_one_id_before_the_call_completes() {
         .frames
         .iter()
         .filter_map(|frame| match frame {
-            Frame::ToolInputStart { id, .. }
-            | Frame::ToolInputDelta { id, .. }
-            | Frame::ToolInputAvailable { id, .. } => Some(id.as_str()),
+            Frame::ToolInputStart { tool_call_id, .. }
+            | Frame::ToolInputDelta { tool_call_id, .. }
+            | Frame::ToolInputAvailable { tool_call_id, .. } => Some(tool_call_id.as_str()),
             _ => None,
         })
         .collect();
@@ -2247,10 +2392,10 @@ async fn a_failed_summary_folds_by_truncation_keeping_the_ledger() {
                 call_id: "call_x".into(),
                 name: "save_note".into(),
                 mutating: true,
-                asked: Some(InteractionKind::Approval),
+                interactions: vec![],
                 outcome: ToolOutcome::Succeeded,
                 output: json!({ "saved": true }),
-                words: None,
+                display: None,
                 data: Vec::new(),
             }),
         ],
@@ -2305,19 +2450,16 @@ async fn time_parked_on_the_user_is_not_charged_to_the_tool_budget() {
         vec![call("k1", "interview", json!({})), done(100, 5)],
         vec![text("thanks"), done(120, 5)],
     ]);
-    let answers = vec![Answer {
-        question: "Which system?".into(),
-        selected: vec!["erp".into()],
-    }];
+    let answers = vec![Answer::new("system").with_text("the ERP")];
     let run = Harness::new(model)
         .tools(
             ToolSet::new()
                 .tool(Interviewer)
                 .max_tool_runtime(Duration::from_millis(100)),
         )
-        .answer(InteractionAnswer::Question {
+        .answer(InteractionAnswer::Question(QuestionAnswer {
             answers: answers.clone(),
-        })
+        }))
         .answer_after(Duration::from_millis(300))
         .run()
         .await;
@@ -2357,7 +2499,7 @@ async fn a_cancel_mid_thought_commits_the_streamed_reasoning() {
                 text: "deliberating".into()
             },
             AssistantPart::Notice {
-                code: "cancelled".into()
+                code: NoticeCode::Cancelled
             },
         ]
     );
@@ -2379,5 +2521,12 @@ async fn a_panicking_tool_ends_its_call_not_the_turn() {
             .await;
         assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
         assert_eq!(run.results(), [("flaky", outcome)]);
+        if effect == ToolEffect::Mutating {
+            // Nobody saw the end: there is no error of the tool's to show.
+            assert_eq!(
+                run.result("flaky").output,
+                json!({ "outcome": MAY_HAVE_HAPPENED })
+            );
+        }
     }
 }

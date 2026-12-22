@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::failure::FailureClass;
+use crate::interact::{Interaction, InteractionAnswer};
 
 /// One streamed protocol frame (PROTOCOL.md §3).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Frame {
     /// First frame of every turn: the session (fresh or existing), the send identity, and the
     /// transcript position of the turn's first entry — `GET /sessions/{id}?since=<position>`
@@ -51,65 +53,74 @@ pub enum Frame {
     },
     /// The model began a tool call; its arguments stream as `tool_input_delta` frames.
     ToolInputStart {
-        id: String,
+        tool_call_id: String,
         name: String,
     },
     /// A fragment of a streaming tool call's raw argument text.
     ToolInputDelta {
-        id: String,
+        tool_call_id: String,
         delta: String,
     },
     /// The model finished a tool call; the input is complete.
     ToolInputAvailable {
-        id: String,
+        tool_call_id: String,
         name: String,
         input: Value,
     },
-    /// The tool succeeded. `summary` is the display-clipped rendering of its output.
+    /// The tool succeeded: `output` is what its view is given ([`crate::ToolOutput`]).
     ToolOutputAvailable {
-        id: String,
+        tool_call_id: String,
         name: String,
-        summary: String,
+        output: Value,
+        /// Whether `output` was cut to what a view is given.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clipped: bool,
     },
-    /// The tool's output is an error value — or its arguments were refused before it ran.
+    /// The tool failed, or its input was refused before it ran.
     ToolOutputError {
-        id: String,
+        tool_call_id: String,
         name: String,
-        summary: String,
+        error: Value,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clipped: bool,
     },
-    /// The user denied the approval card; the tool never ran.
-    ToolOutputDenied {
-        id: String,
-        name: String,
-        summary: String,
-        /// What the user said instead of approving (absent when they only declined).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        words: Option<String>,
-    },
-    /// The call began and its end was never observed: its effect may or may not have happened.
+    /// The call may have taken effect: its tool says so, with an `error`, or its end was never
+    /// observed, with none.
     ToolOutputUnknown {
-        id: String,
+        tool_call_id: String,
         name: String,
-        summary: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::json::present"
+        )]
+        error: Option<Value>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clipped: bool,
+    },
+    /// The user denied the call: it never ran. Why, where they said, is in the `answer` of the
+    /// `interaction_resolved` before it.
+    ToolOutputDenied {
+        tool_call_id: String,
+        name: String,
     },
     /// The turn ended before the call ran: it changed nothing.
-    ToolOutputInterrupted {
-        id: String,
+    ToolNotExecuted {
+        tool_call_id: String,
         name: String,
-        summary: String,
     },
-    /// A tool parked awaiting the user (approval or question card). Answers travel over REST.
+    /// The call waits on the user. Answers travel over REST.
     InteractionRequest {
-        id: String,
         tool_call_id: String,
-        kind: InteractionKind,
         name: String,
-        payload: Value,
+        /// The card, without an answer.
+        interaction: Interaction,
     },
-    /// The parked tool unparked (an answer arrived — on this or any replica).
+    /// The card has its answer — given on this or any replica.
     InteractionResolved {
-        id: String,
         tool_call_id: String,
+        interaction_id: String,
+        answer: InteractionAnswer,
     },
     /// Host extension frame, emitted by the tool call `tool_call_id` while it runs.
     Data {
@@ -141,9 +152,9 @@ pub enum Frame {
         delay_ms: u64,
         code: FailureClass,
     },
-    /// The turn failed. `code` is machine-readable; `message` is display-ready.
+    /// The turn failed. A view says it by its `code`; `message` is English, for whoever diagnoses.
     Error {
-        code: String,
+        code: TurnErrorCode,
         message: String,
     },
     /// The runtime terminated the turn — machine-readable; the client localizes.
@@ -156,14 +167,43 @@ pub enum Frame {
     },
 }
 
-/// What a parked interaction is asking of the user.
+/// What failed in a turn (PROTOCOL.md §3.2 `error`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InteractionKind {
-    /// The model asked clarifying questions; the payload is the question list.
-    Question,
-    /// A tool that needs approval wants to run; the payload is its input.
-    Approval,
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum TurnErrorCode {
+    /// The provider request failed.
+    Provider(FailureClass),
+    /// The turn's record did not land with its end.
+    Commit(CommitFailure),
+}
+
+/// How a turn's commit failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommitFailure {
+    /// Storage is unavailable; the commit is retried in the background.
+    #[serde(rename = "commit_pending")]
+    Pending,
+    /// Storage refused the commit; what the turn's checkpoints recorded stands.
+    #[serde(rename = "commit_failed")]
+    Failed,
+}
+
+impl TurnErrorCode {
+    /// What happened, in English: for logs and for whoever diagnoses. A view speaks by the code.
+    pub fn message(self) -> &'static str {
+        match self {
+            TurnErrorCode::Provider(class) => class.message(),
+            TurnErrorCode::Commit(CommitFailure::Pending) => {
+                "the end of this turn is not saved yet: storage is unavailable and the server keeps \
+                 retrying"
+            }
+            TurnErrorCode::Commit(CommitFailure::Failed) => {
+                "the end of this turn could not be saved: storage refused it; what was recorded \
+                 before it stands"
+            }
+        }
+    }
 }
 
 /// Where a [`Frame::Usage`] snapshot's numbers came from.
@@ -225,22 +265,24 @@ pub enum FinishReason {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interact::Verdict;
     use serde_json::json;
 
     #[test]
     fn frames_serialize_with_snake_case_type_tags() {
         assert_eq!(
-            serde_json::to_value(Frame::ToolOutputInterrupted {
-                id: "call_1".into(),
+            serde_json::to_value(Frame::ToolOutputUnknown {
+                tool_call_id: "call_1".into(),
                 name: "save_note".into(),
-                summary: "{}".into(),
+                error: Some(Value::Null),
+                clipped: false,
             })
             .unwrap(),
             json!({
-                "type": "tool_output_interrupted",
-                "id": "call_1",
+                "type": "tool_output_unknown",
+                "tool_call_id": "call_1",
                 "name": "save_note",
-                "summary": "{}",
+                "error": null,
             })
         );
         assert_eq!(
@@ -284,15 +326,30 @@ mod tests {
                 delta: "你好".into(),
             },
             Frame::ToolInputDelta {
-                id: "call_1".into(),
+                tool_call_id: "call_1".into(),
                 delta: "{\"ti".into(),
             },
-            Frame::InteractionRequest {
-                id: "i1".into(),
+            Frame::ToolOutputUnknown {
                 tool_call_id: "call_1".into(),
-                kind: InteractionKind::Approval,
                 name: "save_note".into(),
-                payload: json!({"title": "x"}),
+                error: Some(Value::Null),
+                clipped: false,
+            },
+            Frame::ToolOutputUnknown {
+                tool_call_id: "call_1".into(),
+                name: "save_note".into(),
+                error: None,
+                clipped: false,
+            },
+            Frame::InteractionRequest {
+                tool_call_id: "call_1".into(),
+                name: "save_note".into(),
+                interaction: Interaction::approval("i1", json!({"title": "x"})),
+            },
+            Frame::InteractionResolved {
+                tool_call_id: "call_1".into(),
+                interaction_id: "i1".into(),
+                answer: InteractionAnswer::Approval(Verdict::Approved),
             },
             Frame::Usage {
                 used: 1200,
@@ -310,8 +367,12 @@ mod tests {
                 payload: json!({"id": 7}),
             },
             Frame::Error {
-                code: "rate_limited".into(),
+                code: TurnErrorCode::Provider(FailureClass::RateLimited),
                 message: "slow down".into(),
+            },
+            Frame::Error {
+                code: TurnErrorCode::Commit(CommitFailure::Pending),
+                message: "later".into(),
             },
             Frame::Abort {
                 reason: AbortReason::Cancelled,
