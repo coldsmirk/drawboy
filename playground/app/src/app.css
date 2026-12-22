@@ -10,10 +10,23 @@ body {
 
 .playground-bar {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 16px 8px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.playground-name {
+  white-space: nowrap;
+}
+
+.playground-scenario {
+  width: 240px;
+}
+
+.playground-hint {
+  flex: 1 1 280px;
 }
 
 .playground-main {
@@ -30,7 +43,7 @@ body {
 }
 
 .playground-panel[data-width="400"] {
-  width: 400px;
+  width: min(400px, 100%);
 }
 
 .playground-devtools {
