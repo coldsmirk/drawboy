@@ -2171,7 +2171,10 @@ async fn an_overrunning_mutating_call_is_recorded_unknown_and_stops_the_turn() {
         run.end(),
         TurnEnd::Interrupted(InterruptReason::ToolTimeout)
     );
-    assert_eq!(run.results(), [("sync_remote", ToolOutcome::Unknown)]);
+    // What the model reads says that nobody saw the end, and nothing of a failure.
+    let result = run.result("sync_remote");
+    assert_eq!(result.outcome, ToolOutcome::Unknown);
+    assert_eq!(result.output, json!({ "outcome": MAY_HAVE_HAPPENED }));
 }
 
 #[tokio::test]
