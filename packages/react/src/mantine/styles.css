@@ -1048,7 +1048,22 @@
   font-size: var(--mantine-font-size-xs);
 }
 
-/* The labeled code card (purser's structure): ONE bordered card, two surfaces — the header
+/* The block is one plane, the code's own. Prose gives every `pre` a box, and its `code` none: neither
+   holds in here, whatever order the host loads Mantine's stylesheets in. */
+.drawboy-code pre {
+  padding: 0;
+  margin: 0;
+  overflow: visible;
+  background: none;
+  border-radius: 0;
+}
+
+.drawboy-code pre code {
+  padding: 10px 12px;
+  background: var(--ch-background);
+}
+
+/* The labeled code card: ONE bordered card, two surfaces — the header
    strip sits on the panel surface (chrome), while the code body keeps its tinted field
    (content). A tinted area = where the content lives, the same grammar as inputs and the
    tool cards' JSON wells. */
