@@ -311,6 +311,7 @@ describe("Composer", () => {
       <Composer
         textareaProps={{
           "aria-label": "Message",
+          "data-autofocus": true,
           onKeyDown: event => {
             if (event.key === "Enter" && event.currentTarget.value.startsWith("/")) {
               event.preventDefault();
@@ -320,6 +321,7 @@ describe("Composer", () => {
       />,
       client
     );
+    expect(input()).toHaveAttribute("data-autofocus", "true");
     type("/notes");
     fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Enter" });
     expect(client.sent).toEqual([]);

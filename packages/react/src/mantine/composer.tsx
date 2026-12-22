@@ -4,7 +4,7 @@
 // `submitDraft` — which queues behind a running reply and, while an approval waits, declines it with
 // the words. What the client would not send (`draftObstacle`) is said beneath the box as it is written.
 
-import type { TextareaProps } from "@mantine/core";
+import type { DataAttributes, TextareaProps } from "@mantine/core";
 import type { ClipboardEvent, CompositionEvent, KeyboardEvent, ReactNode } from "react";
 
 import type { ImageIntake } from "./image-intake";
@@ -40,10 +40,11 @@ export interface ComposerProps {
    */
   toolbar?: ReactNode;
   /**
-   * The input's own props. A handler of the host's runs first, and one that prevents the event's
+   * The input's own props, `data-*` among them (`data-autofocus`, which a dialog's focus trap looks
+   * for). A handler of the host's runs first, and one that prevents the event's
    * default keeps the composer's from running (a menu that takes Enter).
    */
-  textareaProps?: Omit<TextareaProps, "classNames" | "defaultValue" | "disabled" | "onChange" | "placeholder" | "ref" | "value">;
+  textareaProps?: Omit<TextareaProps, "classNames" | "defaultValue" | "disabled" | "onChange" | "placeholder" | "ref" | "value"> & DataAttributes;
   classNames?: Partial<Record<ComposerPart, string>>;
 }
 
