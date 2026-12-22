@@ -15,8 +15,8 @@ compaction, durable memory, the SSE protocol, and a Mantine chat UI).
 | [`drawboy-host`](crates/drawboy-host) | The framework-agnostic runtime: storage ports, the `Host` seam, `Principal`, the fenced turn lifecycle, provider and memory services, the cross-replica relay — plus in-memory stores and a port conformance suite. |
 | [`drawboy-axum`](crates/drawboy-axum) | The HTTP adapter: `chat_router` (turns, sessions, cancels, cards, status) and `admin_router` (providers, memory). |
 | [`drawboy-postgres`](crates/drawboy-postgres) | sqlx implementations of every port, versioned migrations, and the LISTEN/NOTIFY relay. |
-| [`@coldsmirk/drawboy-core`](packages/core) | Framework-free client: protocol types, SSE parsing, the `UiMessage` reducer, `createAssistantClient` (a turn state machine with send reconciliation) and `createAdminClient`. |
-| [`@coldsmirk/drawboy-react`](packages/react) | The React provider and hooks with English + zh-CN locales, needing no component library; under `/mantine`, Mantine 9 compound components + the formed `<AssistantPanel>` / `<AssistantDrawer>`, `--drawboy-*` theming, and `<AssistantDevtools>`. |
+| [`@coldsmirk/drawboy-core`](packages/core) | The client without a framework: the wire's types, the reducer from frames to messages, `createAssistantClient` (one view: its turn, its draft, its queue, the card that waits) and `createAdminClient`. |
+| [`@coldsmirk/drawboy-react`](packages/react) | The React provider and hooks, what a host says of its tools, and the words in English and Chinese, needing no component library; under `/mantine`, a Mantine 9 kit: the formed `<AssistantPanel>` / `<AssistantDrawer>`, every part they are made of, and `<AssistantDevtools>`. |
 | [`drawboy-evals`](evals) | Behavioral evals (not published): real model turns through the engine, graded by what the model did and by a judge model. |
 
 [`docs/PROTOCOL.md`](docs/PROTOCOL.md) is the versioned wire contract (golden fixtures recorded
@@ -34,8 +34,8 @@ pnpm install
 pnpm --filter drawboy-minimal-host-app dev       # UI on http://localhost:5330
 ```
 
-Try: 「现在有哪些笔记？」 (a read tool), 「保存一条笔记：买牛奶」 (an approval card — deny it
-too), 「帮我决定笔记的整理方式」 (a question card).
+Try "What notes are there?" (a tool that reads), "Save a note: buy milk" (an approval card: approve it,
+deny it, or type what you want instead) and "Help me decide how to sort my notes" (a question card).
 
 ## Installing
 
@@ -56,7 +56,7 @@ TypeScript packages on [npm](https://www.npmjs.com):
 
 ```bash
 pnpm add @coldsmirk/drawboy-core @coldsmirk/drawboy-react
-pnpm add @mantine/core @mantine/hooks @mantine/code-highlight  # for the UI under /mantine
+pnpm add @mantine/core @mantine/hooks @mantine/code-highlight  # for the kit under /mantine
 ```
 
 ## Embedding
@@ -97,15 +97,25 @@ trusted with everything its tools read.
 ```tsx
 const client = createAssistantClient({ transport: (path, init) => fetch(`/assistant${path}`, …) });
 
-<AssistantProvider client={client} locale={locales.zhCN}>
+<AssistantProvider client={client} tools={{ save_note: { label: "Save note" } }}>
   <AssistantPanel />
 </AssistantProvider>
 ```
+
+How each tool's calls are drawn, and whether they are, is the host's to say; so is what it is drawn
+with. [`packages/react`](packages/react) shows both.
 
 The active provider's model is the default; operators may offer users more beside it
 (`PUT /assistant/admin/config/offered`, or `assistant.providers().offer(…)` from host code), and
 the panel's model control becomes a menu users pick from — prompts, tools, and keys stay the
 deployment's.
+
+## What is not here
+
+So that nobody has to find out: the providers are a chosen set (no Gemini, Azure or Bedrock, and no
+transport of a host's own); images are the only files; no MCP server is a tool by itself; calls run one
+at a time; an input is approved as it was shown, never edited; a card asks an approval or questions,
+never a form.
 
 ## Commands
 

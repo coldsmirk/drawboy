@@ -20,13 +20,13 @@ async function refusedBy(response: Response): Promise<TransportError> {
 it.each([
   {
     name: "drawboy's, by its code",
-    headers: { [PROTOCOL_HEADER]: "5" },
+    headers: new Headers({ [PROTOCOL_HEADER]: "5" }),
     code: "session_busy",
     message: "a turn is already running"
   },
   {
     name: "a gateway's in the same shape, by none",
-    headers: {},
+    headers: new Headers(),
     code: null,
     message: BODY
   }

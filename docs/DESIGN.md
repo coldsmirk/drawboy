@@ -46,8 +46,8 @@ host's offline model and the playground's scenario director.
 | `drawboy-host` (crate) | The framework-agnostic runtime: the storage **ports** (it owns them), the `Host` seam, `Principal`, and the `Assistant` — the turn lifecycle (claim, heartbeat, checkpoint, commit, replay, cancel, shutdown, panic recovery), sessions, `ProviderService`, `MemoryService`, the relay. Feature `in-memory` ships single-process stores; feature `conformance` ships the port conformance suite. |
 | `drawboy-axum` (crate) | The HTTP adapter only: `chat_router` and `admin_router`, the `Caller` extractor, the typed DTOs, and the one error shape. |
 | `drawboy-postgres` (crate) | sqlx implementations of every port, a versioned migration runner, and the LISTEN/NOTIFY relay. Depends on `drawboy-host`, not on axum. |
-| `@coldsmirk/drawboy-core` (npm) | Framework-free protocol types, the SSE parser, the `UiMessage` reducer, `createAssistantClient` (a subscription store with an explicit turn state machine and send reconciliation), and `createAdminClient`. |
-| `@coldsmirk/drawboy-react` (npm) | Two entries. The main one needs no component library: the provider and hooks, the types of what a host draws, English defaults + a zh-CN pack. `/mantine` is the kit: Mantine 9 compound components + the formed `<AssistantPanel>` / `<AssistantDrawer>`, plain CSS on `--drawboy-*` custom properties. |
+| `@coldsmirk/drawboy-core` (npm) | Framework-free protocol types, the SSE parser, the `UiMessage` reducer, `createAssistantClient` (one view as a subscription store: its turn, its draft, its queue, the card that waits, and the reconciliation of a send whose stream broke), and `createAdminClient`. |
+| `@coldsmirk/drawboy-react` (npm) | Two entries. The main one needs no component library: the provider and hooks, the faces of tools and their resolution, the transcript's blocks, the waiting card, and the words for each code, in English and zh-CN. `/mantine` is the kit: Mantine 9 compound components + the formed `<AssistantPanel>` / `<AssistantDrawer>`, plain CSS on `--drawboy-*` custom properties. |
 | `examples/minimal-host` | A tiny axum host (in-memory notes domain, three demo tools) + a Vite app, fully offline against the mock provider. |
 | `playground/` | The verification bench: a host-served scenario library covering every protocol state, plus real-provider and Postgres modes. |
 
@@ -318,6 +318,7 @@ themselves, inkstone (the newest library scaffolding) wins; deviations are logge
 | TypeScript | `^6.0.3` | inkstone/nodeloom |
 | React | dev `^19.3.0`, peer `>=19` | inkstone/abacus-mantine |
 | Mantine | dev `^9.7.2` (every `@mantine/*` package on one version — they peer on each other exactly), optional peer `^9.0.0`, for `drawboy-react/mantine` alone | inkstone (`^9.7.1`), moved together |
+| opted-into renderers | `mermaid` `^12`, `remark-math` `^6`, `rehype-katex` `^7`, `katex` `^0.16`: optional peers, installed by a host that takes `/mantine/mermaid` or `/math` | — |
 | build | tsdown `^0.23.1` + root `tsdown.base.ts` (ESM-only, dts, fixedExtension false, comments stripped) | inkstone |
 | tests | vitest `^4.1.11`, root `vitest.config.ts` with source aliases, jsdom, globals, `vitest.setup.ts` stubs; components render under `MantineProvider env="test"` | inkstone |
 | eslint | `@coldsmirk/eslint-config` `^0.8.2`, `defineEslintConfig({ react: true, type: "lib" })`, no overrides | inkstone |
@@ -371,26 +372,41 @@ heddle**.
 | `chat_router` / `admin_router` | one `router()` (v1) | Two audiences, two authorization boundaries — the split makes the boundary the host's explicit decision. |
 | `createAssistantClient` / `createAdminClient` | one client with admin methods (v1) | The admin client talks to the operator mount; a chat client never holds operator capability. |
 | client `status: "observing"` | a `turn_still_running` notice (v1) | A turn the server runs without this view's stream is a state the view is in (sends queue, stop works), not a message. |
+| `send` / `submitDraft` | one `send` that answered a waiting approval; `submit`, `sendDraft` | `send` is what a host's own code calls with words of its own, which must never decline a card the user has not answered. Enter is another act, on the draft, and is named for what it is done to: what it comes to depends on what waits. |
+| `SendOutcome` (`sent`, `queued`, `failed`, `refused`) | a boolean; `completed`, `rolled_back`, `answered`; a rejection | It answers the one question the caller has: where the words are now. Each value is one place — the conversation, the queue, the draft, the caller's hands — and it is known as the message lands, not as its turn ends, which is `status`. |
+| `answerInteraction(id, answer)` / `AnswerOutcome` (`landed`, `stale`, `failed`) | an answer to whatever card waits; `delivered`, `relayed` | A card can be answered, replaced and answered again within a second: an answer names its card or it may approve another. `delivered` and `relayed` are how the server passed it on, which no view can act on. |
+| `Draft` / `state.draft` / `setDraft` | the composer's own state, with `handedBack` / `takeHandedBack` to give words back to it and `fillDraft` to put some in | What the user is writing outlives the component that draws it, and has four writers: the user, the host, a send that never landed, a queue withdrawn. One field that all four write needs no protocol for handing words over, and a composer is then a view of it. |
+| `AssistantError` / `state.error` / `onError` | `AssistantNotice` / `notify` | What a request met is an error; a notice is already a part of the transcript, saying why a reply stopped. Nothing to fold is no error: `compactSession` resolves `"unchanged"`, and who asked says so. |
+| `onSessionChanged` | `sessionCache` (`read`, `write`, `invalidate`) | A cache of the host's between the client and the server made a second record to be wrong. The client reads the server, and tells the host what changed. |
 | `useAssistantSelector` | only `useAssistantState` | A component subscribes to the slice it reads; whole-state subscription re-rendered every component per token. |
 | `fenceRenderers` | hard-wired mermaid/math | Fenced code renders through a registry (a formula's source by default; a host adds or turns off languages). |
 | entry `/mantine` beside the main entry | two packages; the kit at the root and a `/headless` entry beside it; `/ui`, `/kit`; Mantine a required peer | The main entry is what a host that draws with something else takes: no component library is reached from it, and a test holds that. The kit's entry is named for the library it draws with, which is what a host must bring, so that library is an optional peer. One package keeps one version and one release, and nothing in it hinders a split later. |
-| entries `/mantine/mermaid`, `/mantine/html`, `/math` (`mermaid`, `html`, `math`) | renderers shipped on by default, a host turning each off with `null`; packages of their own (`@streamdown/mermaid`, `@streamdown/math`) | What executes or fetches as it renders is opted into, as Streamdown's plugins are: a renderer a host reaches from the main entry is bundled whether or not it is turned off, and math's stylesheet brings its fonts, which a host under a strict Content-Security-Policy refuses. Entries of one package keep one version and one release; a new package's first publish waits on its owner's own sign-in. |
+| entries `/mantine/mermaid`, `/mantine/html`, `/math` (`mermaid`, `html`, `math`) | renderers shipped on by default, a host turning each off with `null`; packages of their own (`@streamdown/mermaid`, `@streamdown/math`) | What executes or fetches as it renders is opted into, as Streamdown's plugins are: a renderer a host reaches from the main entry is bundled whether or not it is turned off, and math's stylesheet brings its fonts, which a host under a strict Content-Security-Policy refuses. Entries of one package keep one version and one release; a new package's first publish waits on its owner's own sign-in. What such an entry brings is an optional peer: the heaviest things the package names, which most hosts take neither of, and which one that does updates without waiting for a release of drawboy's. |
 | `Conversation` (the virtualized transcript) | `Conversation` (scroll container) + `MessageList` (content) | Virtualization makes the scroll container and the list one concern: the virtualizer needs the scroll element, owns the follow-to-bottom, and measures every message — split across two components, both followed the tail and fought over it. |
-| `AssistantDevtools` / `subscribeFrames` / `readSession` | `DevtoolsPanel`, `FrameInspector`; an `onFrame` adapter option | The devtools are one more compound over the same client: the frame log is a subscription (attached by whatever mounts it, no host wiring), and the parity check reads the server's record past the session cache, as reconciliation does. |
-| `handedBack` / `takeHandedBack` | `cancel()` resolving to the withdrawn queue; an `onHandBack` adapter callback | Messages come back to the user from four places (a stop's withdrawn queue, a direct or a queued send rolled back, a view left with a queue); one state field the composer drains covers all four, at once and in order — a promise covered one, late. |
+| `AssistantDevtools` / `subscribeFrames` / `readSession` | `DevtoolsPanel`, `FrameInspector`; an `onFrame` adapter option | The devtools are one more compound over the same client: the frame log is a subscription (attached by whatever mounts it, no host wiring), and the parity check reads the server's record, as reconciliation does. |
 | `ModelChoice` / choice id `provider/model` | `model` alone; minted choice ids; operator slugs (`fast`, `deep`) | What a user picks among, named by its provider and model id: unambiguous across providers, stable while the model is offered, and derivable from a transcript entry's `Origin` — so a conversation's last model is read from its record, not stored beside it. Slugs would survive a model upgrade, at the price of one more thing to configure and no way back from the record. |
 | offered models (`OfferedModel`, `ProviderService::offer`, `PUT /config/offered`) | per-user model settings; a flag on each provider config; the model list in the `Host` trait | The operator's runtime list, beside the default the active provider already names: configuration is runtime state here, and one ordered list, whole-replaced, is what a settings form edits. Each entry rides a provider configuration, so keys stay per endpoint. |
-| `ModelPicker` / `selectModel` / `currentModel` | keeping `ModelChip` (the operator's switcher trigger); a per-send model option only | The composer's model control is the user's now; the operator's switcher (the deployment default) hangs off it. The pick is view state in the client (`model`), and `currentModel` resolves it against what the status offers, falling back to the default — one rule for the chip, the composer's image input, the gauge, and every send. |
-| `Activity` / `ToolFace.doing`, `done`, `result`, `criteria`, `failure` | `ToolGroup`, `Steps`; a `verb` with tenses; one `summary` callback; `found`, `by`, `why` | The line says what the assistant is doing, then what it did: activity is that, and a "tool group" is already the engine's word for deferred tools. The words are the host's sentence by sentence, since no pattern conjugates a verb in every language; the nouns name what each holds, where `why` beside a card would read as why it asks. |
-| `CallLine` | `ToolCard` | One call in a line of its own; the card is what waits on the user. |
-| `ToolFace.detail` / `toolDetail` / `ToolJson` | a `debug` flag; `renderInput` + `renderOutput` | What a call asks and left, in full, is one thing the host draws once — for the card that asks and the line that opens. The wire's JSON is one such detail, asked for by name. |
-| `useSend` / provider `getContext` | `getContext` on the panel, the composer and the suggestions each | One seam reads the host's context as a turn is sent, whoever sends it: a question asked again from a failure's line needs it as the composer does. |
+| `ModelPicker` / `selectModel` / `currentModel` | keeping `ModelChip` (the operator's switcher trigger); a per-send model option only; `admin` and `settingsLink` on the panel | The composer's model control is the user's. An operator's switcher (the deployment's default) is composed with it by a host that wants it, through `onSwitchDefault`: a panel every user sees carries no prop for the few. The pick is view state in the client (`model`), and `currentModel` resolves it against what the status offers, falling back to the default — one rule for the picker, the composer's image input, the gauge, and every send. |
+| `ToolFace` / `defaultTool` | `toolDetail` and `interactionRenderers` beside the faces; a `*` key among the tools | A tool nobody named still has a face, and it is the same one: whatever can be said of a tool can be said of all the rest, member by member. A registry per member grows with the members; a `*` key is a string that means something, in a record keyed by names a host does not choose. |
+| `ToolCallProps` (`call`, `waiting`) / `ToolCardProps` | the part spread into props; an input alone for some and the part for others; `InteractionCardProps` | Whoever draws or names a call is given the same thing, so what works for one member works for the next. `call` is the wire's own part, narrowed by its `state`; a view model beside it was a second shape of one fact. |
+| `WaitingCard` | `InteractionCardProps`; `pending`, `approval` | The card with the way to answer it, bound: a component that holds one cannot answer another. It is there exactly while the card waits, so its presence is the question whether it does. |
+| `Said` | `ToolPhrase` for the type; `ReactNode`; a component type | Words, or what draws them. The function is called inside a component that stays, so one written inline keeps its hooks and mounts once; `render`, `detail` and `card` hold what a user types into, and are components. |
+| `display` (`grouped`, `standalone`, `hidden`) | `silent`, `hidden: true` with `inline: true`; a `done` that says nothing; `collapsed` | One question with three answers, which two booleans would answer in four. Leaving a success unsaid by saying nothing of it made the kit watch what was drawn to know whether a line was empty; a call to be left out is now said to be. A function of the call decides where one tool's calls differ. |
+| `showReasoning` | `reasoning: "hidden"`; hiding it by `display` | The model's reasoning is no call, and has no name to give a face to. |
+| `description` | `criteria` with `failure` | Both were the line beneath, one for how a call went and one for how it failed; a function of the call tells them apart, and an unknown end too. |
+| `Activity` / `doing`, `done`, `result` | `ToolGroup`, `Steps`; a `verb` with tenses; one `summary` callback; `found` | The line says what the assistant is doing, then what it did: activity is that, and a "tool group" is already the engine's word for deferred tools. The words are the host's sentence by sentence, since no pattern conjugates a verb in every language. |
+| `transcriptBlocks` / `TranscriptBlock` / `worksUnseen` | `blocksOf`; `groupParts`; the rule inside the kit | How a message's parts stand is a rule and not a drawing, so a host without the kit has it too. `worksUnseen` names what the view must then say itself: that the reply is at work, where nothing drawn shows it. |
+| `ToolSaid`, `ToolOutcome`, `ToolSubject`, `ToolIcon`, `ToolPhrase` | a `useToolWords` that returns strings | A phrase of the host's may use hooks and may throw, so it is rendered, inside a boundary, and never read. `ToolPhrase` draws round what is said only where something is. |
+| `errorWords` / `turnEndWords` | the words inside the banner and the line | The words for a code are the locale's, whoever draws them. |
+| `CallLine` / `CallCard` | `ToolCard` for both; `WaitingCard` for the second | One call in a line of its own, and the card in its place while it waits on the user. |
+| `ToolFace.detail` / `ToolJson` | a `debug` flag; `renderInput` + `renderOutput` | What a call asks and left, in full, is one thing the host draws once — for the card that asks and the line that opens. The JSON the view was given is one such detail, asked for by name. |
+| `useSend`, `useSubmitDraft`, `useTurnOptions` / provider `getContext` | `getContext` on the panel, the composer and the suggestions each; `useTurnContext` | One seam reads the host's context as a turn begins, whoever begins it: a question asked again from a failure's line needs it as the composer does, and so does a fold. It is read as the options an act takes, so that another option is no other hook. |
 | `askAgain` | `retry` | `retry` is the engine's word for a request tried again within a turn. This is a new turn: the same question, under the record of the first. |
-| `useFocusComposer` | a `focusComposer` on the client; a ref on `Composer` | The cursor is the page's, so the seam is the provider's, not the framework-free client's; a ref would reach only a host that mounts the composer itself. Asked before a composer stands, it is done once one does, as a draft waits. |
-| `fillDraft` | `suggest`, `prefill`, a controlled composer | Words for the user's draft, unsent, through the one way words come back to it (`handedBack`): they merge with what is typed, and wait for a composer that is not mounted yet. |
+| `useFocusComposer` | a `focusComposer` on the client; a ref on `Composer` | The cursor is the page's, so the seam is the provider's, not the framework-free client's; a ref would reach only a host that mounts the composer itself. Asked before a composer stands, it is done once one does. |
 | `useViewState` | plain `useState`; `usePersistentState`, `useRetainedState` | It is `useState` for a *view* choice (an opened card, an expanded block), kept per place in the transcript so a message remounted by the virtualizer reads it back; "persistent" would promise storage beyond the transcript. |
 | `--drawboy-*` CSS custom properties | `--dwb-*` | Matches nodeloom's full-name convention. |
 | `<AssistantPanel>` / `<AssistantDrawer>` | `<Drawboy>`, `<ChatPanel>` | Formed compositions: the panel fills its box; the drawer docks it as a non-modal side panel. |
+| `toolbar` in place of the kit's own | a slot after the model picker and the gauge; `showModel`, `showGauge` | A slot that only adds cannot take away, and a flag for each thing to be taken away never ends. A host replaces the toolbar and gives back what it wants of it. |
 | table names `drawboy_*` | heddle's `assistant_*` | The library must not squat generic names in a host's schema. NOTIFY channels `drawboy_answer` / `drawboy_cancel`. |
 
 ## 9. Decision log
@@ -425,8 +441,8 @@ knows which session to read; minting the id client-side makes the first message 
 conversation as recoverable as any other. The session's latest ids settle most lost sends; when
 another turn followed the send, the client asks for its message by id
 (`GET /sessions/{id}/messages/{message_id}`) — a later message proves nothing about an earlier
-one, and a send is rolled back (its text handed back for resending) only on the record's word
-that it was never recorded.
+one, and the words of a send go back to the draft only on the record's word that it was never
+recorded.
 
 **Opaque string ids.** Every resource id is a string compared by equality; client-supplied ids are
 bounded at the boundary. The fencing token stays a `Uuid` — an internal credential.
@@ -508,9 +524,9 @@ turn, and the store records the request only against that turn — a late stop (
 queued follow-up went out, or delivered after a failure) never stops the next one; the relay's
 broadcast and the replica's registry match on it too, and a turn's registration is removed only
 by its own guard. A stop pressed before `turn_start` does not drop the request (the server would
-read a dropped stream as a client that left, `client_gone`): the client waits for the turn to be
-named and cancels it on its own stream, falling back to dropping the request only when the
-server stays silent. A stop against a watched turn wakes the watch. And a cancel that reaches a
+read a dropped stream as a client that left, `client_gone`): the client asks at once, by the ids it
+gave the turn, and once more when the turn starts where the server did not know it yet, dropping the
+request only when it stays silent. A stop against a watched turn wakes the watch. And a cancel that reaches a
 call while it waits — for its approval, or carried in by the lease writes before it runs — stops
 it before it runs.
 
@@ -550,7 +566,7 @@ mermaid's entity codes and the escapes between the source and the page — and o
 fetch renders only on request, once its message is finished (its requests carry the page's
 referrer policy: mermaid sets none per image); every render extends mermaid's `secure` keys, so
 a diagram's directives and front matter bring no CSS, theme variables, fonts, or label-HTML
-switch of their own. A host Content-Security-Policy remains the platform-level guarantee:
+switch of their own. A host's Content-Security-Policy remains the guarantee beneath:
 `img-src` for what loads, `frame-src` for where a preview can navigate (`srcdoc` itself is
 exempt).
 
@@ -581,18 +597,33 @@ signed reasoning, and a round's results go back as one message after their calls
 in the middle would move both. The result says whose words they are and what to do with them,
 is never clipped to the tool-output budget, and folds as the user's own prose rather than as a tool's
 output. There is no conditional approval: a changed call is a new call on a new card, so what ran is
-always what was shown. Without words a denial is as final as it was. In the client, a message of words
-alone sent while an approval waits *is* that answer (`answersApproval`) — one rule in `send`, whoever
-calls it — and comes back to the draft when it does not go through.
+always what was shown. Without words a denial is as final as it was. In the client that is what
+Enter does with words alone while an approval waits (`submitDraft`), and never what `send` does: a
+host's own message must not decline a card nobody answered. The words come back to the draft when
+they do not go through.
 
-**The transcript tells what was done, not how it was called.** A run of calls that ask nothing of the
-user is one line in words — what it is doing, then what it did and what came of it — with the
-reasoning between them inside it; a call that asked stands in its own place, its card there while it
-waits and one line of what came of it after. The words are the host's by tool (`ToolFace`), then the
-locale's for the kit's own tools, then the label. Arguments and answers as JSON are developer's
-material: `ToolJson` draws them where a host asks (`detail`, `toolDetail`), and the default approval
-card names its arguments instead. The grouping is a pure function of the parts (`transcript-blocks`),
-so a restored conversation groups as it streamed.
+**The transcript tells what was done, not how it was called.** A run of calls is one line in words —
+what it is doing, then what it did and what came of it — with the reasoning between them inside it; a
+call that asked stands in its own place, its card there while it waits and one line of what came of it
+after. The words are the host's by tool (`ToolFace`), then its default's, then the locale's for
+drawboy's own tools, then the label. Arguments and answers as JSON are developer's material: `ToolJson`
+draws them where a host asks (`detail`), and the default approval card names its arguments instead. The
+grouping is a pure function of the parts (`transcriptBlocks`), so a restored conversation groups as it
+streamed.
+
+**Where a call stands is the host's to say, and what the reader is owed is not.** A developer's tool
+wants every call in a line of its own; a support desk wants none. `display` says it, for a tool or for
+all of them, by the call where that matters. Two things it cannot undo: a call that asked the user is
+never hidden, since the user's own decision is part of what happened; and while what runs is hidden the
+reply still says that it works, since a reply that says nothing reads as one that broke. A tool that
+draws itself (`render`) is seen though the default hides the rest: the host took the trouble. None of
+it keeps anything from the reader, who is sent the whole conversation: what they may not see, no tool
+of theirs should read.
+
+**The two entries are measured by five hosts.** A developer's tool, a support desk with a refund card, a
+panel without Mantine, a view without React, and a face for a tool made at run time are each written in
+`hosts.test.tsx` as their host would write them, over the real client and the frames of the wire. A
+change that makes one of them longer is a change of the design.
 
 **A waiting card is part of the transcript.** It stood in the panel's foot, apart from the call it was
 about, taking half the panel. At its call it scrolls with the conversation, which costs two promises
@@ -603,14 +634,16 @@ scroll. It never takes the focus from the composer while it asks for an approval
 there answer it; it is announced to assistive technology beside the transcript, whose tail is busy, and
 silent, while it is written — and not while it waits on the user, who has the card to read.
 
-**An answer has landed when the stream says so, or the record.** The answer's request can lose its response after the
-server took it, and "it did not go through" would then be false: the words would stand in the
-transcript and in the draft, and a second Enter would decline the next card with them. So the card
-stays, inert, until `interaction_resolved`; a request that broke off is sent again — a card takes one
-answer, so twice is once. A `409` to that sending says only that no card waits: a network that cut the
-request may have cut the stream and ended the turn with it. The client waits for what can tell, the
-stream or the record read back once it broke (`answer-delivery`). Where neither says the answer
-landed, the words go back to the draft: said twice they cost a glance, lost they are gone.
+**An answer has landed when the stream says so, or the record.** The answer's request can lose its
+response after the server took it, and "it did not go through" would then be false: the words would
+stand in the transcript and in the draft, and a second Enter would decline the next card with them. So
+the card stays, inert, until the stream resolves it with the very answer given; a request that broke
+off is sent again — a card takes one answer, so twice is once. A `409` to that sending says only that
+the card no longer waits: a network that cut the request may have cut the stream and ended the turn with
+it. The client waits for what can tell, the stream or the record read back once it broke
+(`answer-delivery`), where the card stands with the answer it took: ours, and it landed; another's, and
+it is stale. Where neither says, the words go back to the draft: said twice they cost a glance, lost they
+are gone.
 
 **A failed turn is asked again, not resumed.** The record is append-only, so asking again sends the
 latest question as a new message under the failure (`askAgain`). It is offered on the line that says
@@ -624,8 +657,8 @@ unknown, since asking twice may do twice.
   client-held keys.
 - No client-owned history; no client-executed tools; no resumable streams.
 - No admin panels in `@coldsmirk/drawboy-react` (provider, offered-model, and memory settings are
-  the host's surface); the `ModelSwitcher` (the deployment's default) is an operator affordance,
-  shown only with an `AdminClient`. Users pick among the offered models with the `ModelPicker`.
+  the host's surface); the `ModelSwitcher` (the deployment's default) is an operator affordance a host
+  composes, over an `AdminClient`. Users pick among the offered models with the `ModelPicker`.
 - heddle itself is untouched; its migration onto drawboy is a later phase.
 
 ## 11. Known gaps / next steps
