@@ -171,9 +171,10 @@ export interface AssistantClientState {
 /**
  * Where a message's words are. `"sent"`: in the conversation. `"queued"`: in the queue, until the
  * running turn ends. `"failed"`: back in the draft, never having landed. `"refused"`: still the
- * caller's — there was nothing to say, the view cannot send now ({@link canSend}), something the
- * server would refuse is in the way ({@link messageObstacle}, {@link draftObstacle}), or what the
- * server takes could not be read (`state.error` says so).
+ * caller's — there was nothing to say; the view cannot send now, or the assistant is off
+ * ({@link canSend}); something the server would refuse is in the way ({@link messageObstacle},
+ * {@link draftObstacle}); or the server's status had to be read first, and could not be
+ * (`state.error` says so) or found the view at something else.
  */
 export type SendOutcome = "sent" | "queued" | "failed" | "refused";
 
@@ -237,13 +238,17 @@ export interface AssistantClient {
    * What Enter does: send the draft or, while an approval waits and the draft is words alone,
    * decline the approval with them for its reason ({@link waitingApproval}) — `"answered"`, the
    * running turn reading them. A draft something is in the way of ({@link draftObstacle}) is
-   * `"refused"`, and stays as it is; the server's status is read first where it has not been.
+   * `"refused"`, and stays as it is. The server's status is read first where it has not been, and
+   * what is submitted is settled before that: where the view was left meanwhile, or the draft would
+   * now be another, or go to another card or to none, it is `"refused"` too.
    */
   submitDraft: (options?: TurnOptions) => Promise<SendOutcome | "answered">;
   /**
    * Ask the conversation's latest question again, its images with it, as a message of its own
    * under the record of the first: what a turn that failed offers. `"refused"` where there is none
-   * to ask now ({@link repeatableQuestion}); the server's status is read first where it has not been.
+   * to ask now ({@link repeatableQuestion}). The server's status is read first where it has not been,
+   * and the question is the one asked before that: `"refused"` where its view was left meanwhile, or
+   * its conversation went on.
    */
   askAgain: (options?: TurnOptions) => Promise<Exclude<SendOutcome, "queued">>;
   /**

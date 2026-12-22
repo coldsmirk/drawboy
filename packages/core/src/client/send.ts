@@ -9,6 +9,7 @@ import type { Queue } from "./queue";
 import type { Status } from "./status";
 import type { Store } from "./store";
 import type { Landing, Turns } from "./turn";
+import type { View } from "./view";
 
 import { currentModel } from "../client";
 import { canSend, draftAnswer, draftObstacle, messageObstacle, repeatableQuestion } from "../obstacle";
@@ -22,6 +23,7 @@ export interface Sending extends Pick<AssistantClient, "askAgain" | "send" | "su
 
 export interface SendingParts {
   store: Store;
+  view: View;
   errors: Errors;
   status: Status;
   turns: Turns;
@@ -54,8 +56,14 @@ function submissionOf(state: AssistantClientState, model: string | undefined): D
   return draftAnswer(state) ?? (canSend(state) ? draft : null);
 }
 
+// The card a submission answers; `null` for a message.
+function cardOf(submission: Draft | DraftAnswer | null): string | null {
+  return submission !== null && "answer" in submission ? submission.id : null;
+}
+
 export function createSending({
   store,
+  view,
   errors,
   status,
   turns,
@@ -103,17 +111,22 @@ export function createSending({
   }
 
   // The server says what it takes: it is asked before what a user wrote goes out, where it has not
-  // been. Resolves whether it said.
-  async function readLimits(): Promise<boolean> {
+  // been. What the user did is settled as they did it, so once the server has said, it stands only in
+  // the view it was done in, and while it `holds` there.
+  async function standsOnceRead(holds: () => boolean): Promise<boolean> {
+    const { signal } = view;
+
     try {
       await status.load();
-
-      return true;
     } catch (error) {
-      errors.fail("send_rejected", error);
+      if (!signal.aborted) {
+        errors.fail("send_rejected", error);
+      }
 
       return false;
     }
+
+    return !signal.aborted && holds();
   }
 
   return {
@@ -121,23 +134,28 @@ export function createSending({
     send,
 
     submitDraft: async (options = {}) => {
-      if (submissionOf(store.getState(), options.model) === null || (unread() && !await readLimits())) {
-        return "refused";
-      }
-
+      const { draft } = store.getState();
       const submission = submissionOf(store.getState(), options.model);
 
-      if (submission === null) {
+      // The same draft still, going where it went: to the same card, or to none.
+      const holds = (): boolean => {
+        const state = store.getState();
+        const now = submissionOf(state, options.model);
+
+        return state.draft === draft && now !== null && cardOf(now) === cardOf(submission);
+      };
+
+      if (submission === null || (unread() && !await standsOnceRead(holds))) {
         return "refused";
       }
 
-      const written = drafts.take();
+      drafts.take();
 
       if ("answer" in submission) {
         const outcome = await cards.answer(submission.id, submission.answer);
 
         if (outcome !== "landed") {
-          drafts.giveBack([written]);
+          drafts.giveBack([draft]);
 
           return "failed";
         }
@@ -145,20 +163,25 @@ export function createSending({
         return "answered";
       }
 
-      return await send(written.text, { ...options, attachments: written.attachments });
+      return await send(draft.text, { ...options, attachments: draft.attachments });
     },
 
     askAgain: async (options = {}) => {
-      if (repeatableQuestion(store.getState(), options.model) === null || (unread() && !await readLimits())) {
+      const { messages } = store.getState();
+      const question = repeatableQuestion(store.getState(), options.model);
+
+      // The latest question still, of a conversation nothing was added to.
+      const holds = (): boolean => {
+        const state = store.getState();
+
+        return state.messages === messages && repeatableQuestion(state, options.model) !== null;
+      };
+
+      if (question === null || (unread() && !await standsOnceRead(holds))) {
         return "refused";
       }
 
-      const state = store.getState();
-      const question = repeatableQuestion(state, options.model);
-
-      return question === null
-        ? "refused"
-        : await start(question.text, addressed(state, { ...options, attachments: question.attachments }));
+      return await start(question.text, addressed(store.getState(), { ...options, attachments: question.attachments }));
     }
   };
 }

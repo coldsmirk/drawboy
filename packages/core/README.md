@@ -54,6 +54,10 @@ stream, since it was opened mid-reply or the stream broke.
   and `askAgain()` hold to it, reading the status first where it has not been read; `send()` holds to
   the same (`messageObstacle(state, message)`) by the status as you have read it, so read it before you
   send. `answerObstacle(state, answer)` says it of an answer to a card.
+- **What the user submits is settled as they submit it**, before the status is read: a message of the
+  conversation on view, or the answer to the card that waits. Where the reading finds another
+  conversation there, another draft, or another card, `submitDraft()` and `askAgain()` are `"refused"`,
+  and the draft stays.
 - **`submitDraft()`** is what Enter does: it sends the draft or, where the draft is words alone and an
   approval waits, declines the approval with them for its reason.
 - **`answerInteraction(id, answer)`** answers the card `id` names and no other: `"landed"`, `"stale"`

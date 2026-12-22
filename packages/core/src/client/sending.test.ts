@@ -1,8 +1,8 @@
 // Where a message's words are, at every moment: in the conversation, in the queue, in the draft, or
 // still the caller's.
 
-import type { Draft } from "../client";
-import type { Frame } from "../protocol";
+import type { AssistantClient, Draft } from "../client";
+import type { Frame, SessionDetail } from "../protocol";
 
 import { describe, expect, it } from "vitest";
 
@@ -11,11 +11,13 @@ import messageFixture from "../../../../protocol/fixtures/rest/message.json";
 import { draftObstacle, repeatableQuestion } from "../obstacle";
 import { TransportError } from "../transport";
 import {
+  asks,
   chats,
   clientOf,
   controlledStream,
   FINISH,
   gatewayError,
+  inputOf,
   json,
   messageIdOf,
   NEVER,
@@ -24,6 +26,8 @@ import {
   recordedTurn,
   recordOf,
   refusal,
+  replied,
+  resolves,
   SESSION,
   sse,
   STATUS,
@@ -464,6 +468,156 @@ describe("what the server would refuse", () => {
     });
     expect(errors[0]?.cause).toBeInstanceOf(TransportError);
     expect(chats(calls)).toEqual([]);
+  });
+});
+
+// A client whose status is answered when the test says, a turn of it streaming.
+async function reading(opened: SessionDetail = recordOf([userSaid("another"), replied({ type: "text", text: "Yes." })], null, "other")) {
+  const live = controlledStream();
+  const { promise: gate, resolve: answer } = Promise.withResolvers<Response>();
+  const wired = clientOf(path => {
+    if (path === "/status") {
+      return gate;
+    }
+
+    if (path.includes("/interactions/")) {
+      return json({ delivery: "delivered" });
+    }
+
+    return path === "/chat" ? live.response : json(opened);
+  });
+
+  void wired.client.send("tidy up");
+  live.push(TURN_START, { type: "step_start" }, inputOf("c1"));
+  await until(() => wired.client.getState().status === "streaming");
+
+  return {
+    ...wired,
+    live,
+    answerStatus: () => {
+      answer(json(STATUS));
+    },
+    answers: () => wired.paths().filter(path => path.includes("/interactions/"))
+  };
+}
+
+// The status is unread: a submit waits for it, and what it finds then may not be what the user saw.
+describe("what the user submits", () => {
+  it("never declines an approval that arrived since", async () => {
+    const {
+      client,
+      live,
+      answers,
+      answerStatus
+    } = await reading();
+
+    client.setDraft(words("Explain this error"));
+
+    const submitting = client.submitDraft();
+
+    live.push(asks("i1"));
+    await until(() => client.getState().pendingInteraction !== null);
+    answerStatus();
+
+    expect(await submitting).toBe("refused");
+    expect(answers()).toEqual([]);
+    expect(client.getState()).toMatchObject({
+      draft: words("Explain this error"),
+      queue: [],
+      pendingInteraction: { interaction: { id: "i1" } },
+      answering: false
+    });
+  });
+
+  it("answers the card it was for, and no other nor none", async () => {
+    const {
+      client,
+      live,
+      answers,
+      answerStatus
+    } = await reading();
+
+    live.push(asks("i1"));
+    await until(() => client.getState().pendingInteraction !== null);
+    client.setDraft(words("call it Shopping"));
+
+    const submitting = client.submitDraft();
+
+    live.push(resolves("i1", { approved: true }), asks("i2"));
+    await until(() => client.getState().pendingInteraction?.interaction.id === "i2");
+    answerStatus();
+
+    expect(await submitting).toBe("refused");
+    expect(answers()).toEqual([]);
+    expect(client.getState().draft).toEqual(words("call it Shopping"));
+
+    // Submitted now, with the status read, it answers the one on view.
+    expect(await client.submitDraft()).toBe("answered");
+    expect(answers()).toEqual([`/sessions/${SESSION}/interactions/i2`]);
+  });
+
+  it("is still the message it was, though the turn it was to wait for ended", async () => {
+    const {
+      client,
+      calls,
+      live,
+      answerStatus
+    } = await reading();
+
+    client.setDraft(words("and then"));
+
+    const submitting = client.submitDraft();
+
+    answerStatus();
+    expect(await submitting).toBe("queued");
+    live.push(FINISH);
+    await until(() => chats(calls).length === 2);
+    expect(chats(calls)[1]).toMatchObject({ session_id: SESSION, message: "and then" });
+  });
+
+  it.each([
+    { left: "another is opened", leave: async (client: AssistantClient) => { await client.openSession("other"); } },
+    { left: "a new one is begun", leave: (client: AssistantClient) => { client.newSession(); } }
+  ])("never goes into another conversation where $left", async ({ leave }) => {
+    const {
+      client,
+      calls,
+      codes,
+      answerStatus
+    } = await reading();
+
+    client.setDraft(words("for the first"));
+
+    const submitting = client.submitDraft();
+
+    await leave(client);
+    answerStatus();
+    expect(await submitting).toBe("refused");
+    expect(client.getState()).toMatchObject({ status: "idle", draft: words("for the first") });
+    expect(chats(calls)).toHaveLength(1);
+    expect(codes()).toEqual([]);
+  });
+
+  it.each([
+    { left: "another is opened", leave: async (client: AssistantClient) => { await client.openSession("other"); } },
+    { left: "a new one is begun", leave: (client: AssistantClient) => { client.newSession(); } }
+  ])("is never asked again of another conversation where $left", async ({ leave }) => {
+    const {
+      client,
+      calls,
+      live,
+      answerStatus
+    } = await reading();
+
+    live.push(FINISH);
+    await until(() => client.getState().status === "idle");
+
+    const asking = client.askAgain();
+
+    await leave(client);
+    answerStatus();
+    expect(await asking).toBe("refused");
+    expect(chats(calls)).toHaveLength(1);
   });
 });
 
