@@ -5,6 +5,10 @@
 //! awaits the start handshake, so a caller that goes away (a dropped HTTP request) can never
 //! strand a lease between a claim and a commit. Every exit — the model finishing, a provider
 //! failure, the client leaving, a cancel, a lost lease, a panic — commits before `finish`.
+//!
+//! Between the claim and the run the host prepares the turn, for as long as it takes: the lease is
+//! renewed meanwhile, and a stop, or a client that leaves, ends the wait. A turn that ends there was
+//! never one: nothing is recorded, and a session created for it is gone.
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -15,10 +19,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::Utc;
 use drawboy::{
-    AbortReason, AssistantConfig, AssistantEntry, CommitFailure, Entry, FinishReason, FoldRecord,
-    Frame, FrameSink, History, ImageType, InterruptReason, Occupancy, Origin, RequestUsage,
-    RoundEnd, StoredEntry, Transport, TurnCancel, TurnChannels, TurnEnd, TurnErrorCode,
-    TurnRequest, UserContent, UserEntry, decode_entries, derive_title, encode_entries, run_turn,
+    AbortReason, AssistantEntry, CancelReason, CommitFailure, Entry, FinishReason, FoldRecord,
+    Frame, FrameSink, History, ImageType, InterruptReason, ModelConfig, Occupancy, Origin,
+    RequestUsage, RoundEnd, StoredEntry, ToolSetError, Transport, TurnCancel, TurnChannels,
+    TurnEnd, TurnErrorCode, TurnOutcome, TurnRequest, UserContent, UserEntry, decode_entries,
+    derive_title, encode_entries, run_turn,
 };
 use futures::FutureExt;
 use serde_json::Value;
@@ -26,10 +31,11 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument as _;
 use uuid::Uuid;
 
-use crate::host::{HostContext, HostObserver, TurnContext};
-use crate::memory::MemoryTools;
+use crate::host::{HostContext, HostObserver, TurnContext, TurnSetup};
+use crate::id::check_id;
 use crate::principal::Principal;
 use crate::providers::Unchosen;
+use crate::refusal::HostRefusal;
 use crate::runtime::journal::{AbortOnDrop, StoreJournal, heartbeat};
 use crate::runtime::{Inner, Limits};
 use crate::store::{
@@ -48,11 +54,9 @@ const FRAME_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// cadence).
 const COMMIT_REPLAY_FOR: Duration = Duration::from_secs(15 * 60);
 
-/// Ceiling on a client-supplied id: ids are opaque, but they are persisted and echoed.
-const MAX_ID_CHARS: usize = 128;
-
 /// A message to answer.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct ChatRequest {
     /// The session to continue — or, when the principal has none with this id, the id of a new
     /// one. Clients should mint new sessions' ids themselves: a send whose response was lost is
@@ -61,8 +65,8 @@ pub struct ChatRequest {
     /// The message text. May be empty when attachments carry the content.
     pub message: String,
     pub attachments: Vec<Attachment>,
-    /// The client's opaque context value (the host's [`crate::Host::context_document`] reads
-    /// it). Untrusted.
+    /// The client's opaque context value (the host reads it as it prepares the turn:
+    /// [`crate::TurnContext::client_context`]). Untrusted.
     pub context: Option<Value>,
     /// The client-minted id of this message — what send reconciliation compares. Minted here
     /// when absent.
@@ -74,8 +78,19 @@ pub struct ChatRequest {
     pub host_context: HostContext,
 }
 
+impl ChatRequest {
+    /// `message`, begun as a new conversation and answered by the default model.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// One inline image.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Attachment {
     /// The image's MIME type; it must agree with the bytes.
     pub media_type: String,
@@ -83,8 +98,18 @@ pub struct Attachment {
     pub data: String,
 }
 
+impl Attachment {
+    pub fn new(media_type: impl Into<String>, data: impl Into<String>) -> Self {
+        Self {
+            media_type: media_type.into(),
+            data: data.into(),
+        }
+    }
+}
+
 /// Why a turn did not start.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum TurnRefusal {
     #[error("the assistant is not configured")]
     NotConfigured,
@@ -100,6 +125,15 @@ pub enum TurnRefusal {
     NotFound,
     #[error("a turn is already running for this session")]
     Busy,
+    /// The host refuses the turn, or failed to decide ([`crate::Host::prepare`]).
+    #[error("{0}")]
+    Host(HostRefusal),
+    /// The host's tools cannot serve a turn ([`ToolSet::check`](drawboy::ToolSet::check)).
+    #[error("the turn's tools are invalid: {0}")]
+    InvalidTools(ToolSetError),
+    /// The turn was stopped before it began.
+    #[error("the turn was stopped before it began")]
+    Cancelled,
     /// The session's stored transcript cannot be read by this build; nothing was written.
     #[error("the session's transcript cannot be read: {0}")]
     Unreadable(String),
@@ -124,7 +158,7 @@ impl futures::Stream for TurnStream {
 }
 
 /// A validated message.
-struct Prepared {
+struct ValidMessage {
     session_id: Option<String>,
     message_id: String,
     user: UserEntry,
@@ -141,8 +175,9 @@ pub(crate) async fn start(
     if inner.shutdown.is_cancelled() {
         return Err(TurnRefusal::ShuttingDown);
     }
+    inner.start_listening();
     let config = inner
-        .providers
+        .models
         .catalog()
         .await
         .map_err(TurnRefusal::Store)?
@@ -151,14 +186,14 @@ pub(crate) async fn start(
             Unchosen::Off => TurnRefusal::NotConfigured,
             Unchosen::NotOffered(id) => TurnRefusal::ModelUnavailable(id),
         })?;
-    let prepared = prepare(request, &config, &inner.limits)?;
+    let message = validate(request, &config, &inner.limits)?;
     let transport = Transport::connect(&config, &inner.http);
     let (sender, receiver) = mpsc::channel(FRAME_BUFFER);
     let (ready, handshake) = oneshot::channel();
     let task = TurnTask {
         inner: inner.clone(),
         principal: principal.clone(),
-        prepared,
+        message,
         config,
         transport,
     };
@@ -170,11 +205,11 @@ pub(crate) async fn start(
     }
 }
 
-fn prepare(
+fn validate(
     request: ChatRequest,
-    config: &AssistantConfig,
+    config: &ModelConfig,
     limits: &Limits,
-) -> Result<Prepared, TurnRefusal> {
+) -> Result<ValidMessage, TurnRefusal> {
     let invalid = |message: String| TurnRefusal::Invalid(message);
     let text = request.message.trim().to_owned();
     if text.is_empty() && request.attachments.is_empty() {
@@ -187,19 +222,19 @@ fn prepare(
         )));
     }
     if let Some(id) = &request.session_id {
-        check_id("session_id", id)?;
+        check_id("session_id", id).map_err(TurnRefusal::Invalid)?;
     }
     let message_id = match request.message_id {
         Some(id) => {
-            check_id("message_id", &id)?;
+            check_id("message_id", &id).map_err(TurnRefusal::Invalid)?;
             id
         }
         None => Uuid::new_v4().to_string(),
     };
-    if !request.attachments.is_empty() && !config.profile.supports_vision {
+    if !request.attachments.is_empty() && !config.profile().supports_vision {
         return Err(invalid(format!(
             "the model '{}' does not accept images",
-            config.model
+            config.model()
         )));
     }
     if request.attachments.len() > limits.max_attachments {
@@ -217,7 +252,7 @@ fn prepare(
             ))
         })?;
         let encoded = attachment.data.trim();
-        if encoded.len() > limits.max_attachment_bytes.div_ceil(3) * 4 {
+        if encoded.len() > limits.max_attachment_bytes.div_ceil(3).saturating_mul(4) {
             return Err(invalid(format!(
                 "an image exceeds {} bytes",
                 limits.max_attachment_bytes
@@ -254,7 +289,7 @@ fn prepare(
     if !text.is_empty() {
         content.push(UserContent::Text { text: text.clone() });
     }
-    Ok(Prepared {
+    Ok(ValidMessage {
         session_id: request.session_id,
         user: UserEntry {
             message_id: message_id.clone(),
@@ -265,17 +300,6 @@ fn prepare(
         context: request.context,
         host_context: request.host_context,
     })
-}
-
-/// Ids are opaque strings, but a client-supplied one is persisted and echoed: bounded, and free
-/// of control characters.
-fn check_id(field: &str, id: &str) -> Result<(), TurnRefusal> {
-    if id.is_empty() || id.chars().count() > MAX_ID_CHARS || id.chars().any(char::is_control) {
-        return Err(TurnRefusal::Invalid(format!(
-            "{field} must be a non-empty string of at most {MAX_ID_CHARS} characters without control characters"
-        )));
-    }
-    Ok(())
 }
 
 /// The session as the engine reads it, from what a claim returned.
@@ -391,7 +415,7 @@ pub(crate) async fn record_usage(
     inner: &Arc<Inner>,
     principal: &Principal,
     session_id: &str,
-    config: &AssistantConfig,
+    config: &ModelConfig,
     usage: &[RequestUsage],
 ) {
     if usage.is_empty() {
@@ -403,12 +427,12 @@ pub(crate) async fn record_usage(
         .map(|request| UsageRecord {
             session_id: session_id.to_owned(),
             owner: principal.clone(),
-            provider: config.kind.id().to_owned(),
-            model: config.model.clone(),
+            provider: config.provider().to_owned(),
+            model: config.model().to_owned(),
             purpose: request.purpose,
             usage: request.usage,
             cost_usd: config
-                .profile
+                .profile()
                 .pricing
                 .as_ref()
                 .map(|pricing| pricing.estimate(&request.usage)),
@@ -423,7 +447,6 @@ pub(crate) async fn record_usage(
 /// What the panic recovery needs to know about a turn in flight.
 #[derive(Default)]
 struct Recovery {
-    ready: Option<oneshot::Sender<Result<(), TurnRefusal>>>,
     held: Option<Held>,
     /// The lease's end was already settled.
     settled: bool,
@@ -444,154 +467,112 @@ struct Held {
 struct TurnTask {
     inner: Arc<Inner>,
     principal: Principal,
-    prepared: Prepared,
-    config: AssistantConfig,
+    message: ValidMessage,
+    config: ModelConfig,
     transport: Transport,
 }
 
+/// What answers the caller that asked for a turn: the turn runs, or why it does not.
+type Handshake = oneshot::Sender<Result<(), TurnRefusal>>;
+
+/// A turn as it runs: the session read, and what its host set it up with.
+struct ReadyTurn {
+    history: History,
+    context: TurnContext,
+    setup: TurnSetup,
+}
+
 impl TurnTask {
-    async fn run(
-        self,
-        sender: mpsc::Sender<Frame>,
-        ready: oneshot::Sender<Result<(), TurnRefusal>>,
-    ) {
+    async fn run(self, sender: mpsc::Sender<Frame>, ready: Handshake) {
         let inner = self.inner.clone();
         let frames = FrameSink::new(sender, FRAME_SEND_TIMEOUT);
-        let recovery = Arc::new(Mutex::new(Recovery {
-            ready: Some(ready),
-            ..Recovery::default()
-        }));
-        let driven = std::panic::AssertUnwindSafe(self.drive(frames.clone(), recovery.clone()))
-            .catch_unwind()
-            .await;
+        let recovery = Arc::new(Mutex::new(Recovery::default()));
+        // A panic drops the handshake with the turn, which its caller reads as `Internal`.
+        let driven =
+            std::panic::AssertUnwindSafe(self.drive(frames.clone(), ready, recovery.clone()))
+                .catch_unwind()
+                .await;
         if driven.is_err() {
             recover(&inner, &recovery, &frames).await;
         }
     }
 
-    async fn drive(self, frames: FrameSink, recovery: Arc<Mutex<Recovery>>) {
-        let TurnTask {
-            inner,
-            principal,
-            prepared,
-            config,
-            transport,
-        } = self;
-        let refuse = |refusal: TurnRefusal| {
-            if let Some(ready) = recovery.lock().expect("recovery poisoned").ready.take() {
-                let _ = ready.send(Err(refusal));
-            }
-        };
-
+    async fn drive(self, frames: FrameSink, mut ready: Handshake, recovery: Arc<Mutex<Recovery>>) {
+        let inner = &self.inner;
         // The lease: claim the session, or create it holding the lease.
         let token = Uuid::new_v4();
-        let start = match claim_or_create(&inner, &principal, &prepared, token).await {
+        let start = match claim_or_create(inner, &self.principal, &self.message, token).await {
             Ok(start) => start,
-            Err(refusal) => return refuse(refusal),
+            Err(refusal) => {
+                let _ = ready.send(Err(refusal));
+                return;
+            }
         };
-        let session_id = start.meta.id.clone();
         let lease = Lease {
-            session_id: session_id.clone(),
+            session_id: start.meta.id.clone(),
             token,
         };
-        let base = start.meta.length;
-        recovery.lock().expect("recovery poisoned").held = Some(Held {
-            lease: lease.clone(),
-            base,
-            origin: Origin {
-                provider: config.kind.id().to_owned(),
-                model: config.model.clone(),
-                wire: None,
-            },
-            occupancy: start.meta.occupancy,
-            active_groups: start.meta.active_groups.clone(),
-            journal: None,
-        });
+        recovery.lock().expect("recovery poisoned").held = Some(self.held(&start, &lease));
+        let cancel = TurnCancel::child_of(&inner.shutdown);
+        let _registration =
+            inner
+                .turns
+                .register(&lease.session_id, &self.message.message_id, cancel.clone());
+        let heartbeat = beating(inner, &lease, &cancel);
 
-        // An unreadable transcript refuses the turn — it is never overwritten.
-        let history = match history(&start) {
-            Ok(history) => history,
-            Err(error) => {
-                tracing::error!(%session_id, %error, "a session's transcript cannot be read; refusing the turn");
-                release(&inner, &lease).await;
+        let prepared = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(stopped(&cancel)),
+            // The caller left: nobody is there to hear why.
+            () = ready.closed() => Err(TurnRefusal::Cancelled),
+            prepared = self.prepare(&start) => prepared,
+        };
+        let turn = match prepared {
+            Ok(turn) => turn,
+            Err(refusal) => {
+                drop(heartbeat);
+                release(inner, &lease).await;
                 recovery.lock().expect("recovery poisoned").settled = true;
-                return refuse(TurnRefusal::Unreadable(error));
+                let _ = ready.send(Err(refusal));
+                return;
             }
         };
 
-        // The host's part: memory, context, tools.
-        let turn = TurnContext {
-            principal: principal.clone(),
-            host_context: prepared.host_context,
-            session_id: session_id.clone(),
-            client_context: prepared.context,
-        };
-        frames.observe_with(Arc::new(HostObserver::new(
-            inner.host.clone(),
-            turn.clone(),
-        )));
-        let scope_key = inner.host.memory_scope_key(&turn);
-        let (memory_policy, memory_block) = inner.memory.for_turn(scope_key.as_deref()).await;
-        let memory_tools = MemoryTools::new(
-            inner.memory.clone(),
-            memory_policy,
-            scope_key,
-            session_id.clone(),
-        );
-        let tools = inner.host.tools(&turn, &memory_tools);
-        // Memory is the stabler half of the per-turn context: it goes first.
-        let context_document = match (memory_block, inner.host.context_document(&turn)) {
-            (Some(memory), Some(environment)) => Some(format!("{memory}\n\n{environment}")),
-            (memory, environment) => memory.or(environment),
-        };
-
-        let cancel = TurnCancel::child_of(&inner.shutdown);
-        let _registration = inner
-            .turns
-            .register(&session_id, &prepared.message_id, cancel.clone());
         let journal = Arc::new(StoreJournal::new(
             inner.sessions.clone(),
             lease.clone(),
-            base,
+            start.meta.length,
             inner.lease.duration,
             cancel.clone(),
         ));
         if let Some(held) = recovery.lock().expect("recovery poisoned").held.as_mut() {
             held.journal = Some(journal.clone());
         }
-        let heartbeat = AbortOnDrop(tokio::spawn(
-            heartbeat(
-                inner.sessions.clone(),
-                lease.clone(),
-                inner.lease,
-                cancel.clone(),
-            )
-            .in_current_span(),
-        ));
-
+        frames.observe_with(Arc::new(HostObserver::new(
+            inner.host.clone(),
+            turn.context,
+        )));
         let _ = frames
             .send(Frame::TurnStart {
-                session_id: session_id.clone(),
-                message_id: prepared.message_id.clone(),
-                position: base,
+                session_id: lease.session_id.clone(),
+                message_id: self.message.message_id.clone(),
+                position: start.meta.length,
             })
             .await;
-        if let Some(ready) = recovery.lock().expect("recovery poisoned").ready.take() {
-            let _ = ready.send(Ok(()));
-        }
+        let _ = ready.send(Ok(()));
 
         let outcome = run_turn(
             TurnRequest {
-                session_id: session_id.clone(),
-                transport,
-                system: inner.host.system_prompt().to_owned(),
-                context_document,
-                history,
-                user: prepared.user,
-                tools,
+                session_id: lease.session_id.clone(),
+                transport: self.transport.clone(),
+                system: turn.setup.system_prompt,
+                context_document: turn.setup.context_document,
+                history: turn.history,
+                user: self.message.user.clone(),
+                tools: turn.setup.tools,
                 active_groups: start.meta.active_groups.clone(),
-                policy: inner.policy,
-                directives: inner.directives.clone(),
+                policy: turn.setup.policy,
+                directives: turn.setup.directives,
             },
             TurnChannels {
                 frames: frames.clone(),
@@ -602,19 +583,69 @@ impl TurnTask {
         )
         .await;
         drop(heartbeat);
+        self.commit(&lease, start.meta.length, outcome, &frames, &recovery)
+            .await;
+    }
 
-        let settled = settle(
-            &inner,
-            &lease,
-            TurnCommit {
-                base,
-                entries: encode_entries(&outcome.entries),
-                folds: outcome.folds.iter().map(fold_row).collect(),
-                occupancy: Some(outcome.occupancy),
-                active_groups: outcome.active_groups.clone(),
+    /// What the panic recovery needs of the lease just taken.
+    fn held(&self, start: &SessionStart, lease: &Lease) -> Held {
+        Held {
+            lease: lease.clone(),
+            base: start.meta.length,
+            origin: Origin {
+                provider: self.config.provider().to_owned(),
+                model: self.config.model().to_owned(),
+                wire: None,
             },
-        )
-        .await;
+            occupancy: start.meta.occupancy,
+            active_groups: start.meta.active_groups.clone(),
+            journal: None,
+        }
+    }
+
+    /// Read the session, and ask the host what the turn runs with.
+    async fn prepare(&self, start: &SessionStart) -> Result<ReadyTurn, TurnRefusal> {
+        // An unreadable transcript refuses the turn — it is never overwritten.
+        let history = history(start).map_err(TurnRefusal::Unreadable)?;
+        let context = TurnContext {
+            principal: self.principal.clone(),
+            host_context: self.message.host_context.clone(),
+            session_id: start.meta.id.clone(),
+            client_context: self.message.context.clone(),
+            message: Some(self.message.user.clone()),
+            memory_tools: None,
+        };
+        let (context, setup) = prepared_by_host(&self.inner, context)
+            .await
+            .map_err(TurnRefusal::Host)?;
+        if let Err(fault) = setup.tools.check() {
+            tracing::error!(session_id = %context.session_id, %fault, "the turn's tools are invalid; refusing the turn");
+            return Err(TurnRefusal::InvalidTools(fault));
+        }
+        Ok(ReadyTurn {
+            history,
+            context,
+            setup,
+        })
+    }
+
+    /// Commit the turn, tell its client how that went, and end its stream.
+    async fn commit(
+        &self,
+        lease: &Lease,
+        base: u32,
+        outcome: TurnOutcome,
+        frames: &FrameSink,
+        recovery: &Mutex<Recovery>,
+    ) {
+        let commit = TurnCommit {
+            base,
+            entries: encode_entries(&outcome.entries),
+            folds: outcome.folds.iter().map(fold_row).collect(),
+            occupancy: Some(outcome.occupancy),
+            active_groups: outcome.active_groups.clone(),
+        };
+        let settled = settle(&self.inner, lease, commit).await;
         recovery.lock().expect("recovery poisoned").settled = true;
 
         let mut reason = outcome.end.finish_reason();
@@ -639,8 +670,68 @@ impl TurnTask {
             }
         }
         recovery.lock().expect("recovery poisoned").finish = Some(reason);
-        record_usage(&inner, &principal, &session_id, &config, &outcome.usage).await;
+        record_usage(
+            &self.inner,
+            &self.principal,
+            &lease.session_id,
+            &self.config,
+            &outcome.usage,
+        )
+        .await;
         let _ = frames.send(Frame::Finish { reason }).await;
+    }
+}
+
+/// Keep `lease` alive until the guard drops.
+pub(crate) fn beating(inner: &Arc<Inner>, lease: &Lease, cancel: &TurnCancel) -> AbortOnDrop {
+    let beat = heartbeat(
+        inner.sessions.clone(),
+        lease.clone(),
+        inner.lease,
+        cancel.clone(),
+    );
+    AbortOnDrop(tokio::spawn(beat.in_current_span()))
+}
+
+/// What a turn is refused with that was stopped before it began.
+fn stopped(cancel: &TurnCancel) -> TurnRefusal {
+    match cancel.reason() {
+        Some(CancelReason::Shutdown) => TurnRefusal::ShuttingDown,
+        Some(CancelReason::Superseded) => TurnRefusal::Busy,
+        Some(CancelReason::Cancelled) | None => TurnRefusal::Cancelled,
+    }
+}
+
+/// Ask the host what `turn` runs with, its memory read first: the block goes before the host's own
+/// context document, being the stabler half of the two. A host that failed is told of here; its
+/// caller learns only that it did.
+pub(crate) async fn prepared_by_host(
+    inner: &Inner,
+    mut turn: TurnContext,
+) -> Result<(TurnContext, TurnSetup), HostRefusal> {
+    let asked = async {
+        let mut memory_block = None;
+        if let Some(memory) = &inner.memory {
+            let (tools, block) = memory.for_turn(&turn).await?;
+            turn.memory_tools = Some(tools);
+            memory_block = block;
+        }
+        let mut setup = inner.host.prepare(&turn).await?;
+        setup.context_document = match (memory_block, setup.context_document) {
+            (Some(memory), Some(document)) => Some(format!("{memory}\n\n{document}")),
+            (memory, document) => memory.or(document),
+        };
+        Ok::<_, HostRefusal>(setup)
+    }
+    .await;
+    match asked {
+        Ok(setup) => Ok((turn, setup)),
+        Err(refusal) => {
+            if let Some(error) = refusal.fault() {
+                tracing::error!(session_id = %turn.session_id, %error, "the host failed to prepare a turn");
+            }
+            Err(refusal)
+        }
     }
 }
 
@@ -657,16 +748,16 @@ fn commit_failure(failure: CommitFailure) -> Frame {
 async fn claim_or_create(
     inner: &Arc<Inner>,
     principal: &Principal,
-    prepared: &Prepared,
+    message: &ValidMessage,
     token: Uuid,
 ) -> Result<SessionStart, TurnRefusal> {
-    if let Some(id) = &prepared.session_id {
+    if let Some(id) = &message.session_id {
         let claim = ClaimRequest {
             session_id: id.clone(),
             owner: principal.clone(),
             token,
             lease: inner.lease.duration,
-            message_id: Some(prepared.message_id.clone()),
+            message_id: Some(message.message_id.clone()),
         };
         match with_retry(|| inner.sessions.claim(&claim))
             .await
@@ -678,15 +769,15 @@ async fn claim_or_create(
         }
     }
     let session = NewSession {
-        id: prepared
+        id: message
             .session_id
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string()),
         owner: principal.clone(),
-        title: derive_title(&prepared.text),
+        title: derive_title(&message.text),
         token,
         lease: inner.lease.duration,
-        message_id: prepared.message_id.clone(),
+        message_id: message.message_id.clone(),
     };
     match with_retry(|| inner.sessions.create(&session))
         .await
@@ -702,22 +793,14 @@ async fn claim_or_create(
     }
 }
 
-/// A turn task panicked (drawboy's own bug — host tools are isolated inside the engine): settle
-/// its lease with what its last checkpoint recorded, marked as cut short.
+/// A turn task panicked (the host's code preparing it, or drawboy's own bug — tools are isolated
+/// inside the engine): settle its lease with what its last checkpoint recorded, marked as cut short.
 async fn recover(inner: &Arc<Inner>, recovery: &Mutex<Recovery>, frames: &FrameSink) {
     tracing::error!("a turn task panicked; settling its lease");
-    let (ready, held, settled, finish) = {
+    let (held, settled, finish) = {
         let mut recovery = recovery.lock().expect("recovery poisoned");
-        (
-            recovery.ready.take(),
-            recovery.held.take(),
-            recovery.settled,
-            recovery.finish,
-        )
+        (recovery.held.take(), recovery.settled, recovery.finish)
     };
-    if let Some(ready) = ready {
-        let _ = ready.send(Err(TurnRefusal::Internal));
-    }
     if let Some(reason) = finish {
         // The end was settled and reported; only the terminal frame is missing.
         let _ = frames.send(Frame::Finish { reason }).await;

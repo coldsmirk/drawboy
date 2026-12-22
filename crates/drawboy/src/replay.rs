@@ -37,7 +37,6 @@ use serde_json::{Value, json};
 
 use crate::clip::clip_for_model;
 use crate::compaction::{ESTIMATE_BYTES_PER_TOKEN, FoldRecord, IMAGE_TOKEN_ESTIMATE};
-use crate::provider::ProviderKind;
 use crate::transcript::{
     AssistantContent, AssistantEntry, Entry, ImageType, InterruptReason, Origin, RoundEnd,
     ToolCallBlock, ToolOutcome, UserContent,
@@ -64,7 +63,8 @@ const UNNAMED_CALL: &str = "unnamed_call";
 /// The model a request is rendered for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReplayTarget<'a> {
-    pub kind: ProviderKind,
+    /// The provider's id, as a round's origin records it.
+    pub provider: &'a str,
     pub model: &'a str,
     pub vision: bool,
 }
@@ -171,7 +171,7 @@ pub(crate) fn replay(input: &ReplayInput<'_>) -> Vec<Message> {
                 flush_results(&mut messages, &mut results, &mut pending_note);
                 let native = index >= input.native_from
                     && index > input.turn_start
-                    && round.origin.provider == input.target.kind.id()
+                    && round.origin.provider == input.target.provider
                     && round.origin.model == input.target.model;
                 let (content, calls) = assistant_content(round, native);
                 round_calls = calls;
@@ -461,6 +461,7 @@ mod tests {
 
     use super::*;
     use crate::frame::CompactionMode;
+    use crate::provider::ProviderKind;
     use crate::transcript::{
         ProviderCall, ReasoningBlock, ToolOutcome, ToolResultEntry, UserEntry, WireOrigin,
     };
@@ -545,7 +546,7 @@ mod tests {
             native_from,
             context_document: None,
             target: ReplayTarget {
-                kind,
+                provider: kind.id(),
                 model,
                 vision: true,
             },

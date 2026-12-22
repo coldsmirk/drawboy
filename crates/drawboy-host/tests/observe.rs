@@ -4,10 +4,13 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
+use drawboy::Frame;
 use drawboy::mock::{ScriptedResponse, finish_chunk, sse, start_mock, text_chunk};
-use drawboy::{Frame, ToolSet};
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
-use drawboy_host::{Assistant, ChatRequest, Host, MemoryTools, Principal, TurnContext};
+use drawboy_host::{
+    Assistant, ChatRequest, Host, HostRefusal, Models, Principal, TurnContext, TurnSetup,
+};
 use futures::StreamExt;
 use tokio::sync::Notify;
 
@@ -19,13 +22,10 @@ struct ObservingHost {
     finished: Arc<Notify>,
 }
 
+#[async_trait]
 impl Host for ObservingHost {
-    fn system_prompt(&self) -> &str {
-        "You answer."
-    }
-
-    fn tools(&self, _turn: &TurnContext, _memory: &MemoryTools) -> ToolSet {
-        ToolSet::new()
+    async fn prepare(&self, _turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
+        Ok(TurnSetup::new("You answer."))
     }
 
     fn observe(&self, turn: &TurnContext, frame: &Frame) {
@@ -42,19 +42,17 @@ impl Host for ObservingHost {
 /// An assistant over `host` whose provider answers as scripted.
 async fn assistant(host: ObservingHost, script: Vec<ScriptedResponse>) -> Assistant {
     let (_provider, config) = start_mock(script).await;
-    Assistant::builder(host)
-        .sessions(InMemorySessionStore::default())
-        .providers(InMemoryProviderStore::default())
-        .memories(InMemoryMemoryStore::default())
-        .env_bootstrap(Some(config))
-        .build()
+    Assistant::builder(
+        host,
+        InMemorySessionStore::default(),
+        Models::managed(InMemoryProviderStore::default()).seeded_by(config),
+    )
+    .memory(InMemoryMemoryStore::default())
+    .build()
 }
 
 fn hello() -> ChatRequest {
-    ChatRequest {
-        message: "hi".to_owned(),
-        ..ChatRequest::default()
-    }
+    ChatRequest::new("hi")
 }
 
 #[tokio::test]

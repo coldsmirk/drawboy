@@ -6,6 +6,8 @@
 //! Local run: `docker compose up -d postgres`, then
 //! `DRAWBOY_TEST_DATABASE_URL=postgres://drawboy:drawboy@localhost:55435/drawboy_test cargo test -p drawboy-postgres`.
 
+mod common;
+
 use sqlx::AssertSqlSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,55 +21,19 @@ use drawboy_host::store::{
     KeyUpdate, OfferedModel, ProviderStore, ProviderUpdate, StoreError, UsageRecord, UsageRecorder,
 };
 use drawboy_host::{
-    AnswerOutcome, Assistant, ChatRequest, Host, MemoryTools, Principal, TurnContext, conformance,
+    AnswerOutcome, Assistant, ChatRequest, Host, HostRefusal, Models, Principal, TurnContext,
+    TurnSetup, conformance,
 };
 use drawboy_postgres::{
     PgPool, PostgresMemoryStore, PostgresProviderStore, PostgresRelay, PostgresSessionStore,
-    PostgresUsage, connect, migrate,
+    PostgresUsage, migrate,
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
 
-/// The drawboy tables, children first.
-const TABLES: &[&str] = &[
-    "drawboy_entries",
-    "drawboy_folds",
-    "drawboy_sessions",
-    "drawboy_offered_models",
-    "drawboy_providers",
-    "drawboy_settings",
-    "drawboy_memories",
-    "drawboy_interaction_answers",
-    "drawboy_usage",
-];
-
-/// Every test resets the schema, so the suite runs one test at a time.
-static GATE: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
-
 /// A freshly migrated test database, or `None` when none is configured.
 async fn database() -> Option<(PgPool, tokio::sync::MutexGuard<'static, ()>)> {
-    let Ok(url) = std::env::var("DRAWBOY_TEST_DATABASE_URL") else {
-        eprintln!("DRAWBOY_TEST_DATABASE_URL is not set; skipping the Postgres tests");
-        return None;
-    };
-    let guard = GATE.lock().await;
-    let name = url.rsplit('/').next().unwrap_or_default();
-    let name = name.split('?').next().unwrap_or_default();
-    assert!(
-        name.ends_with("_test"),
-        "refusing to reset '{name}': the test database's name must end in _test"
-    );
-    let pool = connect(&url).await.expect("the test database is reachable");
-    for table in TABLES.iter().chain(&["drawboy_schema_migrations"]) {
-        // The table names are this file's own constants.
-        sqlx::query(AssertSqlSafe(format!(
-            "DROP TABLE IF EXISTS {table} CASCADE"
-        )))
-        .execute(&pool)
-        .await
-        .expect("drop");
-    }
+    let (pool, guard) = common::empty_database().await?;
     migrate(&pool).await.expect("the schema migrates");
     Some((pool, guard))
 }
@@ -76,7 +42,7 @@ async fn database() -> Option<(PgPool, tokio::sync::MutexGuard<'static, ()>)> {
 async fn truncate(pool: &PgPool) {
     sqlx::query(AssertSqlSafe(format!(
         "TRUNCATE {} CASCADE",
-        TABLES.join(", ")
+        common::TABLES.join(", ")
     )))
     .execute(pool)
     .await
@@ -93,7 +59,7 @@ async fn migrations_apply_once_and_refuse_a_changed_history() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(applied, 4);
+    assert_eq!(applied, 6);
     sqlx::query("UPDATE drawboy_schema_migrations SET checksum = 'tampered' WHERE version = 1")
         .execute(&pool)
         .await
@@ -149,6 +115,8 @@ async fn concurrent_offer_lists_each_land_whole() {
             .put(
                 provider,
                 &ProviderUpdate {
+                    kind: provider.to_owned(),
+                    label: String::new(),
                     api_key: KeyUpdate::Set("sk".to_owned()),
                     model: String::new(),
                     base_url: String::new(),
@@ -273,13 +241,11 @@ impl Tool for SaveNote {
 
 struct NotesHost(Arc<AtomicUsize>);
 
+#[async_trait]
 impl Host for NotesHost {
-    fn system_prompt(&self) -> &str {
-        "You take notes."
-    }
-
-    fn tools(&self, _turn: &TurnContext, _memory: &MemoryTools) -> ToolSet {
-        ToolSet::new().tool(SaveNote(self.0.clone()))
+    async fn prepare(&self, _turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
+        let tools = ToolSet::new().tool(SaveNote(self.0.clone()));
+        Ok(TurnSetup::new("You take notes.").tools(tools))
     }
 }
 
@@ -301,28 +267,21 @@ async fn an_answer_reaches_a_card_parked_on_another_replica() {
     .await;
     let saves = Arc::new(AtomicUsize::new(0));
     let replica = || {
-        Assistant::builder(NotesHost(saves.clone()))
-            .sessions(PostgresSessionStore::new(pool.clone()))
-            .providers(PostgresProviderStore::new(pool.clone()))
-            .memories(PostgresMemoryStore::new(pool.clone()))
-            .usage(PostgresUsage::new(pool.clone()))
-            .relay(PostgresRelay::new(pool.clone()))
-            .env_bootstrap(Some(config.clone()))
-            .build()
+        Assistant::builder(
+            NotesHost(saves.clone()),
+            PostgresSessionStore::new(pool.clone()),
+            Models::managed(PostgresProviderStore::new(pool.clone())).seeded_by(config.clone()),
+        )
+        .memory(PostgresMemoryStore::new(pool.clone()))
+        .usage(PostgresUsage::new(pool.clone()))
+        .relay(PostgresRelay::new(pool.clone()))
+        .build()
     };
     let running = replica();
     let other = replica();
-    // Let both listeners connect.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let alice = Principal::new("alice");
     let mut stream = running
-        .start_turn(
-            &alice,
-            ChatRequest {
-                message: "save it".to_owned(),
-                ..ChatRequest::default()
-            },
-        )
+        .start_turn(&alice, ChatRequest::new("save it"))
         .await
         .unwrap();
     let mut session_id = String::new();

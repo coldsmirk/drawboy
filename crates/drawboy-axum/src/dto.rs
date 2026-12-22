@@ -1,8 +1,6 @@
 //! The REST wire types (PROTOCOL.md §7): request bodies in, response bodies out. Request bodies
 //! refuse unknown fields, so a misspelled field is an error rather than a silent default.
 
-use std::collections::BTreeMap;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
@@ -47,31 +45,30 @@ struct AttachmentBody {
 impl ChatBody {
     /// The turn this body asks for, under what the host established of its request.
     pub(crate) fn into_request(self, host_context: HostContext) -> ChatRequest {
-        ChatRequest {
-            session_id: self.session_id,
-            message: self.message,
-            attachments: self
-                .attachments
-                .into_iter()
-                .map(|attachment| Attachment {
-                    media_type: attachment.media_type,
-                    data: attachment.data,
-                })
-                .collect(),
-            context: self.context,
-            message_id: self.message_id,
-            model: self.model,
-            host_context,
-        }
+        let mut request = ChatRequest::new(self.message);
+        request.session_id = self.session_id;
+        request.attachments = self
+            .attachments
+            .into_iter()
+            .map(|attachment| Attachment::new(attachment.media_type, attachment.data))
+            .collect();
+        request.context = self.context;
+        request.message_id = self.message_id;
+        request.model = self.model;
+        request.host_context = host_context;
+        request
     }
 }
 
-/// `POST /sessions/{id}/compact` (optional): the model the fold is for — the one the session's
-/// next turn runs on; absent = the default.
+/// `POST /sessions/{id}/compact` (optional).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CompactBody {
+    /// The model the fold is for — the one the session's next turn runs on; absent = the default.
     pub(crate) model: Option<String>,
+    /// What the host judges the request by, as a chat request's.
+    #[serde(default)]
+    pub(crate) context: Option<Value>,
 }
 
 /// `POST /sessions/{id}/cancel`: the turn to stop, named by the message that started it.
@@ -234,7 +231,8 @@ pub(crate) struct StatusBody {
 struct ModelChoiceBody {
     id: String,
     label: String,
-    provider: &'static str,
+    provider: String,
+    provider_label: String,
     model: String,
     vision: bool,
     context_window: u32,
@@ -259,7 +257,8 @@ impl StatusBody {
                 .map(|choice| ModelChoiceBody {
                     id: choice.id,
                     label: choice.label,
-                    provider: choice.kind.id(),
+                    provider: choice.provider,
+                    provider_label: choice.provider_label,
                     model: choice.model,
                     vision: choice.vision,
                     context_window: choice.context_window,
@@ -279,10 +278,10 @@ impl StatusBody {
 /// `GET /config` (and every configuration change's answer).
 #[derive(Serialize)]
 pub(crate) struct ConfigBody {
-    providers: Vec<ProviderInfoBody>,
+    kinds: Vec<ProviderKindBody>,
     enabled: bool,
-    active: Option<&'static str>,
-    configs: BTreeMap<&'static str, ProviderConfigBody>,
+    active: Option<String>,
+    providers: Vec<ProviderConfigBody>,
     offered: Vec<OfferedBody>,
     /// Why the saved model's facts could not be measured (a save's answer only).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -292,11 +291,11 @@ pub(crate) struct ConfigBody {
 impl ConfigBody {
     pub(crate) fn new(overview: ProviderOverview, probe_error: Option<String>) -> Self {
         Self {
-            providers: overview
-                .providers
+            kinds: overview
+                .kinds
                 .into_iter()
-                .map(|info| ProviderInfoBody {
-                    id: info.kind.id(),
+                .map(|info| ProviderKindBody {
+                    kind: info.kind.id(),
                     label: info.kind.label(),
                     default_model: info.default_model,
                     requires_api_key: info.kind.requires_api_key(),
@@ -307,24 +306,22 @@ impl ConfigBody {
                 })
                 .collect(),
             enabled: overview.enabled,
-            active: overview.active.map(ProviderKind::id),
-            configs: overview
-                .configs
+            active: overview.active,
+            providers: overview
+                .providers
                 .into_iter()
-                .map(|view| {
-                    (
-                        view.kind.id(),
-                        ProviderConfigBody {
-                            model: view.model,
-                            base_url: view.base_url,
-                            context_window: view.settings.context_window,
-                            vision: view.settings.vision,
-                            reasoning_effort: view.settings.reasoning_effort,
-                            has_api_key: view.has_api_key,
-                            missing: view.missing.map(Missing::code),
-                            profile: view.profile,
-                        },
-                    )
+                .map(|provider| ProviderConfigBody {
+                    id: provider.id,
+                    kind: provider.kind.id(),
+                    label: provider.label,
+                    model: provider.model,
+                    base_url: provider.base_url,
+                    context_window: provider.settings.context_window,
+                    vision: provider.settings.vision,
+                    reasoning_effort: provider.settings.reasoning_effort,
+                    has_api_key: provider.has_api_key,
+                    missing: provider.missing.map(Missing::code),
+                    profile: provider.profile,
                 })
                 .collect(),
             offered: overview
@@ -332,7 +329,7 @@ impl ConfigBody {
                 .into_iter()
                 .map(|offered| OfferedBody {
                     id: offered.id,
-                    provider: offered.kind.id(),
+                    provider: offered.provider,
                     model: offered.model,
                     label: offered.label,
                     profile: offered.profile,
@@ -347,15 +344,16 @@ impl ConfigBody {
 #[derive(Serialize)]
 struct OfferedBody {
     id: String,
-    provider: &'static str,
+    provider: String,
     model: String,
     label: String,
     profile: ModelProfile,
 }
 
+/// A kind of provider this server speaks.
 #[derive(Serialize)]
-struct ProviderInfoBody {
-    id: &'static str,
+struct ProviderKindBody {
+    kind: &'static str,
     label: &'static str,
     default_model: String,
     requires_api_key: bool,
@@ -368,8 +366,12 @@ struct ProviderInfoBody {
     probes: bool,
 }
 
+/// One provider an operator set up.
 #[derive(Serialize)]
 struct ProviderConfigBody {
+    id: String,
+    kind: &'static str,
+    label: String,
     model: String,
     base_url: String,
     context_window: Option<u32>,
@@ -384,13 +386,18 @@ struct ProviderConfigBody {
     profile: ModelProfile,
 }
 
-/// `PUT /config`, `POST /config/test`, `POST /config/resolve`, `POST /config/models`: one
-/// provider's (possibly unsaved) configuration. `api_key`: absent = the stored key (for the
-/// stored endpoint only), `""` = none, anything else = that key.
+/// One provider's configuration, whole: saved (`PUT /config/providers/{id}`) or tried
+/// (`POST /config/test`, `POST /config/resolve`, `POST /config/models`). `api_key`: absent = the
+/// stored key (for the stored endpoint only), `""` = none, anything else = that key.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProviderBody {
-    provider: String,
+    /// The stored provider a trial is of, whose key it may use. A save names its provider in its
+    /// address.
+    pub(crate) id: Option<String>,
+    kind: String,
+    #[serde(default)]
+    label: String,
     api_key: Option<String>,
     #[serde(default)]
     model: String,
@@ -404,24 +411,24 @@ pub(crate) struct ProviderBody {
 
 impl ProviderBody {
     pub(crate) fn draft(self) -> Result<ProviderDraft, ApiError> {
-        Ok(ProviderDraft {
-            kind: provider_kind(&self.provider)?,
-            api_key: self.api_key,
-            model: self.model,
-            base_url: self.base_url,
-            context_window: self.context_window,
-            vision: self.vision,
-            reasoning_effort: self.reasoning_effort,
-        })
+        let mut draft = ProviderDraft::new(provider_kind(&self.kind)?);
+        draft.label = self.label;
+        draft.api_key = self.api_key;
+        draft.model = self.model;
+        draft.base_url = self.base_url;
+        draft.context_window = self.context_window;
+        draft.vision = self.vision;
+        draft.reasoning_effort = self.reasoning_effort;
+        Ok(draft)
     }
 }
 
-/// A provider id from the wire.
-pub(crate) fn provider_kind(id: &str) -> Result<ProviderKind, ApiError> {
+/// A provider's kind from the wire.
+fn provider_kind(id: &str) -> Result<ProviderKind, ApiError> {
     ProviderKind::from_id(id).ok_or_else(|| {
         let known: Vec<&str> = ProviderKind::ALL.iter().map(|kind| kind.id()).collect();
         ApiError::invalid(format!(
-            "unknown provider '{id}' (expected one of: {})",
+            "unknown kind of provider '{id}' (expected one of: {})",
             known.join(", ")
         ))
     })
@@ -444,15 +451,13 @@ struct OfferEntryBody {
 }
 
 impl OfferBody {
-    pub(crate) fn drafts(self) -> Result<Vec<OfferDraft>, ApiError> {
+    pub(crate) fn drafts(self) -> Vec<OfferDraft> {
         self.models
             .into_iter()
             .map(|entry| {
-                Ok(OfferDraft {
-                    kind: provider_kind(&entry.provider)?,
-                    model: entry.model,
-                    label: entry.label,
-                })
+                let mut offer = OfferDraft::new(entry.provider, entry.model);
+                offer.label = entry.label;
+                offer
             })
             .collect()
     }

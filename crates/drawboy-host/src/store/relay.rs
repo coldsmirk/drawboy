@@ -49,8 +49,8 @@ pub trait Relay: Send + Sync + 'static {
         message_id: &str,
     ) -> Result<Published, StoreError>;
 
-    /// Start delivering the other replicas' signals to this replica's `sink` (called once, when
-    /// the assistant is built). After every (re)connect the listener calls
+    /// Start delivering the other replicas' signals to this replica's `sink` (called once, as
+    /// its first turn starts, inside a Tokio runtime). After every (re)connect the listener calls
     /// [`RelaySink::resync`], which collects what a connection gap may have missed. (The runtime
     /// also collects the parked cards' answers every few seconds: a signal is a wakeup, never the
     /// only chance to deliver an answer.) A listener that holds anything stops once

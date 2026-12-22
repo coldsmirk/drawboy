@@ -7,9 +7,9 @@
 //!    description + a `hint` telling the operator what to do, e.g. "approve the card"). The host
 //!    is the single source of truth; the picker is never a hardcoded client list.
 //! 2. **Selection** — the app sends the chosen id on each chat request as
-//!    `context.scenario = "<id>"`. The playground [`Host::context_document`](crate) renders a
-//!    machine-readable marker line (`drawboy-playground-scenario: <id>`) into the context block
-//!    (data, not instructions); this mock director scans the incoming request messages for that
+//!    `context.scenario = "<id>"`. The playground's host writes a machine-readable marker line
+//!    (`drawboy-playground-scenario: <id>`) into the turn's context document (data, not
+//!    instructions); this mock director scans the incoming request messages for that
 //!    marker and dispatches. Each turn carries its own scenario, so switching the picker affects
 //!    only the *next* turn — no shared server state, no races.
 //!
@@ -58,7 +58,7 @@ const CATALOG: &[ScenarioMeta] = &[
         id: "reasoning",
         label: "Reasoning + text interleave",
         description: "Multiple reasoning blocks interleaved with reply text.",
-        hint: "Send anything; expand 「思考过程 / Reasoning」.",
+        hint: "Send anything; expand the reasoning.",
     },
     ScenarioMeta {
         id: "read",
@@ -154,7 +154,7 @@ const CATALOG: &[ScenarioMeta] = &[
         id: "ask",
         label: "ask_question — all variants",
         description: "One card with single-select, multi-select, and free-text-only questions.",
-        hint: "Answer all three (try 「其他 / Other」 for free text), then submit.",
+        hint: "Answer all three (try Other for free text), then submit.",
     },
     ScenarioMeta {
         id: "data",
@@ -166,7 +166,7 @@ const CATALOG: &[ScenarioMeta] = &[
         id: "memory",
         label: "Durable memory (remember / forget)",
         description: "The built-in memory tools: one send stores a preference, the next retires it by the injected id.",
-        hint: "Send twice; the second turn reads the entry id from the injected <operator_memory> block.",
+        hint: "Send twice; the second turn reads the entry id from the injected <memory> block.",
     },
     ScenarioMeta {
         id: "compaction",
@@ -235,7 +235,7 @@ fn summarizer_completion() -> axum::response::Response {
             "index": 0,
             "message": {
                 "role": "assistant",
-                "content": "【摘要】这是 playground 压缩场景生成的对话摘要，用于验证压缩帧与折叠标记。",
+                "content": "The user tried out the playground: they sent a few messages, and the assistant answered each with a short scripted reply.",
             },
             "finish_reason": "stop",
         }],
@@ -417,7 +417,7 @@ fn respond(scenario: &str, phase: usize, messages: &[Value], call_id: &str) -> V
 
 fn plain() -> Vec<Value> {
     let mut chunks = streamed_text(
-        "这是一段普通的流式回复，用于验证 text_start / text_delta / text_end 与基础渲染。",
+        "A plain reply, streamed in pieces: text_start, text_delta, text_end, and nothing else.",
     );
     chunks.push(finish_chunk_with_usage("stop", 3_000, 80));
     chunks
@@ -427,18 +427,20 @@ fn reasoning() -> Vec<Value> {
     vec![
         // A long opening think, streamed line by line: enough text to overflow the live
         // reasoning window so its height cap and tail-follow are visible in the UI.
-        reasoning_chunk("先分析问题的约束条件，"),
-        reasoning_chunk("再确认没有更简单的做法。\n"),
-        reasoning_chunk("逐条核对：\n"),
-        reasoning_chunk("1. 输入的来源与格式是否已经固定；\n"),
-        reasoning_chunk("2. 失败路径有没有被吞掉，错误要能显式暴露；\n"),
-        reasoning_chunk("3. 边界情况——空列表、超长标题、重复项——分别落在哪个分支；\n"),
-        reasoning_chunk("4. 现有工具是否已覆盖，避免重复造轮子；\n"),
-        reasoning_chunk("5. 改动面最小的方案是什么，能不能一步到位。\n"),
-        reasoning_chunk("结论倾向：按最小改动执行，其余记为后续项。"),
-        text_chunk("先给结论：可以这样做。"),
-        reasoning_chunk("补充一个边界情况的考量。"),
-        text_chunk("具体步骤见下方说明。"),
+        reasoning_chunk("Start with what the question holds fixed, "),
+        reasoning_chunk("then make sure there is no simpler way.\n"),
+        reasoning_chunk("Point by point:\n"),
+        reasoning_chunk("1. Where does the input come from, and is its format settled?\n"),
+        reasoning_chunk("2. Is any failure swallowed? An error has to show itself.\n"),
+        reasoning_chunk(
+            "3. Which branch takes the edge cases: an empty list, a very long title, a duplicate?\n",
+        ),
+        reasoning_chunk("4. Does a tool at hand do this already?\n"),
+        reasoning_chunk("5. What is the smallest change that does it whole?\n"),
+        reasoning_chunk("Leaning towards the small change, and noting the rest for later."),
+        text_chunk("In short: yes, that works. "),
+        reasoning_chunk("One edge case is worth a second look."),
+        text_chunk("The steps follow."),
         finish_chunk_with_usage("stop", 4_200, 160),
     ]
 }
@@ -446,12 +448,13 @@ fn reasoning() -> Vec<Value> {
 fn read_tool(phase: usize, call_id: &str) -> Vec<Value> {
     if phase == 0 {
         return vec![
-            reasoning_chunk("先看看现有的笔记。"),
+            reasoning_chunk("Look at the notes there are."),
             tool_call_chunk("list_notes", call_id, "{}"),
             finish_chunk("tool_calls"),
         ];
     }
-    let mut chunks = streamed_text("已读取笔记列表，结果见上面那一行。");
+    let mut chunks =
+        streamed_text("I read the list of notes; what came back is in the line above.");
     chunks.push(finish_chunk_with_usage("stop", 3_500, 60));
     chunks
 }
@@ -467,8 +470,9 @@ fn multi_tool(phase: usize, call_id: &str) -> Vec<Value> {
             finish_chunk("tool_calls"),
         ],
         _ => {
-            let mut chunks =
-                streamed_text("两轮工具调用完成（列表 + 统计），每轮都是独立的 step。");
+            let mut chunks = streamed_text(
+                "Two rounds of calls: the list, then its statistics. Each round is a step of its own.",
+            );
             chunks.push(finish_chunk_with_usage("stop", 5_000, 90));
             chunks
         }
@@ -479,29 +483,30 @@ fn multi_tool(phase: usize, call_id: &str) -> Vec<Value> {
 fn look(phase: usize, call_id: &str) -> Vec<Value> {
     match phase {
         0 => vec![
-            reasoning_chunk("先按两个关键词找。"),
+            reasoning_chunk("Search by two words first."),
             tool_call_parts(
                 0,
                 Some(&format!("{call_id}_a")),
                 Some("find_notes"),
-                r#"{"query":"牛奶"}"#,
+                r#"{"query":"milk"}"#,
             ),
             tool_call_parts(
                 1,
                 Some(&format!("{call_id}_b")),
                 Some("find_notes"),
-                r#"{"query":"周报"}"#,
+                r#"{"query":"report"}"#,
             ),
             finish_chunk("tool_calls"),
         ],
         2 => vec![
-            reasoning_chunk("再看一遍全部笔记，免得漏掉。"),
+            reasoning_chunk("Read the whole list too, so that nothing is missed."),
             tool_call_chunk("list_notes", call_id, "{}"),
             finish_chunk("tool_calls"),
         ],
         _ => {
-            let mut chunks =
-                streamed_text("查完了：先按关键词找了两次，又看了一遍列表。过程收在上面那一行里。");
+            let mut chunks = streamed_text(
+                "Done: two searches, then the whole list. What I did is folded into the line above.",
+            );
             chunks.push(finish_chunk_with_usage("stop", 5_400, 90));
             chunks
         }
@@ -517,15 +522,15 @@ fn amend(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
         ]
     };
     if phase == 0 {
-        return save("买牛奶");
+        return save("Buy milk");
     }
     let result = last_tool_result(messages).unwrap_or_default();
     if let Some(reason) = result["reason"].as_str() {
         return save(reason);
     }
     let reply = match result["saved"]["title"].as_str() {
-        Some(title) => format!("已保存笔记「{title}」。"),
-        None => "好的，没有保存，也没有做任何更改。".to_owned(),
+        Some(title) => format!("Saved the note “{title}”."),
+        None => "Nothing was saved, and nothing was changed.".to_owned(),
     };
     let mut chunks = streamed_text(&reply);
     chunks.push(finish_chunk_with_usage("stop", 3_700, 60));
@@ -540,21 +545,22 @@ fn wait(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
     let mut chunks: Vec<Value> = (1..=24)
         .map(|index| {
             text_chunk(&format!(
-                "{index}. 整理笔记前先核对第 {index} 项，确认标题、日期和归属都没有问题。\n"
+                "{index}. Before the notes are sorted, check item {index}: its title, its date, and the folder it stands in.\n"
             ))
         })
         .collect();
     chunks.push(tool_call_chunk(
         "save_note",
         call_id,
-        r#"{"title":"整理清单"}"#,
+        r#"{"title":"Sorting checklist"}"#,
     ));
     chunks.push(finish_chunk("tool_calls"));
     chunks
 }
 
 fn asked_again() -> Vec<Value> {
-    let mut chunks = streamed_text("上一次模型服务繁忙，这次重新提问后得到了回答。");
+    let mut chunks =
+        streamed_text("The model's service was busy the first time; asked again, it answered.");
     chunks.push(finish_chunk_with_usage("stop", 3_200, 45));
     chunks
 }
@@ -562,8 +568,8 @@ fn asked_again() -> Vec<Value> {
 fn approval(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
     if phase == 0 {
         return vec![
-            reasoning_chunk("这是一次写操作，需要用户在卡片上确认。"),
-            tool_call_chunk("save_note", call_id, r#"{"title":"买牛奶"}"#),
+            reasoning_chunk("This changes something, so the user confirms it on a card."),
+            tool_call_chunk("save_note", call_id, r#"{"title":"Buy milk"}"#),
             finish_chunk("tool_calls"),
         ];
     }
@@ -576,9 +582,9 @@ fn approval(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
         })
         .unwrap_or(false);
     let reply = if denied {
-        "好的，你拒绝了保存，没有做任何更改。"
+        "You declined, so nothing was saved."
     } else {
-        "已保存笔记「买牛奶」。"
+        "Saved the note “Buy milk”."
     };
     let mut chunks = streamed_text(reply);
     chunks.push(finish_chunk_with_usage("stop", 3_600, 50));
@@ -592,7 +598,9 @@ fn failure(phase: usize, call_id: &str) -> Vec<Value> {
             finish_chunk("tool_calls"),
         ];
     }
-    let mut chunks = streamed_text("同步失败了（工具返回了 error 值），原因见上面那一行。");
+    let mut chunks = streamed_text(
+        "The sync failed: the tool answered with an error, which the line above tells.",
+    );
     chunks.push(finish_chunk_with_usage("stop", 3_400, 55));
     chunks
 }
@@ -612,24 +620,24 @@ fn ask(phase: usize, call_id: &str) -> Vec<Value> {
         let questions = json!({
             "questions": [
                 {
-                    "question": "选一种整理方式（单选）：",
+                    "question": "How should the notes be sorted? (pick one)",
                     "options": [
-                        { "label": "按时间归档", "description": "最近的排在最前" },
-                        { "label": "按主题分组", "description": "同主题放在一起" },
+                        { "label": "By date", "description": "The latest first" },
+                        { "label": "By topic", "description": "Notes on one topic together" },
                     ],
                     "multi_select": false,
                 },
                 {
-                    "question": "需要哪些提醒（多选）：",
+                    "question": "Which reminders do you want? (pick any)",
                     "options": [
-                        { "label": "到期提醒" },
-                        { "label": "每日汇总" },
-                        { "label": "协作变更" },
+                        { "label": "When a note is due" },
+                        { "label": "A daily summary" },
+                        { "label": "When a shared file changes" },
                     ],
                     "multi_select": true,
                 },
                 {
-                    "question": "给这个空间起个名字（自由输入）：",
+                    "question": "What should this folder be called? (in your own words)",
                     "options": [],
                     "multi_select": false,
                 },
@@ -640,7 +648,8 @@ fn ask(phase: usize, call_id: &str) -> Vec<Value> {
             finish_chunk("tool_calls"),
         ];
     }
-    let mut chunks = streamed_text("收到你的选择，已按此设置（展开上面那一行可以看到答案）。");
+    let mut chunks =
+        streamed_text("Set up as you chose. Open the line above to read your answers.");
     chunks.push(finish_chunk_with_usage("stop", 3_800, 70));
     chunks
 }
@@ -652,8 +661,9 @@ fn data(phase: usize, call_id: &str) -> Vec<Value> {
             finish_chunk("tool_calls"),
         ];
     }
-    let mut chunks =
-        streamed_text("检索完成：来源列表用内置 sources 渲染器，指标卡片用自定义 metrics 渲染器。");
+    let mut chunks = streamed_text(
+        "Search done: the sources are drawn by the built-in renderer, the metrics by the application's own.",
+    );
     chunks.push(finish_chunk_with_usage("stop", 4_000, 75));
     chunks
 }
@@ -689,21 +699,21 @@ fn memory(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
     if phase == 0 {
         return match pending {
             // An entry from an earlier send is still live: retire it by the id the injected
-            // <operator_memory> block carries (which is where a real model would read it).
+            // <memory> block carries (which is where a real model would read it).
             Some(id) => vec![
-                reasoning_chunk("上一条记忆还在，这次演示 forget_memory。"),
+                reasoning_chunk("The last memory still stands; show forget_memory this time."),
                 tool_call_chunk("forget_memory", call_id, &json!({ "id": id }).to_string()),
                 finish_chunk("tool_calls"),
             ],
             None => vec![
-                reasoning_chunk("把这条偏好写入持久记忆。"),
+                reasoning_chunk("Keep this preference in durable memory."),
                 tool_call_chunk(
                     "remember",
                     call_id,
                     &json!({
-                        "content": "用户偏好：回复保持简洁，先给结论再给理由。",
+                        "content": "The user prefers short replies: the conclusion first, then the reason.",
                         "kind": "preference",
-                        "scope": "platform",
+                        "scope": "global",
                     })
                     .to_string(),
                 ),
@@ -714,12 +724,12 @@ fn memory(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
     let result = last_tool_result(messages);
     let reply = match result {
         Some(value) if value.get("saved").is_some() => {
-            "已写入一条持久记忆。从下一轮起它会作为 <operator_memory> 注入；再发送一次将演示 forget_memory。"
+            "One memory is kept. From the next turn on it rides in the <memory> block; send again to see forget_memory."
         }
         Some(value) if value.get("forgotten").is_some() => {
-            "已遗忘该条目——软禁用而非删除，操作员可通过管理 API 恢复或清除。再发送一次会重新记住它。"
+            "Forgotten: the entry is disabled rather than deleted, and an operator can restore it or clear it. Send again to remember it anew."
         }
-        _ => "记忆操作返回了错误。",
+        _ => "The memory tool answered with an error.",
     };
     let mut chunks = streamed_text(reply);
     chunks.push(finish_chunk_with_usage("stop", 4_100, 85));
@@ -730,45 +740,49 @@ fn compaction() -> Vec<Value> {
     // Report occupancy past the fold threshold (the window less the reply reserve — ~983k of the
     // 1M window) so the turn folds what precedes this exchange and streams compaction_start /
     // compaction_end with the memo, then a fresh usage frame.
-    let mut chunks = streamed_text("这一回合会触发上下文压缩：结束后较早的对话被折叠为摘要。");
+    let mut chunks = streamed_text(
+        "This turn fills the context: once it ends, what came before is folded into a memo.",
+    );
     chunks.push(finish_chunk_with_usage("stop", 990_000, 2_000));
     chunks
 }
 
 fn slow() -> Vec<Value> {
     let mut chunks: Vec<Value> = (1..=40)
-        .map(|index| text_chunk(&format!("第 {index} 段缓慢流出的内容；")))
+        .map(|index| text_chunk(&format!("Piece {index} of a slow reply. ")))
         .collect();
     chunks.push(finish_chunk_with_usage("stop", 3_900, 400));
     chunks
 }
 
 fn retried() -> Vec<Value> {
-    let mut chunks = streamed_text("第一次请求遇到了 503，重试后成功返回了这段回复。");
+    let mut chunks = streamed_text("The first request met a 503; the retry brought this reply.");
     chunks.push(finish_chunk_with_usage("stop", 3_100, 40));
     chunks
 }
 
 fn truncated() -> Vec<Value> {
-    let mut chunks =
-        streamed_text("这段回复写到一半就达到了输出上限，于是在这里被截断，后面的内容");
+    let mut chunks = streamed_text(
+        "This reply reached the output limit halfway through, so it is cut off right here, and what would have",
+    );
     chunks.push(finish_chunk_with_usage("length", 3_300, 4_096));
     chunks
 }
 
 /// Rich prose for the renderer: every markdown feature the kit handles, including the ones its
 /// URL policy constrains (a link opens in a new tab; a remote image renders as a link).
-const MARKDOWN: &str = r#"## 富文本渲染
+const MARKDOWN: &str = r#"## Rich text
 
-一段带 **加粗**、*斜体*、`行内代码` 和[外部链接](https://example.com/docs)的文字；参考式链接见[协议文档][protocol]。
+Text with **bold**, *italics*, `inline code` and [a link](https://example.com/docs); a link by reference goes to
+[the protocol][protocol].
 
-| 场景 | 渲染方式 |
+| What | How it is drawn |
 | --- | --- |
-| 表格 | 在 ScrollArea 内横向平移 |
-| 公式 | KaTeX 按需加载 |
-| 图表 | mermaid 按需加载，随消息挂载渲染 |
+| A table | Scrolled sideways in an area of its own |
+| A formula | By KaTeX, loaded when one is met |
+| A diagram | By Mermaid, loaded when one is met |
 
-费用在 $5 到 $10 之间（单个美元符号是货币，不是公式）；行内公式 $$E = mc^2$$，块级公式：
+It costs between $5 and $10 (a single dollar sign is money, not a formula); inline, $$E = mc^2$$, and on its own:
 
 $$
 \int_0^1 x^2 \, dx = \frac{1}{3}
@@ -776,21 +790,21 @@ $$
 
 ```mermaid
 graph LR
-  用户 --> 助手
-  助手 --> 工具
-  工具 --> 助手
+  User --> Assistant
+  Assistant --> Tool
+  Tool --> Assistant
 ```
 
 ```html
-<button onclick="this.textContent = '已点击：脚本在沙箱里运行'">点我</button>
-<p style="color: teal">这段 HTML 在无网络权限的沙箱 iframe 中预览。</p>
+<button onclick="this.textContent = 'Pressed: the script ran in its sandbox'">Press me</button>
+<p style="color: teal">This HTML is previewed in a sandboxed frame with no network.</p>
 ```
 
-![远程图片默认不加载](https://example.com/chart.png)
+![A remote image is not loaded by default](https://example.com/chart.png)
 
 ```rust
 fn main() {
-    println!("代码块在流式结束后才高亮一次");
+    println!("highlighted once, when the stream has ended");
 }
 ```
 
@@ -812,7 +826,9 @@ fn usage(messages: &[Value]) -> Vec<Value> {
     // Escalate reported usage per send, capped below the fold threshold so this stays a pure
     // gauge demo (calm → warm tones).
     let used = (180_000 * user_turns(messages) as u64).min(900_000);
-    let mut chunks = streamed_text("这一回合上报了较高的用量，用于验证上下文仪表的进度与配色。");
+    let mut chunks = streamed_text(
+        "This turn reported a higher usage: watch the gauge climb and change its tone.",
+    );
     chunks.push(finish_chunk_with_usage("stop", used, 500));
     chunks
 }

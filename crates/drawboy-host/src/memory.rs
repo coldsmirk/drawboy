@@ -3,7 +3,7 @@
 //! One validation and cap path serves every write — the operator's through the management API
 //! and the model's through [`Remember`] — so the two cannot drift. The tools bind to their
 //! turn's policy snapshot and host-resolved scope key: what they enforce is exactly what the
-//! turn's injected `<operator_memory>` block reflected, and the model never names a scope key —
+//! turn's injected `<memory>` block reflected, and the model never names a scope key —
 //! a scoped entry lands in the turn's own scope or nowhere.
 
 use std::sync::Arc;
@@ -16,21 +16,58 @@ use drawboy::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::host::Host;
+use crate::host::TurnContext;
+use crate::refusal::HostRefusal;
 use crate::store::{InsertOutcome, MemoryRecord, MemoryStore, NewMemory, StoreError};
+
+/// The scopes a host keeps memory by, beside the global one: a workspace, a tenant, a project. The
+/// host names them and judges their names; drawboy keeps entries by them and never reads one.
+#[async_trait]
+pub trait MemoryScopes: Send + Sync + 'static {
+    /// The key of the scope `turn` reads and writes beside the global entries, if it has one.
+    async fn scope_of(&self, turn: &TurnContext) -> Result<Option<String>, HostRefusal>;
+
+    /// Refuse a `key` that names none of the host's scopes ([`HostRefusal::invalid`]), in words for
+    /// the operator who typed it: asked before an entry is kept under it.
+    async fn check_scope(&self, key: &str) -> Result<(), HostRefusal>;
+}
 
 /// A new entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MemoryDraft {
     pub scope: MemoryScope,
-    /// Required for a scoped entry, refused for a platform one.
+    /// Required for a scoped entry, refused for a global one.
     pub scope_key: Option<String>,
     pub kind: MemoryKind,
     pub content: String,
 }
 
+impl MemoryDraft {
+    /// An entry every conversation reads.
+    pub fn global(kind: MemoryKind, content: impl Into<String>) -> Self {
+        Self {
+            scope: MemoryScope::Global,
+            scope_key: None,
+            kind,
+            content: content.into(),
+        }
+    }
+
+    /// An entry the conversations of the host's scope `key` read.
+    pub fn scoped(key: impl Into<String>, kind: MemoryKind, content: impl Into<String>) -> Self {
+        Self {
+            scope: MemoryScope::Scoped,
+            scope_key: Some(key.into()),
+            kind,
+            content: content.into(),
+        }
+    }
+}
+
 /// Why a memory write was refused.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum MemoryError {
     /// The write itself is wrong; the message is display-ready.
     #[error("{0}")]
@@ -40,6 +77,9 @@ pub enum MemoryError {
     CapExceeded { count: u64, cap: u64 },
     #[error("no such memory entry")]
     NotFound,
+    /// The host refuses the entry's scope, or failed to judge it ([`MemoryScopes::check_scope`]).
+    #[error("{0}")]
+    Host(HostRefusal),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -48,12 +88,13 @@ pub enum MemoryError {
 #[derive(Clone)]
 pub struct MemoryService {
     store: Arc<dyn MemoryStore>,
-    host: Arc<dyn Host>,
+    /// `None`: the host keeps memory by no scope, and every entry is global.
+    scopes: Option<Arc<dyn MemoryScopes>>,
 }
 
 impl MemoryService {
-    pub(crate) fn new(store: Arc<dyn MemoryStore>, host: Arc<dyn Host>) -> Self {
-        Self { store, host }
+    pub(crate) fn new(store: Arc<dyn MemoryStore>, scopes: Option<Arc<dyn MemoryScopes>>) -> Self {
+        Self { store, scopes }
     }
 
     /// The policy in force: the stored one with out-of-range values repaired (a hand-edited row
@@ -69,7 +110,9 @@ impl MemoryService {
 
     /// Save the policy — validated, not clamped: an explicit save deserves an explicit verdict.
     pub async fn put_policy(&self, policy: MemorySettings) -> Result<MemorySettings, MemoryError> {
-        policy.validate().map_err(MemoryError::Invalid)?;
+        policy
+            .validate()
+            .map_err(|error| MemoryError::Invalid(error.to_string()))?;
         self.store.put_policy(&policy).await?;
         Ok(policy)
     }
@@ -112,13 +155,30 @@ impl MemoryService {
         self.store.delete(id).await
     }
 
-    /// One turn's memory: the policy snapshot and the rendered block. Fails closed — the feature
-    /// writes persistent state, so a store hiccup must not resurrect it when the operator may
-    /// have switched it off; it costs the turn its memory, never the turn.
+    /// One turn's memory: its tools, bound to its scope and to the policy as it stands, and the
+    /// rendered block. Fails closed — the feature writes persistent state, so a store hiccup must
+    /// not resurrect it when the operator may have switched it off; it costs the turn its memory,
+    /// never the turn. What the host's scopes refuse is the host's word on the turn.
     pub(crate) async fn for_turn(
         &self,
-        scope_key: Option<&str>,
-    ) -> (MemorySettings, Option<String>) {
+        turn: &TurnContext,
+    ) -> Result<(MemoryTools, Option<String>), HostRefusal> {
+        let scope_key = match &self.scopes {
+            Some(scopes) => scopes.scope_of(turn).await?,
+            None => None,
+        };
+        let (policy, document) = self.document(scope_key.as_deref()).await;
+        let tools = MemoryTools {
+            service: self.clone(),
+            policy,
+            scope_key,
+            session_id: turn.session_id().to_owned(),
+        };
+        Ok((tools, document))
+    }
+
+    /// The policy in force and the block a turn of the scope `scope_key` reads.
+    async fn document(&self, scope_key: Option<&str>) -> (MemorySettings, Option<String>) {
         let policy = match self.policy().await {
             Ok(policy) => policy,
             Err(error) => {
@@ -157,6 +217,21 @@ impl MemoryService {
         (policy, document)
     }
 
+    /// Whether the host knows the scope `key`.
+    async fn check_scope(&self, key: &str) -> Result<(), MemoryError> {
+        let Some(scopes) = &self.scopes else {
+            return Err(MemoryError::Invalid(
+                "no scopes are set up here: an entry is global".to_owned(),
+            ));
+        };
+        scopes.check_scope(key).await.map_err(|refusal| {
+            if let Some(error) = refusal.fault() {
+                tracing::error!(%error, "the host failed to judge a memory scope");
+            }
+            MemoryError::Host(refusal)
+        })
+    }
+
     /// The one create path: validation, the scope agreement, the host's scope check, the cap.
     async fn insert(
         &self,
@@ -175,21 +250,18 @@ impl MemoryService {
                     "a scoped entry needs the owning scope key".to_owned(),
                 ));
             }
-            (MemoryScope::Platform, Some(key)) => {
+            (MemoryScope::Global, Some(key)) => {
                 return Err(MemoryError::Invalid(format!(
-                    "a platform entry carries no scope key; use the scoped scope if it belongs to '{key}'"
+                    "a global entry carries no scope key; use the scoped scope if it belongs to '{key}'"
                 )));
             }
             _ => {}
         }
         if let Some(key) = &scope_key {
-            self.host
-                .validate_scope_key(key)
-                .await
-                .map_err(MemoryError::Invalid)?;
+            self.check_scope(key).await?;
         }
         let cap = match draft.scope {
-            MemoryScope::Platform => policy.platform_cap,
+            MemoryScope::Global => policy.global_cap,
             MemoryScope::Scoped => policy.scoped_cap,
         };
         let entry = NewMemory {
@@ -234,6 +306,14 @@ fn checked_content(content: &str, policy: &MemorySettings) -> Result<String, Mem
     Ok(content.to_owned())
 }
 
+impl std::fmt::Debug for MemoryTools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryTools")
+            .field("scope_key", &self.scope_key)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The built-in memory tools, bound to one turn.
 #[derive(Clone)]
 pub struct MemoryTools {
@@ -244,20 +324,6 @@ pub struct MemoryTools {
 }
 
 impl MemoryTools {
-    pub(crate) fn new(
-        service: MemoryService,
-        policy: MemorySettings,
-        scope_key: Option<String>,
-        session_id: String,
-    ) -> Self {
-        Self {
-            service,
-            policy,
-            scope_key,
-            session_id,
-        }
-    }
-
     /// `remember`: one durable entry, through the same validation and cap as the operator's.
     pub fn remember(&self) -> Remember {
         Remember(self.clone())
@@ -293,7 +359,7 @@ impl Tool for Remember {
 
     fn description(&self) -> &str {
         "Save one durable memory entry that every future conversation will see (injected as the \
-         <operator_memory> block from the next turn on). Call it when the user states a lasting \
+         <memory> block from the next turn on). Call it when the user states a lasting \
          preference, a stable fact about their environment, or when a hard-won lesson emerges — \
          never for transient task state, and never for secrets or credentials. Store the \
          distilled conclusion in one or two sentences, not a transcript."
@@ -314,8 +380,8 @@ impl Tool for Remember {
                 },
                 "scope": {
                     "type": "string",
-                    "enum": ["platform", "scoped"],
-                    "description": "platform = applies to every conversation; scoped = only this conversation's active scope. Use scoped when the entry is meaningless outside it.",
+                    "enum": ["global", "scoped"],
+                    "description": "global = applies to every conversation; scoped = only this conversation's active scope. Use scoped when the entry is meaningless outside it.",
                 },
             },
             "required": ["content", "kind", "scope"],
@@ -337,12 +403,12 @@ impl Tool for Remember {
             return Err("kind and scope must be one of the listed values".into());
         };
         let scope_key = match scope {
-            MemoryScope::Platform => None,
+            MemoryScope::Global => None,
             MemoryScope::Scoped => match &tools.scope_key {
                 Some(key) => Some(key.clone()),
                 None => {
                     return Err(
-                        "this conversation has no active scope; use the platform scope \
+                        "this conversation has no active scope; use the global scope \
                                 for entries that apply everywhere"
                             .into(),
                     );
@@ -405,7 +471,7 @@ impl Tool for ForgetMemory {
 
     fn description(&self) -> &str {
         "Retire one memory entry that is wrong or obsolete, by the id shown after it in the \
-         <operator_memory> block. Call it when the user contradicts a remembered entry or asks \
+         <memory> block. Call it when the user contradicts a remembered entry or asks \
          you to forget something. The entry is disabled, not destroyed — the operator can \
          restore or purge it later."
     }
@@ -417,7 +483,7 @@ impl Tool for ForgetMemory {
                 "id": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "The entry id, exactly as shown as '(id: ...)' in the <operator_memory> block.",
+                    "description": "The entry id, exactly as shown as '(id: ...)' in the <memory> block.",
                 },
             },
             "required": ["id"],
@@ -439,7 +505,7 @@ impl Tool for ForgetMemory {
             Ok(None) => return Err(NO_SUCH_ENTRY.into()),
             Err(error) => return Err(error.to_string().into()),
         };
-        // A turn retires only what it can see: platform entries and its own scope's. Another
+        // A turn retires only what it can see: global entries and its own scope's. Another
         // scope's entry answers exactly like a missing one — ids are not probeable across scopes.
         if record.scope == MemoryScope::Scoped && record.scope_key != tools.scope_key {
             return Err(NO_SUCH_ENTRY.into());

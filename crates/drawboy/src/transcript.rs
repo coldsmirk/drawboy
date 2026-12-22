@@ -45,7 +45,7 @@ pub enum Entry {
 /// The user's message that opened a turn.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UserEntry {
-    /// The send identity (PROTOCOL.md §7.1): client-minted, echoed for reconciliation.
+    /// The send identity (PROTOCOL.md §7.2): client-minted, echoed for reconciliation.
     pub message_id: String,
     pub content: Vec<UserContent>,
 }
@@ -153,7 +153,7 @@ impl AssistantEntry {
     }
 }
 
-/// Which provider (its `ProviderKind` id) and model produced a round — and, where the transport
+/// Which provider (by its id) and model produced a round — and, where the transport
 /// reported it, the wire the round came over.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin {

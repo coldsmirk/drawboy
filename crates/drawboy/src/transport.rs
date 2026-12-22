@@ -23,7 +23,7 @@ use rig::providers::openai::wire::{self as openai_wire, Auth, Dialect, Quirks};
 use rig::streaming::{CompletionStream, Item, PartKind, StreamEvent};
 use serde_json::{Map, Value, json};
 
-use crate::config::{AssistantConfig, ReasoningEffort};
+use crate::config::{ModelConfig, ReasoningEffort};
 use crate::failure::{FailureClass, ProviderFailure};
 use crate::http_client::rig::RigHttpClient;
 use crate::http_client::{HttpError, SharedHttpClient};
@@ -67,6 +67,8 @@ const fn compatible() -> Quirks {
 /// clone: every clone shares the provider's model and its connection pool.
 #[derive(Clone)]
 pub struct Transport {
+    /// The provider's id: what a round's origin records.
+    provider: String,
     kind: ProviderKind,
     model_id: String,
     profile: ModelProfile,
@@ -95,11 +97,11 @@ impl Transport {
     /// The model `config` names, on the host's `http` client (its pool, timeouts, TLS and proxy
     /// settings serve every request). Nothing is sent until a request is made: an unreachable
     /// endpoint or a refused key is a request's failure.
-    pub fn connect(config: &AssistantConfig, http: &SharedHttpClient) -> Self {
+    pub fn connect(config: &ModelConfig, http: &SharedHttpClient) -> Self {
         let http = RigHttpClient::from(http.clone());
-        let key = config.api_key.as_str();
-        let base = config.base_url.as_deref();
-        let model = config.model.as_str();
+        let key = config.api_key();
+        let base = config.base_url();
+        let model = config.model();
         let openai = |dialect: &Dialect| {
             let mut provider = OpenAIConfig::with_key(dialect, key);
             if let Some(base) = base {
@@ -107,7 +109,7 @@ impl Transport {
             }
             provider.connect(http.clone())
         };
-        let model: DynModel<CompletionOperation> = match config.kind {
+        let model: DynModel<CompletionOperation> = match config.kind() {
             ProviderKind::Openai => openai(&openai_wire::OPENAI).responses(model).erase(),
             ProviderKind::Deepseek => openai(&openai_wire::DEEPSEEK).chat(model).erase(),
             ProviderKind::Minimax => openai(&openai_wire::MINIMAX).chat(model).erase(),
@@ -133,9 +135,10 @@ impl Transport {
             }
         };
         Self {
-            kind: config.kind,
-            model_id: config.model.clone(),
-            profile: config.profile.clone(),
+            provider: config.provider().to_owned(),
+            kind: config.kind(),
+            model_id: config.model().to_owned(),
+            profile: config.profile().clone(),
             reasoning_effort: config.reasoning_effort(),
             backend: Backend::Rig(model),
         }
@@ -150,12 +153,18 @@ impl Transport {
         script: scripted::Script,
     ) -> Self {
         Self {
+            provider: kind.id().to_owned(),
             kind,
             model_id: model_id.to_owned(),
             profile,
             reasoning_effort: None,
             backend: Backend::Scripted(script),
         }
+    }
+
+    /// The provider's id.
+    pub fn provider(&self) -> &str {
+        &self.provider
     }
 
     pub fn kind(&self) -> ProviderKind {
@@ -1023,7 +1032,7 @@ mod tests {
     use crate::model::{ModelFacts, ModelSettings};
 
     fn configured(kind: ProviderKind, model: &str, settings: ModelSettings) -> Transport {
-        let config = AssistantConfig::resolve(kind, "key", model, None, settings);
+        let config = ModelConfig::new(kind, "key", model).with_settings(settings);
         Transport::connect(&config, &SharedHttpClient::reqwest())
     }
 

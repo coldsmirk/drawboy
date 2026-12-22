@@ -180,6 +180,7 @@ pub enum TurnErrorCode {
 
 /// How a turn's commit failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CommitFailure {
     /// Storage is unavailable; the commit is retried in the background.
     #[serde(rename = "commit_pending")]
@@ -219,6 +220,7 @@ pub enum UsageSource {
 /// How a compaction reduced the context.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum CompactionMode {
     /// An LLM-written memo replaced the older part of the conversation.
     Summary,
@@ -229,6 +231,7 @@ pub enum CompactionMode {
 /// Why the runtime terminated a turn (PROTOCOL.md §3.1) — distinct from a provider `error`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum AbortReason {
     /// The user cancelled the turn.
     Cancelled,
@@ -247,6 +250,7 @@ pub enum AbortReason {
 /// How a turn ended (PROTOCOL.md §3.1 `finish`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum FinishReason {
     /// The model finished its reply.
     Stop,

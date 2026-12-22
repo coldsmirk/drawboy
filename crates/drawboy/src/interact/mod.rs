@@ -30,7 +30,8 @@ use crate::transcript::InterruptReason;
 pub use ask_question::AskQuestion;
 use card::check_questions;
 pub use card::{
-    Answer, Interaction, InteractionAnswer, Question, QuestionAnswer, QuestionOption, Verdict,
+    Answer, Interaction, InteractionAnswer, InvalidAnswer, Question, QuestionAnswer,
+    QuestionOption, Verdict,
 };
 
 /// What resolving an answer found.
@@ -43,7 +44,7 @@ pub enum Resolution {
     NotHere,
     /// The interaction is parked here and this is no answer to it, for the reason given: it waits
     /// on.
-    Refused(String),
+    Refused(InvalidAnswer),
 }
 
 /// One interaction parked on this replica.

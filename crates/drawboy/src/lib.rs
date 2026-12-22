@@ -13,7 +13,8 @@
 //! on by default, gives one to a host that brings none.
 //!
 //! Deliberately decoupled from any web framework and any database: the host (typically through
-//! `drawboy-axum`) supplies the tools, the system prompt, the durable [`TurnJournal`], and adapts the frame stream onto its transport.
+//! `drawboy-axum`) supplies the tools, the system prompt, the durable
+//! [`TurnJournal`], and adapts the frame stream onto its transport.
 
 mod catalog;
 mod clip;
@@ -51,7 +52,7 @@ pub use compaction::{
     CompactionPolicy, FOLD_FORMAT, FoldError, FoldRecord, LedgerEntry, StoredFold,
     SummaryDirectives,
 };
-pub use config::{AssistantConfig, ReasoningEffort};
+pub use config::{ModelConfig, ReasoningEffort};
 pub use engine::{
     Compacted, History, JournalOutcome, NoJournal, Occupancy, RequestPurpose, RequestUsage,
     RetryPolicy, TurnChannels, TurnEnd, TurnJournal, TurnOutcome, TurnPolicy, TurnRequest, compact,
@@ -64,11 +65,13 @@ pub use frame::{
 pub use http_client::{HttpClient, HttpError, HttpErrorKind, ResponseBody, SharedHttpClient};
 pub use interact::{
     Answer, AskQuestion, Interaction, InteractionAnswer, InteractionBroker, InteractionError,
-    PendingInteraction, Question, QuestionAnswer, QuestionOption, Resolution, Verdict,
+    InvalidAnswer, PendingInteraction, Question, QuestionAnswer, QuestionOption, Resolution,
+    Verdict,
 };
 pub use management::ManagementError;
 pub use memory::{
-    MEMORY_BLOCK_TERMINATOR, MemoryEntry, MemoryKind, MemoryScope, MemorySettings, memory_document,
+    InvalidMemorySettings, MEMORY_BLOCK_TERMINATOR, MemoryEntry, MemoryKind, MemoryScope,
+    MemorySettings, memory_document,
 };
 pub use model::{
     ModelFacts, ModelProfile, ModelSettings, ModelSource, ThinkingControl, resolve_model,

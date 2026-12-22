@@ -48,18 +48,17 @@ pub async fn completions(Json(body): Json<Value>) -> axum::response::Response {
 
 /// The first round of a turn: pick a tool by the user's wording.
 fn opening_round(content: &str, call_id: &str) -> Vec<Value> {
-    let wants_save = content.contains("保存") || content.to_lowercase().contains("save");
-    let wants_question = content.contains("决定")
-        || content.contains("选")
-        || content.to_lowercase().contains("choose");
+    let words = content.to_lowercase();
+    let wants_save = words.contains("save");
+    let wants_question = words.contains("choose") || words.contains("decide");
 
     if wants_save {
         let title: String = content
-            .split(['：', ':'])
-            .nth(1)
+            .split_once(':')
+            .map(|(_, title)| title)
             .map(str::trim)
             .filter(|title| !title.is_empty())
-            .unwrap_or("未命名笔记")
+            .unwrap_or("Untitled note")
             .chars()
             .take(40)
             .collect();
@@ -85,10 +84,10 @@ fn opening_round(content: &str, call_id: &str) -> Vec<Value> {
                 call_id,
                 &serde_json::json!({
                     "questions": [{
-                        "question": "两种整理方式，你偏好哪种？",
+                        "question": "How should your notes be sorted?",
                         "options": [
-                            { "label": "按时间归档", "description": "最近的排在最前" },
-                            { "label": "按主题分组", "description": "同主题的笔记放在一起" },
+                            { "label": "By date", "description": "The latest first" },
+                            { "label": "By topic", "description": "Notes on one topic together" },
                         ],
                         "multi_select": false,
                     }]
@@ -112,32 +111,33 @@ fn closing_round(result: &str) -> Vec<Value> {
 
     let error = value.get("error").and_then(Value::as_str);
     let reply = if error.is_some_and(|error| error.contains("declined")) {
-        "好的，已按你的要求取消保存，没有做任何更改。".to_owned()
+        "You declined, so nothing was saved.".to_owned()
     } else if let Some(error) = error {
-        format!("这一步没有成功：{error}")
+        format!("That did not work: {error}")
     } else if let Some(notes) = value.get("notes").and_then(Value::as_array) {
         let titles: Vec<&str> = notes
             .iter()
             .filter_map(|note| note["title"].as_str())
             .collect();
         if titles.is_empty() {
-            "现在还没有任何笔记，可以让我帮你保存一条，例如：「保存一条笔记：买牛奶」。".to_owned()
+            "There are no notes yet. Ask me to save one, for example: “Save a note: Buy milk”."
+                .to_owned()
         } else {
-            format!("共有 {} 条笔记：{}。", titles.len(), titles.join("、"))
+            format!("Your notes ({}): {}.", titles.len(), titles.join(", "))
         }
     } else if let Some(saved) = value.get("saved") {
         format!(
-            "已保存笔记「{}」。",
-            saved["title"].as_str().unwrap_or("未命名")
+            "Saved the note “{}”.",
+            saved["title"].as_str().unwrap_or("Untitled note")
         )
     } else if let Some(answers) = value.get("answers").and_then(Value::as_array) {
         let picked = answers
             .first()
             .and_then(|answer| answer["selected"][0].as_str())
-            .unwrap_or("（未选择）");
-        format!("明白了，就按「{picked}」来整理。")
+            .unwrap_or("no preference");
+        format!("Understood: {picked}.")
     } else {
-        "已完成。".to_owned()
+        "Done.".to_owned()
     };
 
     // Stream the reply in two deltas so the block-scoped streaming is visible in the UI.

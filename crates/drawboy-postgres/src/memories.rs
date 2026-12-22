@@ -86,7 +86,7 @@ impl MemoryStore for PostgresMemoryStore {
     async fn for_turn(&self, scope_key: Option<&str>) -> Result<Vec<MemoryRecord>, StoreError> {
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM drawboy_memories \
-             WHERE NOT disabled AND (scope = 'platform' OR (scope = 'scoped' AND scope_key = $1)) \
+             WHERE NOT disabled AND (scope = 'global' OR (scope = 'scoped' AND scope_key = $1)) \
              ORDER BY created_at DESC, id DESC"
         )))
         .bind(scope_key)

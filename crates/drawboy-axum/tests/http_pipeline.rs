@@ -13,7 +13,7 @@ use drawboy::mock::{
 };
 use drawboy::{Tool, ToolContext, ToolEffect, ToolError, ToolOutput, ToolSet, async_trait};
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
-use drawboy_host::{Assistant, Host, MemoryTools, Principal, TurnContext};
+use drawboy_host::{Assistant, Host, HostRefusal, Models, Principal, TurnContext, TurnSetup};
 use futures::StreamExt;
 use serde_json::{Value, json};
 
@@ -45,13 +45,10 @@ impl Tool for SaveNote {
 
 struct NotesHost(Arc<AtomicUsize>);
 
+#[async_trait]
 impl Host for NotesHost {
-    fn system_prompt(&self) -> &str {
-        "You take notes."
-    }
-
-    fn tools(&self, _turn: &TurnContext, _memory: &MemoryTools) -> ToolSet {
-        ToolSet::new().tool(SaveNote(self.0.clone()))
+    async fn prepare(&self, _turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
+        Ok(TurnSetup::new("You take notes.").tools(ToolSet::new().tool(SaveNote(self.0.clone()))))
     }
 }
 
@@ -78,12 +75,13 @@ impl Server {
     async fn start(responses: Vec<ScriptedResponse>) -> Self {
         let (_provider, config) = start_mock(responses).await;
         let saves = Arc::new(AtomicUsize::new(0));
-        let assistant = Assistant::builder(NotesHost(saves.clone()))
-            .sessions(InMemorySessionStore::new())
-            .providers(InMemoryProviderStore::new())
-            .memories(InMemoryMemoryStore::new())
-            .env_bootstrap(Some(config))
-            .build();
+        let assistant = Assistant::builder(
+            NotesHost(saves.clone()),
+            InMemorySessionStore::new(),
+            Models::managed(InMemoryProviderStore::new()).seeded_by(config),
+        )
+        .memory(InMemoryMemoryStore::new())
+        .build();
         let app = Router::new()
             .nest(
                 "/assistant",
@@ -504,10 +502,10 @@ async fn the_admin_side_configures_providers_and_memory() {
         .unwrap();
     assert_eq!(config["enabled"], true);
     assert_eq!(config["active"], "deepseek");
-    assert_eq!(config["configs"]["deepseek"]["has_api_key"], true);
-    assert!(config["configs"]["deepseek"].get("api_key").is_none());
+    assert_eq!(config["providers"][0]["has_api_key"], true);
+    assert!(config["providers"][0].get("api_key").is_none());
     assert!(
-        config["configs"]["deepseek"]["profile"]["window"]
+        config["providers"][0]["profile"]["window"]
             .as_u64()
             .unwrap()
             > 0
@@ -525,7 +523,7 @@ async fn the_admin_side_configures_providers_and_memory() {
     let created = server
         .http
         .post(server.url("/admin/memories"))
-        .json(&json!({ "scope": "platform", "kind": "preference", "content": "Metric units." }))
+        .json(&json!({ "scope": "global", "kind": "preference", "content": "Metric units." }))
         .send()
         .await
         .unwrap();
@@ -547,7 +545,7 @@ async fn the_admin_side_configures_providers_and_memory() {
     assert_eq!(edited["disabled"], true);
     let listed: Value = server
         .http
-        .get(server.url("/admin/memories?scope=platform"))
+        .get(server.url("/admin/memories?scope=global"))
         .send()
         .await
         .unwrap()
@@ -558,7 +556,7 @@ async fn the_admin_side_configures_providers_and_memory() {
     let response = server
         .http
         .put(server.url("/admin/memory/policy"))
-        .json(&json!({ "enabled": true, "platform_cap": 0, "scoped_cap": 10, "entry_max_chars": 500, "inject_budget_bytes": 4096 }))
+        .json(&json!({ "enabled": true, "global_cap": 0, "scoped_cap": 10, "entry_max_chars": 500, "inject_budget_bytes": 4096 }))
         .send()
         .await
         .unwrap();
@@ -677,12 +675,13 @@ async fn a_shutdown_ends_a_turn_parked_on_a_card_before_the_connections_drain() 
     ])])
     .await;
     let saves = Arc::new(AtomicUsize::new(0));
-    let assistant = Assistant::builder(NotesHost(saves.clone()))
-        .sessions(InMemorySessionStore::new())
-        .providers(InMemoryProviderStore::new())
-        .memories(InMemoryMemoryStore::new())
-        .env_bootstrap(Some(config))
-        .build();
+    let assistant = Assistant::builder(
+        NotesHost(saves.clone()),
+        InMemorySessionStore::new(),
+        Models::managed(InMemoryProviderStore::new()).seeded_by(config),
+    )
+    .memory(InMemoryMemoryStore::new())
+    .build();
     let app = Router::new().nest(
         "/assistant",
         drawboy_axum::chat_router(assistant.clone())

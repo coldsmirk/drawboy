@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use drawboy::{
-    AssistantConfig, CancelReason, Entry, Frame, FrameSink, History, InteractionAnswer,
-    InteractionBroker, NoJournal, Resolution, RetryPolicy, SharedHttpClient, SummaryDirectives,
-    Tool, ToolContext, ToolEffect, ToolError, ToolOutput, ToolSet, Transport, TurnCancel,
-    TurnChannels, TurnJournal, TurnOutcome, TurnPolicy, TurnRequest, UiMessage, UserContent,
-    UserEntry, derive_ui_messages, run_turn,
+    CancelReason, Entry, Frame, FrameSink, History, InteractionAnswer, InteractionBroker,
+    ModelConfig, NoJournal, Resolution, RetryPolicy, SharedHttpClient, SummaryDirectives, Tool,
+    ToolContext, ToolEffect, ToolError, ToolOutput, ToolSet, Transport, TurnCancel, TurnChannels,
+    TurnJournal, TurnOutcome, TurnPolicy, TurnRequest, UiMessage, UserContent, UserEntry,
+    derive_ui_messages, run_turn,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -85,7 +85,7 @@ impl Recorded {
 }
 
 /// Run one turn of `script` against `config`.
-pub async fn drive(config: &AssistantConfig, script: Script) -> Recorded {
+pub async fn drive(config: &ModelConfig, script: Script) -> Recorded {
     let transport = Transport::connect(config, &SharedHttpClient::reqwest());
     let (sender, mut receiver) = mpsc::channel(1024);
     let broker = Arc::new(InteractionBroker::new());

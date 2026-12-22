@@ -13,7 +13,7 @@ use std::time::Duration;
 
 pub use memories::{InsertOutcome, MemoryRecord, MemoryStore, NewMemory};
 pub use providers::{
-    Adoption, AssistantState, KeyUpdate, MeasuredModel, OfferedModel, ProviderRecord,
+    Adoption, AssistantState, KeyUpdate, MeasuredModel, OfferedModel, ProviderConfig,
     ProviderStore, ProviderUpdate, PutOutcome,
 };
 pub use relay::{LocalRelay, Published, Relay, RelayedAnswer};

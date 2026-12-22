@@ -19,6 +19,7 @@ const DETAIL_CHARS: usize = 300;
 
 /// Why a provider management call failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ManagementError {
     /// The endpoint could not be reached (connection refused, DNS, TLS, timeout).
     #[error("the provider could not be reached: {0}")]

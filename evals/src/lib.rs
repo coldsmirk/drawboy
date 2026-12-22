@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use drawboy::{
-    AssistantConfig, AssistantContent, CompactionMode, Entry, FoldRecord, Frame, FrameSink,
-    History, Interaction, InteractionAnswer, InteractionBroker, NoJournal, SharedHttpClient,
+    AssistantContent, CompactionMode, Entry, FoldRecord, Frame, FrameSink, History, Interaction,
+    InteractionAnswer, InteractionBroker, ModelConfig, NoJournal, SharedHttpClient,
     SummaryDirectives, TokenUsage, ToolOutcome, ToolSet, Transport, TurnCancel, TurnChannels,
     TurnEnd, TurnOutcome, TurnPolicy, TurnRequest, UserContent, UserEntry, Verdict, compact,
     run_turn,
@@ -209,13 +209,13 @@ impl Report {
 
 /// Where the cases run: the model under evaluation, and the judge.
 pub struct Evaluator {
-    subject: AssistantConfig,
-    judge: AssistantConfig,
+    subject: ModelConfig,
+    judge: ModelConfig,
     http: SharedHttpClient,
 }
 
 impl Evaluator {
-    pub fn new(subject: AssistantConfig, judge: AssistantConfig) -> Self {
+    pub fn new(subject: ModelConfig, judge: ModelConfig) -> Self {
         Self {
             subject,
             judge,
@@ -329,7 +329,7 @@ impl Evaluator {
     }
 
     /// Run one turn the way a host does: every frame read, every card answered.
-    async fn drive(&self, config: &AssistantConfig, setup: Setup<'_>) -> Result<TurnRun, String> {
+    async fn drive(&self, config: &ModelConfig, setup: Setup<'_>) -> Result<TurnRun, String> {
         let transport = Transport::connect(config, &self.http);
         let (sender, mut receiver) = mpsc::channel(1024);
         let broker = Arc::new(InteractionBroker::new());

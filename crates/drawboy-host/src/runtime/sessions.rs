@@ -4,27 +4,32 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use drawboy::{
-    CancelReason, CompactionMode, Entry, FoldRecord, InteractionAnswer, Occupancy, RequestPurpose,
-    RequestUsage, Resolution, Transport, TurnCancel, UiMessage, decode_entries, derive_ui_messages,
+    CancelReason, CompactionMode, Entry, FoldRecord, InteractionAnswer, InvalidAnswer, ModelConfig,
+    Occupancy, RequestPurpose, RequestUsage, Resolution, Transport, TurnCancel, UiMessage,
+    decode_entries, derive_ui_messages,
 };
+use futures::FutureExt as _;
+use serde_json::Value;
 use tracing::Instrument as _;
 use uuid::Uuid;
 
+use crate::host::{HostContext, TurnContext};
+use crate::id::check_id;
 use crate::principal::Principal;
 use crate::providers::{Unchosen, choice_id};
+use crate::refusal::HostRefusal;
 use crate::runtime::Inner;
-use crate::runtime::journal::{AbortOnDrop, heartbeat};
-use crate::runtime::turn::{Settled, fold_row, history, record_usage, release, settle};
+use crate::runtime::turn::{
+    Settled, beating, fold_row, history, prepared_by_host, record_usage, release, settle,
+};
 use crate::store::{
     CancelOutcome, ClaimOutcome, ClaimRequest, Lease, Published, RelayedAnswer, StoreError,
     TurnCommit, with_retry,
 };
 
-/// Ceiling on an interaction id (server-minted; checked because it travels the relay).
-const MAX_INTERACTION_ID_CHARS: usize = 128;
-
 /// How full a session's context is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ContextGauge {
     /// Occupancy after the latest turn, when known.
     pub occupancy: Option<Occupancy>,
@@ -34,6 +39,7 @@ pub struct ContextGauge {
 
 /// A session as the client renders it.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SessionView {
     pub id: String,
     /// `None` where the first message gave none.
@@ -60,6 +66,7 @@ pub struct SessionView {
 
 /// Why a session read failed.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum SessionError {
     #[error("no such session")]
     NotFound,
@@ -106,7 +113,7 @@ pub(crate) async fn read(
     });
     // The gauge measures against the model the session continues on: its latest reply's while
     // that one is offered, the default's otherwise.
-    let window = match inner.providers.catalog().await {
+    let window = match inner.models.catalog().await {
         Ok(catalog) => model
             .as_deref()
             .and_then(|id| catalog.find(id))
@@ -158,8 +165,36 @@ pub(crate) async fn message_position(
     }))
 }
 
+/// A conversation to fold now.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct CompactRequest {
+    pub session_id: String,
+    /// The model the fold is sized for, and that writes the memo — the one the session's next turn
+    /// runs on: a [`crate::ModelChoice`] id; `None`: the default.
+    pub model: Option<String>,
+    /// The client's opaque context value, as a chat request carries it
+    /// ([`crate::ChatRequest::context`]). Untrusted.
+    pub context: Option<Value>,
+    /// What the host established about the request ([`HostContext`]).
+    pub host_context: HostContext,
+}
+
+impl CompactRequest {
+    /// Fold the session `session_id`, for the default model.
+    pub fn new(session_id: impl Into<String>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            model: None,
+            context: None,
+            host_context: HostContext::default(),
+        }
+    }
+}
+
 /// A manual compaction's result.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Compaction {
     /// Whether anything was folded (a short session has nothing to fold).
     pub compacted: bool,
@@ -171,6 +206,7 @@ pub struct Compaction {
 
 /// Why a manual compaction failed.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum CompactError {
     #[error("the assistant is not configured")]
     NotConfigured,
@@ -183,6 +219,9 @@ pub enum CompactError {
     NotFound,
     #[error("a turn is running for this session")]
     Busy,
+    /// The host refuses it, or failed to decide ([`crate::Host::prepare`]).
+    #[error("{0}")]
+    Host(HostRefusal),
     #[error("the session's transcript cannot be read: {0}")]
     Unreadable(String),
     #[error(transparent)]
@@ -194,44 +233,43 @@ pub enum CompactError {
 pub(crate) async fn compact(
     inner: &Arc<Inner>,
     principal: &Principal,
-    session_id: &str,
-    model: Option<&str>,
+    request: CompactRequest,
 ) -> Result<Compaction, CompactError> {
     if inner.shutdown.is_cancelled() {
         return Err(CompactError::ShuttingDown);
     }
-    let config =
-        inner
-            .providers
-            .catalog()
-            .await?
-            .choose(model)
-            .map_err(|unchosen| match unchosen {
-                Unchosen::Off => CompactError::NotConfigured,
-                Unchosen::NotOffered(id) => CompactError::ModelUnavailable(id),
-            })?;
+    let config = inner
+        .models
+        .catalog()
+        .await?
+        .choose(request.model.as_deref())
+        .map_err(|unchosen| match unchosen {
+            Unchosen::Off => CompactError::NotConfigured,
+            Unchosen::NotOffered(id) => CompactError::ModelUnavailable(id),
+        })?;
     let transport = Transport::connect(&config, &inner.http);
+    let turn = TurnContext {
+        principal: principal.clone(),
+        host_context: request.host_context,
+        session_id: request.session_id,
+        client_context: request.context,
+        message: None,
+        memory_tools: None,
+    };
     // Detached from the caller: the claim, the fold, and the commit always run to their end.
-    let task = inner.tasks.spawn(
-        fold_session(
-            inner.clone(),
-            principal.clone(),
-            session_id.to_owned(),
-            config,
-            transport,
-        )
-        .in_current_span(),
-    );
+    let task = inner
+        .tasks
+        .spawn(fold_session(inner.clone(), turn, config, transport).in_current_span());
     task.await.unwrap_or(Err(CompactError::Internal))
 }
 
 async fn fold_session(
     inner: Arc<Inner>,
-    principal: Principal,
-    session_id: String,
-    config: drawboy::AssistantConfig,
+    turn: TurnContext,
+    config: ModelConfig,
     transport: Transport,
 ) -> Result<Compaction, CompactError> {
+    let (principal, session_id) = (turn.principal.clone(), turn.session_id.clone());
     let token = Uuid::new_v4();
     let claim = ClaimRequest {
         session_id: session_id.clone(),
@@ -249,28 +287,42 @@ async fn fold_session(
         session_id: session_id.clone(),
         token,
     };
-    let history = match history(&start) {
-        Ok(history) => history,
+    let window = Some(config.profile().window);
+    let cancel = TurnCancel::child_of(&inner.shutdown);
+    let beat = beating(&inner, &lease, &cancel);
+    let prepared = async {
+        let history = history(&start).map_err(CompactError::Unreadable)?;
+        let host = std::panic::AssertUnwindSafe(prepared_by_host(&inner, turn)).catch_unwind();
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(match cancel.reason() {
+                Some(CancelReason::Superseded) => CompactError::Busy,
+                _ => CompactError::ShuttingDown,
+            }),
+            prepared = host => match prepared {
+                Ok(Ok((_, setup))) => Ok((history, setup)),
+                Ok(Err(refusal)) => Err(CompactError::Host(refusal)),
+                Err(_) => {
+                    tracing::error!(%session_id, "the host panicked preparing a compaction");
+                    Err(CompactError::Internal)
+                }
+            },
+        }
+    }
+    .await;
+    let (history, setup) = match prepared {
+        Ok(prepared) => prepared,
         Err(error) => {
+            drop(beat);
             release(&inner, &lease).await;
-            return Err(CompactError::Unreadable(error));
+            return Err(error);
         }
     };
-    let window = Some(config.profile.window);
-    let beat = AbortOnDrop(tokio::spawn(
-        heartbeat(
-            inner.sessions.clone(),
-            lease.clone(),
-            inner.lease,
-            TurnCancel::new(),
-        )
-        .in_current_span(),
-    ));
     let compacted = drawboy::compact(
         &transport,
-        &inner.directives,
-        &inner.policy,
-        inner.host.system_prompt(),
+        &setup.directives,
+        &setup.policy,
+        &setup.system_prompt,
         &history,
     )
     .await;
@@ -360,6 +412,7 @@ pub enum AnswerOutcome {
 
 /// Why an answer went nowhere.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum AnswerError {
     #[error("no such session")]
     NotFound,
@@ -371,6 +424,10 @@ pub enum AnswerError {
     Invalid(String),
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+fn invalid_answer(problem: InvalidAnswer) -> AnswerError {
+    AnswerError::Invalid(problem.to_string())
 }
 
 /// The bytes an answer takes as it travels.
@@ -385,14 +442,7 @@ pub(crate) async fn answer(
     interaction_id: &str,
     answer: InteractionAnswer,
 ) -> Result<AnswerOutcome, AnswerError> {
-    if interaction_id.is_empty()
-        || interaction_id.chars().count() > MAX_INTERACTION_ID_CHARS
-        || interaction_id.chars().any(char::is_control)
-    {
-        return Err(AnswerError::Invalid(
-            "the interaction id is malformed".to_owned(),
-        ));
-    }
+    check_id("the interaction id", interaction_id).map_err(AnswerError::Invalid)?;
     if answer_len(&answer) > inner.limits.max_answer_bytes {
         return Err(AnswerError::Invalid(format!(
             "the answer exceeds {} bytes",
@@ -410,13 +460,13 @@ pub(crate) async fn answer(
         .parked
         .filter(|parked| meta.turn_active && parked.id() == interaction_id)
         .ok_or(AnswerError::Stale)?;
-    parked.check_answer(&answer).map_err(AnswerError::Invalid)?;
+    parked.check_answer(&answer).map_err(invalid_answer)?;
     match inner
         .broker
         .resolve(session_id, interaction_id, answer.clone())
     {
         Resolution::Delivered => Ok(AnswerOutcome::Delivered),
-        Resolution::Refused(problem) => Err(AnswerError::Invalid(problem)),
+        Resolution::Refused(problem) => Err(invalid_answer(problem)),
         Resolution::NotHere => {
             let relayed = RelayedAnswer {
                 session_id: session_id.to_owned(),

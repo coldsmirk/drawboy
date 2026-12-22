@@ -383,7 +383,7 @@ impl Turn {
     /// terminal record named (a round that never got one replays canonically).
     fn origin(&self, wire: Option<WireOrigin>) -> Origin {
         Origin {
-            provider: self.transport.kind().id().to_owned(),
+            provider: self.transport.provider().to_owned(),
             model: self.transport.model_id().to_owned(),
             wire,
         }
@@ -566,7 +566,7 @@ impl Turn {
             native_from: self.native_from,
             context_document: self.context_document.as_deref(),
             target: ReplayTarget {
-                kind: self.transport.kind(),
+                provider: self.transport.provider(),
                 model: self.transport.model_id(),
                 vision: self.transport.profile().supports_vision,
             },
@@ -1057,7 +1057,7 @@ pub async fn compact(
         native_from: remaining.len(),
         context_document: None,
         target: ReplayTarget {
-            kind: transport.kind(),
+            provider: transport.provider(),
             model: transport.model_id(),
             vision: transport.profile().supports_vision,
         },

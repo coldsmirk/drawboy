@@ -11,7 +11,7 @@ use super::StoreError;
 pub struct MemoryRecord {
     pub id: String,
     pub scope: MemoryScope,
-    /// The owning scope of a [`MemoryScope::Scoped`] entry; `None` for a platform entry.
+    /// The owning scope of a [`MemoryScope::Scoped`] entry; `None` for a global entry.
     pub scope_key: Option<String>,
     pub kind: MemoryKind,
     pub content: String,
@@ -51,7 +51,7 @@ pub trait MemoryStore: Send + Sync {
     /// The stored policy; `None` when never saved (the defaults apply).
     async fn policy(&self) -> Result<Option<MemorySettings>, StoreError>;
     async fn put_policy(&self, policy: &MemorySettings) -> Result<(), StoreError>;
-    /// The entries one turn injects: every enabled platform entry, plus the enabled entries of
+    /// The entries one turn injects: every enabled global entry, plus the enabled entries of
     /// `scope_key`'s bucket. Newest first.
     async fn for_turn(&self, scope_key: Option<&str>) -> Result<Vec<MemoryRecord>, StoreError>;
     /// Every entry, disabled included (the management view), optionally filtered; newest first.

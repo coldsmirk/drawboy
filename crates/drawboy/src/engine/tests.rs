@@ -1267,7 +1267,7 @@ async fn every_checkpoint_of_a_multi_call_round_answers_every_call() {
         native_from: survived.len(),
         context_document: None,
         target: ReplayTarget {
-            kind: ProviderKind::Deepseek,
+            provider: "deepseek",
             model: "test-model",
             vision: false,
         },

@@ -100,7 +100,7 @@ pub(crate) async fn heartbeat(
     cancel: TurnCancel,
 ) {
     loop {
-        tokio::time::sleep(config.renew_every).await;
+        tokio::time::sleep(config.renew_every.max(Duration::from_millis(1))).await;
         match store.renew(&lease, config.duration).await {
             Ok(LeaseStatus::Held) => {}
             Ok(LeaseStatus::CancelRequested) => cancel.cancel(CancelReason::Cancelled),

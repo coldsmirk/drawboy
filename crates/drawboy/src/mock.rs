@@ -23,8 +23,7 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::config::AssistantConfig;
-use crate::model::ModelSettings;
+use crate::config::ModelConfig;
 use crate::provider::ProviderKind;
 
 /// Verify `value` against the golden protocol fixture at `path` — or, with
@@ -173,14 +172,9 @@ async fn scripted_handler(
 
 /// A configuration aimed at a mock listening on `address` (the DeepSeek client, whose dialect the
 /// mock speaks).
-pub fn mock_config(address: SocketAddr) -> AssistantConfig {
-    AssistantConfig::resolve(
-        ProviderKind::Deepseek,
-        "mock-key",
-        MOCK_MODEL,
-        Some(format!("http://{address}")),
-        ModelSettings::default(),
-    )
+pub fn mock_config(address: SocketAddr) -> ModelConfig {
+    ModelConfig::new(ProviderKind::Deepseek, "mock-key", MOCK_MODEL)
+        .with_base_url(format!("http://{address}"))
 }
 
 async fn serve(app: Router) -> SocketAddr {
@@ -199,7 +193,7 @@ async fn serve(app: Router) -> SocketAddr {
 }
 
 /// Boot a scripted mock on an ephemeral port; returns the handle and a configuration aimed at it.
-pub async fn start_mock(responses: Vec<ScriptedResponse>) -> (MockProvider, AssistantConfig) {
+pub async fn start_mock(responses: Vec<ScriptedResponse>) -> (MockProvider, ModelConfig) {
     let provider = MockProvider {
         responses: Arc::new(Mutex::new(responses)),
         calls: Arc::new(AtomicUsize::new(0)),
@@ -215,7 +209,7 @@ pub async fn start_mock(responses: Vec<ScriptedResponse>) -> (MockProvider, Assi
 /// Boot a directed mock: `director` answers every request from its body alone (a streaming
 /// request carries `"stream": true`; the summarizer's does not). Returns a configuration aimed
 /// at it.
-pub async fn start_director<F>(director: F) -> AssistantConfig
+pub async fn start_director<F>(director: F) -> ModelConfig
 where
     F: Fn(&Value) -> ScriptedResponse + Send + Sync + 'static,
 {

@@ -39,6 +39,16 @@ const MIGRATIONS: &[Migration] = &[
         name: "whole cards and untitled sessions",
         sql: include_str!("migrations/0004_whole_cards_and_untitled_sessions.sql"),
     },
+    Migration {
+        version: 5,
+        name: "providers by id",
+        sql: include_str!("migrations/0005_providers_by_id.sql"),
+    },
+    Migration {
+        version: 6,
+        name: "global memory",
+        sql: include_str!("migrations/0006_global_memory.sql"),
+    },
 ];
 
 /// Bring the schema up to date.

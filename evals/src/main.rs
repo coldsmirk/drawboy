@@ -4,7 +4,7 @@
 
 use std::process::ExitCode;
 
-use drawboy::AssistantConfig;
+use drawboy::ModelConfig;
 use drawboy_evals::{Case, Evaluator, Report, cases};
 use tracing_subscriber::EnvFilter;
 
@@ -41,20 +41,20 @@ async fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let Some(subject) = AssistantConfig::from_env("DRAWBOY") else {
+    let Some(subject) = ModelConfig::from_env("DRAWBOY") else {
         eprintln!(
             "No provider: set DRAWBOY_PROVIDER, DRAWBOY_API_KEY, and optionally DRAWBOY_MODEL \
              (and DRAWBOY_JUDGE_* for a separate judge)."
         );
         return ExitCode::from(2);
     };
-    let judge = AssistantConfig::from_env("DRAWBOY_JUDGE").unwrap_or_else(|| subject.clone());
+    let judge = ModelConfig::from_env("DRAWBOY_JUDGE").unwrap_or_else(|| subject.clone());
     println!(
         "subject {} / {} — judge {} / {}",
-        subject.kind.id(),
-        subject.model,
-        judge.kind.id(),
-        judge.model
+        subject.provider(),
+        subject.model(),
+        judge.provider(),
+        judge.model()
     );
     let evaluator = Evaluator::new(subject, judge);
     let selected: Vec<&Case> = catalog

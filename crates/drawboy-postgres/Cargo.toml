@@ -25,6 +25,6 @@ uuid = { workspace = true }
 [dev-dependencies]
 chrono = { workspace = true }
 drawboy = { workspace = true, features = ["mock-provider"] }
-drawboy-host = { workspace = true, features = ["conformance"] }
+drawboy-host = { workspace = true, features = ["conformance", "reqwest"] }
 futures = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

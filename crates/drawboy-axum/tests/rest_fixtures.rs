@@ -17,7 +17,7 @@ use drawboy::{
     async_trait,
 };
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
-use drawboy_host::{Assistant, Host, MemoryTools, Principal, TurnContext};
+use drawboy_host::{Assistant, Host, HostRefusal, Models, Principal, TurnContext, TurnSetup};
 use futures::StreamExt;
 use serde_json::{Value, json};
 
@@ -119,24 +119,20 @@ impl Tool for SaveNote {
 
 struct NotesHost;
 
+#[async_trait]
 impl Host for NotesHost {
-    fn system_prompt(&self) -> &str {
-        "You take notes."
-    }
-
-    fn tools(&self, _turn: &TurnContext, _memory: &MemoryTools) -> ToolSet {
-        ToolSet::new().tool(SaveNote)
-    }
-
-    fn turn_policy(&self) -> TurnPolicy {
+    async fn prepare(&self, _turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
         // Folds keep only the latest round, so the short recorded session has something to fold.
-        TurnPolicy {
+        let policy = TurnPolicy {
             compaction: CompactionPolicy {
                 keep_recent_tokens: 10,
                 ..CompactionPolicy::default()
             },
             ..TurnPolicy::default()
-        }
+        };
+        Ok(TurnSetup::new("You take notes.")
+            .tools(ToolSet::new().tool(SaveNote))
+            .turn_policy(policy))
     }
 }
 
@@ -200,12 +196,13 @@ async fn the_rest_surface_is_pinned() {
         completion("The user saved a note titled Hello, then asked for a long answer."),
     ])
     .await;
-    let assistant = Assistant::builder(NotesHost)
-        .sessions(InMemorySessionStore::new())
-        .providers(InMemoryProviderStore::new())
-        .memories(InMemoryMemoryStore::new())
-        .env_bootstrap(Some(config))
-        .build();
+    let assistant = Assistant::builder(
+        NotesHost,
+        InMemorySessionStore::new(),
+        Models::managed(InMemoryProviderStore::new()).seeded_by(config),
+    )
+    .memory(InMemoryMemoryStore::new())
+    .build();
     let app = Router::new()
         .nest(
             "/assistant",
@@ -314,7 +311,9 @@ async fn the_rest_surface_is_pinned() {
     record("config.json", config);
     let created: Value = http
         .post(format!("{base}/admin/memories"))
-        .json(&json!({ "scope": "platform", "kind": "preference", "content": "Prefers metric units." }))
+        .json(
+            &json!({ "scope": "global", "kind": "preference", "content": "Prefers metric units." }),
+        )
         .send()
         .await
         .unwrap()
