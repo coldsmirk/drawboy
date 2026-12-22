@@ -6,6 +6,7 @@ import "@testing-library/jest-dom/vitest";
 
 import { describe, expect, it } from "vitest";
 
+import { approvalOf, DONE, toolCall } from "../calls.testing";
 import { Composer } from "./composer";
 import { Message } from "./message";
 import { assistantMessage, fakeClient, renderWithAssistant, STATUS, waitingApproval } from "./testing";
@@ -19,18 +20,11 @@ describe("Message part routing", () => {
         live={false}
         message={assistantMessage([
           { type: "step_start" },
-          {
-            type: "tool",
-            tool_call_id: "c1",
-            name: "special_tool",
-            input: {},
-            state: "output_available",
-            summary: "{}"
-          }
+          toolCall("c1", "special_tool")
         ])}
       />,
       client,
-      { tools: { special_tool: { render: part => <div data-testid="custom-tool">{part.name}</div> } } }
+      { tools: { special_tool: { render: ({ call }) => <div data-testid="custom-tool">{call.name}</div> } } }
     );
 
     expect(screen.getByTestId("custom-tool")).toHaveTextContent("special_tool");
@@ -43,14 +37,7 @@ describe("Message part routing", () => {
       <Message
         live={false}
         message={assistantMessage([
-          {
-            type: "tool",
-            tool_call_id: "c1",
-            name: "fragile_tool",
-            input: {},
-            state: "output_available",
-            summary: "{}"
-          },
+          toolCall("c1", "fragile_tool"),
           {
             type: "data",
             tool_call_id: "c1",
@@ -110,7 +97,12 @@ describe("Message part routing", () => {
           {
             type: "error",
             code: "commit_failed",
-            message: "The record could not be saved."
+            message: "commit wording"
+          },
+          {
+            type: "error",
+            code: "from_the_future" as "other",
+            message: "A newer server's words."
           }
         ])}
       />,
@@ -121,10 +113,11 @@ describe("Message part routing", () => {
     expect(screen.queryByText("not a link")).not.toBeInTheDocument();
     expect(screen.getByText(/ran past its time budget/)).toBeInTheDocument();
     expect(screen.getByText("The reply stopped (from_the_future).")).toBeInTheDocument();
-    // A provider failure speaks the UI's language; a code the locale lacks keeps the server's words.
+    // A failure is said in the UI's language; a code the locale lacks, in the server's words.
     expect(screen.getByText("The provider is rate limiting, so the reply stopped.")).toBeInTheDocument();
-    expect(screen.queryByText("server wording")).not.toBeInTheDocument();
-    expect(screen.getByText("The record could not be saved.")).toBeInTheDocument();
+    expect(screen.getByText(/could not be saved and may be missing/)).toBeInTheDocument();
+    expect(screen.queryByText(/wording/)).not.toBeInTheDocument();
+    expect(screen.getByText("A newer server's words.")).toBeInTheDocument();
   });
 });
 
@@ -135,22 +128,12 @@ describe("a call that asks the user", () => {
     const { rerender } = renderWithAssistant(<Message live message={asked} />, client, { tools: { save_note: { label: "Save note" } } });
 
     fireEvent.click(await screen.findByRole("button", { name: "Save note" }));
-    expect(client.answered).toEqual([{ approved: true }]);
+    expect(client.answered).toEqual([{ id: "i1", answer: { approved: true } }]);
 
     rerender(
       <Message
         live
-        message={assistantMessage([
-          {
-            type: "tool",
-            tool_call_id: "c1",
-            name: "save_note",
-            input: { title: "milk" },
-            state: "output_available",
-            asked: "approval",
-            summary: "{}"
-          }
-        ])}
+        message={assistantMessage([toolCall("c1", "save_note", DONE, { input: { title: "milk" }, interactions: [approvalOf({}, { approved: true })] })])}
       />
     );
 
@@ -163,16 +146,10 @@ describe("a call that asks the user", () => {
       <Message
         live={false}
         message={assistantMessage([
-          {
-            type: "tool",
-            tool_call_id: "c1",
-            name: "save_note",
+          toolCall("c1", "save_note", { state: "output_denied" }, {
             input: { title: "milk" },
-            state: "output_denied",
-            asked: "approval",
-            summary: "{}",
-            words: "Call it Shopping"
-          },
+            interactions: [approvalOf({}, { approved: false, reason: "Call it Shopping" })]
+          }),
           { type: "text", text: "Here it is again." }
         ])}
       />,
@@ -225,14 +202,7 @@ describe("a turn that failed", () => {
 
   it("is never offered where a call of the turn may have taken effect unseen", () => {
     const crashed = assistantMessage([
-      {
-        type: "tool",
-        tool_call_id: "c1",
-        name: "sync_remote",
-        input: {},
-        state: "output_unknown",
-        asked: "approval"
-      },
+      toolCall("c1", "sync_remote", { state: "output_unknown" }),
       {
         type: "error",
         code: "overloaded",

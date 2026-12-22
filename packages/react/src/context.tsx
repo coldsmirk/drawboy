@@ -8,15 +8,15 @@
 import type {
   AssistantClient,
   AssistantClientState,
-  InteractionAnswer,
-  InteractionKind,
+  DataPart,
   SendOptions,
-  SendResolution,
-  ToolState
+  SendOutcome,
+  TurnOptions
 } from "@coldsmirk/drawboy-core";
-import type { ComponentType, ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { Components, Options } from "react-markdown";
 
+import type { ToolFace, ToolFaces } from "./faces";
 import type { AssistantLocale } from "./locales";
 
 import { createContext, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -25,140 +25,9 @@ import { ComposerFocusContext, createComposerFocus } from "./composer-focus";
 import { en } from "./locales";
 
 /**
- * A tool part as the renderers see it.
+ * A per-`data_type` renderer for the data parts tools emit, rendered as a component.
  */
-export interface ToolPartView {
-  tool_call_id: string;
-  name: string;
-  /**
-   * The call's arguments; `null` while the model is still writing them.
-   */
-  input: unknown;
-  state: ToolState;
-  /**
-   * The kind of the first card the call showed the user; absent for a call that asked nothing.
-   */
-  asked?: InteractionKind;
-  summary?: string;
-  /**
-   * What the user said instead of approving.
-   */
-  words?: string;
-}
-
-/**
- * What a host draws of a call. Called as a component, so it may use hooks.
- */
-export type ToolRenderer = (part: ToolPartView) => ReactNode;
-
-/**
- * A few words about a call, in the host's voice: fixed ones, or drawn from the call — called as a
- * component, so they may look a record up — where `null` says nothing.
- */
-export type ToolPhrase = string | ((part: ToolPartView) => ReactNode);
-
-/**
- * A waiting card as a custom renderer sees it.
- */
-export interface InteractionCardProps {
-  id: string;
-  toolCallId: string;
-  kind: InteractionKind;
-  name: string;
-  payload: unknown;
-  /**
-   * An answer is on its way: render the card inert.
-   */
-  answering: boolean;
-  answer: (answer: InteractionAnswer) => void;
-}
-
-/**
- * A custom interaction card.
- */
-export type InteractionRenderer = (card: InteractionCardProps) => ReactNode;
-
-/**
- * Everything the UI knows about one tool, keyed by its wire name in
- * {@link AssistantProviderProps.tools}. Every field is optional.
- *
- * A call that asks nothing of the user is told in the transcript's activity line, where a run of
- * them is one: `doing` while it runs, `done` once it has, its `result` beside it, its `criteria`
- * beneath it once the line is opened. A call that asked — an approval, a question — stands in a line of its own:
- * its `label`, its `subject`, how it came out, and its `failure` where it did not succeed.
- */
-export interface ToolFace {
-  /**
-   * The act, as the host's own buttons name it: on the approval card, on its button, and on the
-   * call's line. Read from the arguments where one tool stands for several acts (`null` while the
-   * model is still writing them). Left out: the locale's name for a built-in tool, then the wire
-   * name.
-   */
-  label?: string | ((input: unknown) => string);
-  /**
-   * The act's icon. Any icon set works: its size and color are normalized. Left out: a built-in
-   * tool's own, then the generic tool glyph.
-   */
-  icon?: ReactNode;
-  /**
-   * What a call is about, in the host's own terms — the record it reads or changes, named as the
-   * host's UI names it, where the arguments carry only an id. Shown beside the label. A component,
-   * so it may look the record up; it renders nothing to show nothing. Left out: the call's most
-   * id-ish argument.
-   */
-  subject?: ComponentType<{ input: unknown }>;
-  /**
-   * What the call is doing: "Searching leave requests". Left out: the label, under way.
-   */
-  doing?: ToolPhrase;
-  /**
-   * What the call did: "Searched leave requests". Left out: the label and the subject.
-   */
-  done?: ToolPhrase;
-  /**
-   * What came of a call that succeeded, in a word or two: "3 found". Left out: nothing.
-   */
-  result?: ToolPhrase;
-  /**
-   * What the call went by, where that narrows it: "Status is Pending". Left out: nothing.
-   */
-  criteria?: ToolPhrase;
-  /**
-   * What went wrong with a call that asked the user and did not succeed. Left out: nothing — a
-   * tool's error is written for the model.
-   */
-  failure?: ToolPhrase;
-  /**
-   * What the call asks and what it left, in full: the body of its approval card, and what its line
-   * opens onto once it is answered. Left out: {@link AssistantProviderProps.toolDetail}, then the
-   * arguments of an approval by name and the answers to a question; any other call's line opens
-   * onto nothing.
-   */
-  detail?: ToolRenderer;
-  /**
-   * Draws the call whole, in a place of its own in the transcript. While the call waits on the
-   * user, its card stands there instead.
-   */
-  render?: ToolRenderer;
-  /**
-   * Replaces the default interaction card for this tool's approvals and questions.
-   */
-  interaction?: InteractionRenderer;
-}
-
-/**
- * A `data` part as a renderer sees it.
- */
-export interface DataPartView {
-  tool_call_id: string;
-  data_type: string;
-  payload: unknown;
-}
-
-/**
- * A per-`data_type` renderer for the data parts tools emit.
- */
-export type DataRenderer = (part: DataPartView) => ReactNode;
+export type DataRenderer = (part: DataPart) => ReactNode;
 
 /**
  * A fenced code block as a fence renderer sees it.
@@ -231,20 +100,9 @@ export interface MarkdownOptions {
   components?: Components;
 }
 
-export interface AssistantUiConfig {
+export interface AssistantUiConfig extends ToolFaces {
   locale: AssistantLocale;
-  /**
-   * The host's tool registry: one {@link ToolFace} per wire name.
-   */
-  tools: Record<string, ToolFace>;
-  /**
-   * What a call's line opens onto where its face gives no `detail`.
-   */
-  toolDetail: ToolRenderer | null;
-  /**
-   * Custom interaction cards by kind (a tool's own `interaction` wins).
-   */
-  interactionRenderers: Partial<Record<InteractionKind, InteractionRenderer>>;
+  showReasoning: boolean;
   dataRenderers: Record<string, DataRenderer>;
   /**
    * Fence renderers by language, over the default (a formula's source, with math on); `null`
@@ -261,7 +119,7 @@ const UiContext = createContext<AssistantUiConfig | null>(null);
 UiContext.displayName = "AssistantUiContext";
 
 /**
- * The host's context for the turn about to start, read as it is sent.
+ * The host's context for a turn, read as it begins.
  */
 const SendContext = createContext<(() => unknown) | null>(null);
 SendContext.displayName = "AssistantSendContext";
@@ -269,19 +127,26 @@ SendContext.displayName = "AssistantSendContext";
 export interface AssistantProviderProps {
   client: AssistantClient;
   locale?: AssistantLocale;
+  /**
+   * How each tool's calls are drawn and spoken of, by its wire name.
+   */
   tools?: Record<string, ToolFace>;
   /**
-   * What a call's line opens onto where its face gives no `detail` of its own. Give
-   * `part => <ToolJson part={part} />` to see every call's arguments and answer as they went over
-   * the wire.
+   * The same for every tool, member by member, where its own face says nothing: `{ display:
+   * "standalone", detail: ToolJson }` for a developer's tool, `{ display: "hidden" }` for readers
+   * who care for the answer alone.
    */
-  toolDetail?: ToolRenderer;
+  defaultTool?: ToolFace;
   /**
-   * The host's context for each turn (`context` of the chat request), read as the turn is sent —
-   * from the composer, a suggestion, or a question asked again.
+   * Whether the model's reasoning is drawn (it is, unless this says not). Either way the reply says
+   * that it works while the model reasons.
+   */
+  showReasoning?: boolean;
+  /**
+   * The host's context for each turn (`context` of the request), read as the turn is sent — from the
+   * composer, a suggestion, a question asked again — or the context is folded.
    */
   getContext?: () => unknown;
-  interactionRenderers?: Partial<Record<InteractionKind, InteractionRenderer>>;
   dataRenderers?: Record<string, DataRenderer>;
   fenceRenderers?: Record<string, FenceRenderer | null>;
   markdown?: MarkdownOptions;
@@ -289,7 +154,7 @@ export interface AssistantProviderProps {
 }
 
 const NO_TOOLS: Record<string, ToolFace> = {};
-const NO_INTERACTION_RENDERERS: Partial<Record<InteractionKind, InteractionRenderer>> = {};
+const NO_FACE: ToolFace = {};
 const NO_DATA_RENDERERS: Record<string, DataRenderer> = {};
 const NO_FENCE_RENDERERS: Record<string, FenceRenderer | null> = {};
 const NO_MARKDOWN_OPTIONS: MarkdownOptions = {};
@@ -298,9 +163,9 @@ export function AssistantProvider({
   client,
   locale = en,
   tools = NO_TOOLS,
-  toolDetail,
+  defaultTool = NO_FACE,
+  showReasoning = true,
   getContext,
-  interactionRenderers = NO_INTERACTION_RENDERERS,
   dataRenderers = NO_DATA_RENDERERS,
   fenceRenderers = NO_FENCE_RENDERERS,
   markdown = NO_MARKDOWN_OPTIONS,
@@ -325,14 +190,14 @@ export function AssistantProvider({
       return {
         locale,
         tools,
-        toolDetail: toolDetail ?? null,
-        interactionRenderers,
+        defaultTool,
+        showReasoning,
         dataRenderers,
         fenceRenderers,
         markdown
       };
     },
-    [locale, tools, toolDetail, interactionRenderers, dataRenderers, fenceRenderers, markdown]
+    [locale, tools, defaultTool, showReasoning, dataRenderers, fenceRenderers, markdown]
   );
 
   return (
@@ -384,27 +249,40 @@ export function useAssistantLocale(): AssistantLocale {
 }
 
 /**
- * Reads the host's context for the turn about to start.
+ * What a turn of this view runs with, read as it begins: the host's context.
  */
-export function useTurnContext(): () => unknown {
+export function useTurnOptions(): () => TurnOptions {
   const read = use(SendContext);
 
   if (!read) {
     throw new Error(OUTSIDE_PROVIDER);
   }
 
-  return read;
+  return useCallback(() => {
+    return { context: read() };
+  }, [read]);
 }
 
 /**
  * Sends a message with the host's context for its turn: what a host's own start page or prompts
  * call.
  */
-export function useSend(): (text: string, options?: Omit<SendOptions, "context">) => Promise<SendResolution> {
+export function useSend(): (text: string, options?: Omit<SendOptions, "context">) => Promise<SendOutcome> {
   const client = useAssistant();
-  const readContext = useTurnContext();
+  const turnOptions = useTurnOptions();
 
-  return useCallback((text, options) => client.send(text, { ...options, context: readContext() }), [client, readContext]);
+  return useCallback((text, options) => client.send(text, { ...options, ...turnOptions() }), [client, turnOptions]);
+}
+
+/**
+ * What a composer's Enter does, with the host's context for the turn: sends the client's draft or,
+ * where it is words alone and an approval waits, declines that with them.
+ */
+export function useSubmitDraft(): () => Promise<SendOutcome | "answered"> {
+  const client = useAssistant();
+  const turnOptions = useTurnOptions();
+
+  return useCallback(() => client.submitDraft(turnOptions()), [client, turnOptions]);
 }
 
 /**

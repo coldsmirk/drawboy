@@ -1,4 +1,4 @@
-import type { AdminClient, ConfigResponse } from "@coldsmirk/drawboy-core";
+import type { ModelChoice } from "@coldsmirk/drawboy-core";
 
 import { currentModel, TransportError } from "@coldsmirk/drawboy-core";
 import { Modal } from "@mantine/core";
@@ -10,125 +10,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import { en, zhCN } from "../locales";
 import { AssistantDrawer, AssistantPanel } from "./assistant-panel";
+import { ImageThumb } from "./image-thumb";
+import { ModelPicker } from "./model-picker";
 import { fakeClient, FLASH, PRO, renderWithAssistant, STATUS, waitingApproval } from "./testing";
-
-const CONFIG: ConfigResponse = {
-  providers: [
-    {
-      id: "deepseek",
-      label: "DeepSeek",
-      default_model: "deepseek-v4-pro",
-      requires_api_key: true,
-      requires_endpoint: false,
-      default_context_window: 131_072,
-      local: false,
-      probes: false
-    },
-    {
-      id: "anthropic",
-      label: "Anthropic",
-      default_model: "claude-fable-5-1",
-      requires_api_key: true,
-      requires_endpoint: false,
-      default_context_window: 1_000_000,
-      local: false,
-      probes: true
-    },
-    {
-      id: "openai_compatible",
-      label: "OpenAI-compatible",
-      default_model: "",
-      requires_api_key: false,
-      requires_endpoint: true,
-      default_context_window: 32_768,
-      local: true,
-      probes: true
-    }
-  ],
-  enabled: true,
-  active: "deepseek",
-  configs: {
-    deepseek: {
-      model: "",
-      base_url: "",
-      context_window: null,
-      vision: false,
-      reasoning_effort: null,
-      has_api_key: true,
-      missing: null,
-      profile: {
-        window: 131_072,
-        supports_vision: false,
-        vision_declared: false,
-        reasoning: true,
-        source: "catalog"
-      }
-    },
-    anthropic: {
-      model: "",
-      base_url: "",
-      context_window: null,
-      vision: true,
-      reasoning_effort: null,
-      has_api_key: true,
-      missing: null,
-      profile: {
-        window: 1_000_000,
-        supports_vision: true,
-        vision_declared: false,
-        reasoning: true,
-        source: "probed"
-      }
-    },
-    openai_compatible: {
-      model: "qwen3-32b",
-      base_url: "",
-      context_window: null,
-      vision: false,
-      reasoning_effort: null,
-      has_api_key: false,
-      missing: "endpoint",
-      profile: {
-        window: 32_768,
-        supports_vision: false,
-        vision_declared: false,
-        reasoning: false,
-        source: "default"
-      }
-    }
-  },
-  offered: []
-};
-
-function unused(): Promise<never> {
-  return Promise.reject(new Error("not scripted"));
-}
-
-function adminClient(): AdminClient & { switched: string[] } {
-  const switched: string[] = [];
-
-  return {
-    switched,
-    fetchConfig: () => Promise.resolve(CONFIG),
-    setState: patch => {
-      switched.push(patch.active ?? "");
-
-      return Promise.resolve({ ...CONFIG, active: patch.active ?? CONFIG.active });
-    },
-    saveProvider: unused,
-    deleteProvider: unused,
-    saveOffered: unused,
-    testProvider: unused,
-    resolveModel: unused,
-    listModels: unused,
-    fetchMemoryPolicy: unused,
-    saveMemoryPolicy: unused,
-    listMemories: unused,
-    createMemory: unused,
-    updateMemory: unused,
-    deleteMemory: unused
-  };
-}
 
 describe("AssistantPanel", () => {
   it("reads the server's status and names the model, with nothing to pick among one", async () => {
@@ -137,30 +21,7 @@ describe("AssistantPanel", () => {
     renderWithAssistant(<AssistantPanel />, client);
 
     expect(await screen.findByText("deepseek-v4-pro")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Default model|Choose a model/ })).not.toBeInTheDocument();
-  });
-
-  it("lets an operator switch the default model through the admin client", async () => {
-    const client = fakeClient();
-    const admin = adminClient();
-    const refresh = vi.spyOn(client, "refreshStatus");
-
-    renderWithAssistant(<AssistantPanel admin={admin} />, client);
-    fireEvent.click(await screen.findByRole("button", { name: /Default model/ }));
-    fireEvent.click(await screen.findByText("Anthropic"));
-
-    await vi.waitFor(() => expect(admin.switched).toEqual(["anthropic"]));
-    await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
-  });
-
-  it("marks a configuration that cannot run with what it lacks, and offers no switch to it", async () => {
-    const admin = adminClient();
-
-    renderWithAssistant(<AssistantPanel admin={admin} />, fakeClient(), { locale: zhCN });
-    fireEvent.click(await screen.findByRole("button", { name: /默认模型/ }));
-    expect(await screen.findByText("需配置地址")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("OpenAI-compatible"));
-    expect(admin.switched).toEqual([]);
+    expect(screen.queryByRole("button", { name: /Choose a model/ })).not.toBeInTheDocument();
   });
 
   it("keeps an Escape pressed in it, or in a dialog it opened, from the host's dialog beneath", async () => {
@@ -172,7 +33,7 @@ describe("AssistantPanel", () => {
           <input aria-label="Host field" />
         </Modal>
 
-        <AssistantPanel admin={adminClient()} />
+        <AssistantPanel headerActions={<ImageThumb alt="Shot" src="data:image/png;base64,iVBORw0KGgo=" />} />
       </>,
       fakeClient()
     );
@@ -182,14 +43,15 @@ describe("AssistantPanel", () => {
     act(() => composer.focus());
     fireEvent.keyDown(composer, { key: "Escape" });
 
-    fireEvent.click(await screen.findByRole("button", { name: /Default model/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Shot" }));
+    await vi.waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(2));
 
-    const switcher = await screen.findByRole("dialog", { name: en.modelSwitcherTitle });
+    const opened = screen.getAllByRole("dialog").at(-1)!;
 
-    act(() => switcher.focus());
-    fireEvent.keyDown(switcher, { key: "Escape" });
+    act(() => opened.focus());
+    fireEvent.keyDown(opened, { key: "Escape" });
 
-    await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: en.modelSwitcherTitle })).not.toBeInTheDocument());
+    await vi.waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
     expect(hostClosed).not.toHaveBeenCalled();
 
     // The host's own Escape still closes its dialog.
@@ -200,14 +62,6 @@ describe("AssistantPanel", () => {
     expect(hostClosed).toHaveBeenCalledOnce();
   });
 
-  it("closes the switcher as the host's settings link is followed", async () => {
-    renderWithAssistant(<AssistantPanel admin={adminClient()} settingsLink={<a href="#settings">Providers</a>} />, fakeClient());
-    fireEvent.click(await screen.findByRole("button", { name: /Default model/ }));
-    fireEvent.click(await screen.findByRole("link", { name: "Providers" }));
-
-    await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: en.modelSwitcherTitle })).not.toBeInTheDocument());
-  });
-
   it("lets the user pick among the models on offer", async () => {
     const client = fakeClient({}, { ...STATUS, models: [PRO, FLASH] });
 
@@ -216,14 +70,29 @@ describe("AssistantPanel", () => {
 
     const options = await screen.findAllByRole("menuitemradio");
 
-    expect(options.map(option => option.textContent)).toEqual(["deepseek-v4-proDefault", "V4 Flashdeepseek-v4-flash"]);
+    expect(options.map(option => option.textContent)).toEqual(["deepseek-v4-proDefault", "V4 Flash"]);
     expect(options[0]).toHaveAttribute("aria-checked", "true");
 
     fireEvent.click(screen.getByRole("menuitemradio", { name: /V4 Flash/ }));
 
     expect(currentModel(client.getState())).toBe(FLASH);
     expect(await screen.findByRole("button", { name: "Choose a model (now V4 Flash)" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Default model/ })).not.toBeInTheDocument();
+  });
+
+  it("says whose a model is where more than one provider's are on offer", async () => {
+    const elsewhere: ModelChoice = {
+      ...PRO,
+      id: "hosted/deepseek-v4-pro",
+      provider: "hosted",
+      provider_label: "Our own server"
+    };
+
+    renderWithAssistant(<AssistantPanel />, fakeClient({}, { ...STATUS, models: [PRO, elsewhere] }));
+    fireEvent.click(await screen.findByRole("button", { name: /Choose a model/ }));
+
+    const options = await screen.findAllByRole("menuitemradio");
+
+    expect(options.map(option => option.textContent)).toEqual(["deepseek-v4-proDeepSeekDefault", "deepseek-v4-proOur own server"]);
   });
 
   it("measures the context against the picked model's window", async () => {
@@ -249,28 +118,15 @@ describe("AssistantPanel", () => {
     expect(await screen.findByRole("button", { name: /^50% of context used \(33k \/ 66k\)/ })).toBeInTheDocument();
   });
 
-  it("gives an operator's picker the way to the default-model switcher", async () => {
-    const client = fakeClient({}, { ...STATUS, models: [PRO, FLASH] });
-
-    renderWithAssistant(<AssistantPanel admin={adminClient()} />, client);
-    fireEvent.click(await screen.findByRole("button", { name: /Choose a model/ }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Change the default model…" }));
-
-    expect(await screen.findByText("Anthropic")).toBeInTheDocument();
-  });
-
-  it("shows the client's notice with the server's word, until dismissed", () => {
+  it("shows the client's error with the host's own words for its refusal, until dismissed", () => {
     const client = fakeClient({
-      notice: {
-        code: "send_rejected",
-        error: new TransportError(409, "busy", "a turn is already running in this session")
-      }
+      error: { code: "send_rejected", cause: new TransportError(429, "over_plan", "Your plan's messages for today are used up.") }
     });
 
     renderWithAssistant(<AssistantPanel />, client);
 
     expect(screen.getByText("The message was not sent.")).toBeInTheDocument();
-    expect(screen.getByText("a turn is already running in this session")).toBeInTheDocument();
+    expect(screen.getByText("Your plan's messages for today are used up.")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText("The message was not sent.")).not.toBeInTheDocument();
@@ -278,16 +134,33 @@ describe("AssistantPanel", () => {
 
   it("says a refusal it knows by code in the locale's words, not the server's", () => {
     const client = fakeClient({
-      notice: {
-        code: "send_rejected",
-        error: new TransportError(503, "not_configured", "the assistant is not configured")
-      }
+      error: { code: "send_rejected", cause: new TransportError(503, "not_configured", "the assistant is not configured") }
     });
 
     renderWithAssistant(<AssistantPanel />, client);
 
     expect(screen.getByText("The assistant is off, or no model is configured for it.")).toBeInTheDocument();
     expect(screen.queryByText("the assistant is not configured")).not.toBeInTheDocument();
+  });
+
+  it("keeps what a gateway answered to itself", () => {
+    const client = fakeClient({ error: { code: "send_rejected", cause: new TransportError(502, null, "<html>Bad Gateway</html>") } });
+
+    renderWithAssistant(<AssistantPanel />, client);
+
+    expect(screen.getByText("The message was not sent.")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("Bad Gateway");
+  });
+
+  it("draws the host's toolbar in place of its own, and its own given back", async () => {
+    const client = fakeClient();
+    const { rerender } = renderWithAssistant(<AssistantPanel toolbar={<button type="button">This page</button>} />, client);
+
+    expect(screen.getByRole("button", { name: "This page" })).toBeInTheDocument();
+    expect(screen.queryByText("deepseek-v4-pro")).not.toBeInTheDocument();
+
+    rerender(<AssistantPanel toolbar={<ModelPicker />} />);
+    expect(await screen.findByText("deepseek-v4-pro")).toBeInTheDocument();
   });
 
   it("shows a loader, not its welcome, while a conversation loads into an empty view", () => {
@@ -315,10 +188,10 @@ describe("AssistantPanel", () => {
     expect(screen.queryByRole("button", { name: "Anything new?" })).not.toBeInTheDocument();
   });
 
-  it("leaves notices to a host that surfaces them itself", () => {
-    const client = fakeClient({ notice: { code: "delete_failed" } });
+  it("leaves errors to a host that tells of them itself", () => {
+    const client = fakeClient({ error: { code: "delete_failed" } });
 
-    renderWithAssistant(<AssistantPanel notices={false} />, client);
+    renderWithAssistant(<AssistantPanel showErrors={false} />, client);
 
     expect(screen.queryByText("The conversation could not be deleted.")).not.toBeInTheDocument();
   });
@@ -328,12 +201,12 @@ describe("AssistantPanel", () => {
 
     renderWithAssistant(<AssistantPanel />, client);
 
-    const approve = await screen.findByRole("button", { name: "Do it" });
+    const approve = await screen.findByRole("button", { name: "Approve" });
 
     act(() => approve.focus());
     fireEvent.click(approve);
 
-    expect(client.answered).toEqual([{ approved: true }]);
+    expect(client.answered).toEqual([{ id: "i1", answer: { approved: true } }]);
     await vi.waitFor(() => expect(screen.getByRole("textbox")).toHaveFocus());
   });
 });
@@ -376,9 +249,10 @@ describe("the locales", () => {
     for (const locale of [en, zhCN]) {
       const texts = [
         ...Object.values(locale.notices),
-        ...Object.values(locale.clientNotices),
+        ...Object.values(locale.errors),
         ...Object.values(locale.toolStates),
         ...Object.values(locale.failureClasses),
+        ...Object.values(locale.unsavedTurns),
         ...Object.values(locale.compactionSeams)
       ];
 

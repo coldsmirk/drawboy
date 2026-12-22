@@ -71,7 +71,7 @@ export function CodeBlock({
 }
 
 /**
- * A JSON value through the same chrome (the tool cards' input/output surface).
+ * A JSON value through the same chrome.
  */
 export function JsonBlock({ value, maxHeight }: { value: unknown; maxHeight?: number }) {
   return (
@@ -81,23 +81,4 @@ export function JsonBlock({ value, maxHeight }: { value: unknown; maxHeight?: nu
       maxHeight={maxHeight}
     />
   );
-}
-
-/**
- * A tool result summary: JSON when it parses (the usual case), raw text otherwise — both inside
- * the same code-block chrome.
- */
-export function SummaryBlock({ summary, maxHeight = 200 }: { summary: string; maxHeight?: number }) {
-  let parsed: unknown;
-  let isJson = true;
-
-  try {
-    parsed = JSON.parse(summary);
-  } catch {
-    isJson = false;
-  }
-
-  return isJson
-    ? <JsonBlock maxHeight={maxHeight} value={parsed} />
-    : <CodeBlock code={summary} maxHeight={maxHeight} />;
 }

@@ -3,8 +3,7 @@
 // deployment's active provider — for every user who has not picked another model — so it is
 // operator territory: the switcher talks to the admin mount through an AdminClient the host
 // hands over only to operators. Configuration itself (adding a provider, editing keys, the
-// models offered to users) is the host's settings surface — only providers that already hold a
-// config appear here.
+// models offered to users) is the host's settings surface.
 
 import type { AdminClient, ConfigResponse } from "@coldsmirk/drawboy-core";
 import type { ReactNode } from "react";
@@ -73,15 +72,7 @@ export function ModelSwitcher({
   }, [admin, opened]);
 
   const providers = config?.providers ?? [];
-  const configs = config?.configs ?? {};
   const active = config?.active ?? null;
-  // Only providers with a stored config are switchable here. Keep the catalog order so the
-  // list is stable across switches.
-  const entries = providers.flatMap(provider => {
-    const stored = configs[provider.id];
-
-    return stored === undefined ? [] : [{ provider, stored }];
-  });
 
   function pick(id: string) {
     if (id === active) {
@@ -126,7 +117,7 @@ export function ModelSwitcher({
             )
           : null}
 
-        {entries.length === 0
+        {providers.length === 0
           ? (
               <Text c="dimmed" size="sm">
                 {locale.modelSwitcherEmpty}
@@ -135,18 +126,17 @@ export function ModelSwitcher({
           : (
               <ScrollArea.Autosize mah={360}>
                 <Stack gap={6}>
-                  {entries.map(({ provider, stored }) => {
+                  {providers.map(provider => {
                     const isActive = provider.id === active;
-                    const model = stored.model === "" ? provider.default_model : stored.model;
                     // A configuration still missing what it needs can't be activated (the
                     // server rejects it) — mark it instead of offering a failing switch.
-                    const gap = stored.missing === null
+                    const gap = provider.missing === null
                       ? null
                       : {
                           api_key: locale.modelSwitcherNeedsKey,
                           endpoint: locale.modelSwitcherNeedsEndpoint,
                           model: locale.modelSwitcherNeedsModel
-                        }[stored.missing];
+                        }[provider.missing];
 
                     return (
                       <UnstyledButton
@@ -164,7 +154,7 @@ export function ModelSwitcher({
                           </Text>
 
                           <Text c="dimmed" className="drawboy-mono drawboy-truncate" size="xs">
-                            {model}
+                            {provider.model}
                           </Text>
                         </div>
 

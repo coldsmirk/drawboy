@@ -1,27 +1,30 @@
 // One UiMessage rendered: what the user said, the assistant's blocks (prose, the activity line,
-// calls that asked, host data, why it stopped), and the compaction seam. Messages and parts are
+// calls in lines of their own, host data, why it stopped), and the compaction seam. Messages and parts are
 // memoized — the reducer keeps untouched ones referentially stable, so a token re-renders only the
 // part it grew — and every block renders inside a boundary: a renderer that throws degrades to a
 // fallback instead of taking the panel down. Each block is a view-state scope of its own (its
 // key), so the reader's choices inside it are kept apart from its siblings'.
 
-import type { AssistantPart, UiMessage } from "@coldsmirk/drawboy-core";
+import type { AssistantPart, DataPart, ToolPart, UiMessage } from "@coldsmirk/drawboy-core";
 
-import type { DataPartView, DataRenderer, ToolPartView, ToolRenderer } from "../context";
+import type { DataRenderer } from "../context";
 import type { TranscriptBlock } from "../transcript-blocks";
 
 import { Group, Stack, Text } from "@mantine/core";
 import { memo } from "react";
 
+import { denialReason } from "../answers";
 import { RenderBoundary } from "../boundary";
 import { useAssistantLocale, useAssistantSelector, useAssistantUi } from "../context";
-import { blocksOf } from "../transcript-blocks";
+import { faceMember } from "../faces";
+import { transcriptBlocks } from "../transcript-blocks";
 import { ViewStateScope } from "../view-state";
+import { useWaitingCard } from "../waiting-card";
 import { Activity } from "./activity";
+import { CallCard } from "./call-card";
 import { CallLine } from "./call-line";
 import { CompactionMarker } from "./compaction-marker";
 import { ImageThumb } from "./image-thumb";
-import { WaitingCard } from "./interaction-cards";
 import { Markdown } from "./markdown";
 import { Reasoning } from "./reasoning";
 import { Sources } from "./sources";
@@ -29,11 +32,7 @@ import { TurnLine } from "./turn-line";
 import { UserWords } from "./user-words";
 
 // A host renderer, called as a component so a throw lands in the boundary around it.
-function HostTool({ render, part }: { render: ToolRenderer; part: ToolPartView }) {
-  return render(part);
-}
-
-function HostData({ render, part }: { render: DataRenderer; part: DataPartView }) {
+function HostData({ render, part }: { render: DataRenderer; part: DataPart }) {
   return render(part);
 }
 
@@ -49,27 +48,26 @@ function PartFailed() {
 
 // A call in a place of its own: its card while it waits on the user, what the host draws of it or
 // its line otherwise, and what the user said in declining it, as their own words.
-function Call({ part }: { part: ToolPartView }) {
-  const waiting = useAssistantSelector(state => state.pendingInteraction?.toolCallId === part.tool_call_id);
-  const { tools } = useAssistantUi();
+function Call({ call }: { call: ToolPart }) {
+  const waiting = useWaitingCard(call);
+  const Drawn = faceMember(call.name, "render", useAssistantUi());
+  const reason = denialReason(call);
 
-  if (waiting) {
-    return <WaitingCard />;
+  if (waiting !== undefined) {
+    return <CallCard call={call} waiting={waiting} />;
   }
-
-  const render = tools[part.name]?.render;
 
   return (
     <>
-      {render
+      {Drawn
         ? (
-            <RenderBoundary fallback={<CallLine part={part} />} resetKey={part}>
-              <HostTool part={part} render={render} />
+            <RenderBoundary fallback={<CallLine call={call} />} resetKey={call}>
+              <Drawn call={call} />
             </RenderBoundary>
           )
-        : <CallLine part={part} />}
+        : <CallLine call={call} />}
 
-      {part.words === undefined ? null : <UserWords text={[part.words]} />}
+      {reason === null ? null : <UserWords text={[reason]} />}
     </>
   );
 }
@@ -87,7 +85,7 @@ function PartView({ part, live }: MessagePartProps) {
     }
 
     case "tool": {
-      return <Call part={part} />;
+      return <Call call={part} />;
     }
 
     case "data": {
@@ -110,7 +108,7 @@ function PartView({ part, live }: MessagePartProps) {
       return <TurnLine part={part} />;
     }
 
-    default: {
+    case "step_start": {
       // Round boundaries carry no ink of their own — the parts they separate do.
       return null;
     }
@@ -180,7 +178,8 @@ function MessageView({ message, live }: MessageProps) {
     );
   }
 
-  const blocks = blocksOf(message.parts, ui);
+  const blocks = transcriptBlocks(message.parts, ui);
+  const latest = message.parts.at(-1);
 
   // Assistant turns render flush — the right-aligned user bubbles already give the transcript
   // its rhythm. A message being written is busy, so assistive technology announces it once it settles
@@ -189,7 +188,10 @@ function MessageView({ message, live }: MessageProps) {
     <Stack aria-busy={(live && !parked) || undefined} className="drawboy-assistant" gap="sm">
       {blocks.map((block, index) => (
         <ViewStateScope key={block.key} id={block.key}>
-          <Block block={block} live={live && index === blocks.length - 1} />
+          <Block
+            block={block}
+            live={live && (block.kind === "activity" ? index === blocks.length - 1 : block.part === latest)}
+          />
         </ViewStateScope>
       ))}
     </Stack>

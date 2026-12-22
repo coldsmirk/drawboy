@@ -2,10 +2,13 @@
 // component specs render inside. Not exported from the package — specs import it directly.
 
 import type {
+  AnswerOutcome,
   AssistantClient,
   AssistantClientState,
   AssistantStatus,
+  Draft,
   FrameLogEntry,
+  Interaction,
   InteractionAnswer,
   ModelChoice,
   SessionDetail,
@@ -19,6 +22,7 @@ import type { AssistantProviderProps } from "../context";
 import { MantineProvider } from "@mantine/core";
 import { render } from "@testing-library/react";
 
+import { approvalOf, toolCall } from "../calls.testing";
 import { AssistantProvider } from "../context";
 
 /**
@@ -28,6 +32,7 @@ export const PRO: ModelChoice = {
   id: "deepseek/deepseek-v4-pro",
   label: "deepseek-v4-pro",
   provider: "deepseek",
+  provider_label: "DeepSeek",
   model: "deepseek-v4-pro",
   vision: false,
   context_window: 131_072
@@ -40,6 +45,7 @@ export const FLASH: ModelChoice = {
   id: "deepseek/deepseek-v4-flash",
   label: "V4 Flash",
   provider: "deepseek",
+  provider_label: "DeepSeek",
   model: "deepseek-v4-flash",
   vision: true,
   context_window: 65_536
@@ -57,6 +63,8 @@ export const STATUS: AssistantStatus = {
   }
 };
 
+const NO_DRAFT: Draft = { text: "", attachments: [] };
+
 const IDLE_STATE: AssistantClientState = {
   sessionId: null,
   messages: [],
@@ -70,18 +78,25 @@ const IDLE_STATE: AssistantClientState = {
   retry: null,
   cancelling: false,
   queue: [],
-  handedBack: [],
-  notice: null,
+  draft: NO_DRAFT,
+  error: null,
   assistant: null,
   model: null
 };
 
 export interface FakeClient extends AssistantClient {
   setState: (patch: Partial<AssistantClientState>) => void;
-  answered: InteractionAnswer[];
+  /**
+   * Every answer given, with the card it named.
+   */
+  answered: Array<{ id: string; answer: InteractionAnswer }>;
+  /**
+   * What `answerInteraction` comes to; the card goes where it landed.
+   */
+  answerOutcome: AnswerOutcome;
   sent: string[];
   /**
-   * The context each send, and each question asked again, went out with.
+   * The context each send, question asked again and fold went out with.
    */
   contexts: unknown[];
   /**
@@ -119,6 +134,7 @@ export function fakeClient(initial: Partial<AssistantClientState> = {}, status: 
 
   const client: FakeClient = {
     answered: [],
+    answerOutcome: "landed",
     sent: [],
     contexts: [],
     askedAgain: 0,
@@ -139,44 +155,35 @@ export function fakeClient(initial: Partial<AssistantClientState> = {}, status: 
       client.sent.push(text);
       client.contexts.push(options?.context);
 
-      return Promise.resolve("completed");
+      return Promise.resolve("sent");
     },
-    askAgain: context => {
-      client.askedAgain += 1;
-      client.contexts.push(context);
+    submitDraft: options => {
+      client.sent.push(state.draft.text);
+      client.contexts.push(options?.context);
+      setState({ draft: NO_DRAFT });
 
-      return Promise.resolve("completed");
+      return Promise.resolve("sent");
     },
-    fillDraft: text => {
-      setState({
-        handedBack: [
-          ...state.handedBack,
-          {
-            id: text,
-            text,
-            options: {}
-          }
-        ]
-      });
+    askAgain: options => {
+      client.askedAgain += 1;
+      client.contexts.push(options?.context);
+
+      return Promise.resolve("sent");
+    },
+    setDraft: change => {
+      setState({ draft: typeof change === "function" ? change(state.draft) : change });
     },
     dequeue: id => {
       setState({ queue: state.queue.filter(message => message.id !== id) });
     },
     cancel: () => {
       setState({
-        handedBack: [...state.handedBack, ...state.queue],
+        draft: { ...state.draft, text: [...state.queue.map(message => message.text), state.draft.text].filter(text => text !== "").join("\n") },
         queue: [],
         cancelling: true
       });
 
       return Promise.resolve();
-    },
-    takeHandedBack: () => {
-      const { handedBack } = state;
-
-      setState({ handedBack: [] });
-
-      return handedBack;
     },
     selectModel: id => {
       setState({ model: id });
@@ -187,19 +194,26 @@ export function fakeClient(initial: Partial<AssistantClientState> = {}, status: 
     openSession: id => {
       client.opened.push(id);
 
-      return Promise.resolve();
+      return Promise.resolve("opened");
     },
-    answerInteraction: answer => {
-      client.answered.push(answer);
-      setState({ pendingInteraction: null });
+    answerInteraction: (id, answer) => {
+      client.answered.push({ id, answer });
 
-      return Promise.resolve();
+      if (client.answerOutcome === "landed") {
+        setState({ pendingInteraction: null });
+      }
+
+      return Promise.resolve(client.answerOutcome);
     },
-    compactSession: () => Promise.resolve(),
+    compactSession: options => {
+      client.contexts.push(options?.context);
+
+      return Promise.resolve("unchanged");
+    },
     deleteSession: id => {
       client.deleted.push(id);
 
-      return Promise.resolve(true);
+      return Promise.resolve("deleted");
     },
     refreshStatus: () => {
       setState({ assistant: status });
@@ -211,8 +225,8 @@ export function fakeClient(initial: Partial<AssistantClientState> = {}, status: 
 
       return page instanceof Error ? Promise.reject(page) : Promise.resolve(page);
     },
-    dismissNotice: () => {
-      setState({ notice: null });
+    clearError: () => {
+      setState({ error: null });
     },
     subscribeFrames: listener => {
       frameListeners.add(listener);
@@ -260,32 +274,29 @@ export function assistantMessage(parts: Extract<UiMessage, { role: "assistant" }
 }
 
 /**
- * An approval that waits, at its call: the client's state while it does.
+ * A card that waits, at its call: the client's state while it does.
  */
-export function waitingApproval(input: unknown, name = "save_note"): Partial<AssistantClientState> {
+export function waitingOn(interaction: Interaction, name = "save_note"): Partial<AssistantClientState> {
+  const input = interaction.kind === "approval" ? interaction.input : {};
+
   return {
     sessionId: "s1",
     status: "streaming",
     messages: [
       { role: "user", parts: [{ type: "text", text: "save it" }] },
-      assistantMessage([
-        { type: "step_start" },
-        {
-          type: "tool",
-          tool_call_id: "c1",
-          name,
-          input,
-          state: "approval_requested",
-          asked: "approval"
-        }
-      ])
+      assistantMessage([{ type: "step_start" }, toolCall("c1", name, { state: "approval_requested" }, { input, interactions: [interaction] })])
     ],
     pendingInteraction: {
-      id: "i1",
-      toolCallId: "c1",
-      kind: "approval",
+      tool_call_id: "c1",
       name,
-      payload: input
+      interaction
     }
   };
+}
+
+/**
+ * The approval of a call with `input`, waiting.
+ */
+export function waitingApproval(input: unknown, name?: string): Partial<AssistantClientState> {
+  return waitingOn(approvalOf(input), name);
 }

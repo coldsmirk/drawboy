@@ -169,7 +169,7 @@
   min-width: 0;
 }
 
-/* Chat prose speaks the panel's size (heddle's console treatment): sm body on a relaxed line,
+/* Chat prose speaks the panel's size: sm body on a relaxed line,
    compact heading steps, tight vertical rhythm — Typography's document-page defaults are too
    large and too airy for a 720px transcript column. */
 .drawboy-markdown {
@@ -393,11 +393,6 @@
   color: var(--mantine-color-text);
 }
 
-/* Several calls in the line, a separator before each that says something but the first. */
-.drawboy-told:not(:empty) ~ .drawboy-told:not(:empty)::before {
-  content: attr(data-separator);
-}
-
 .drawboy-tool-icon {
   display: inline-flex;
   flex-shrink: 0;
@@ -452,7 +447,7 @@
   line-height: inherit;
 }
 
-.drawboy-step-criteria {
+.drawboy-step-description {
   display: block;
   font-size: var(--mantine-font-size-xs);
   line-height: 20px;
@@ -708,6 +703,11 @@
   background: color-mix(in srgb, var(--drawboy-accent, var(--mantine-primary-color-filled)) 8%, transparent);
 }
 
+/* What the user types beneath the option that opens onto it: under its words. */
+.drawboy-option-words {
+  margin-left: 40px;
+}
+
 /* The frame a card sits in takes focus when the card appears, never from the keyboard: the card
    stands out by itself, and what is tabbed to in it shows its own focus. */
 .drawboy-card-frame {
@@ -768,7 +768,7 @@
 /* ---- why a reply stopped, and what a request came to --------------------------------------- */
 
 .drawboy-turn-line,
-.drawboy-notice {
+.drawboy-error {
   display: flex;
   gap: 10px;
   align-items: center;
@@ -779,13 +779,13 @@
 }
 
 .drawboy-turn-line.drawboy-edged,
-.drawboy-notice {
+.drawboy-error {
   min-height: 42px;
   padding: 6px 8px 6px 14px;
   border-radius: var(--drawboy-radius, var(--mantine-radius-md));
 }
 
-.drawboy-notice {
+.drawboy-error {
   max-width: none;
 }
 

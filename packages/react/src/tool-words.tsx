@@ -1,16 +1,19 @@
-// What a call says of itself, resolved from the host's face for its tool, then the locale's words
-// for a built-in one, then the call. Every phrase of a host's renders inside a boundary: one that
+// What is said of a call: the host's words for its tool, then the locale's for a tool of drawboy's,
+// then what the call itself tells. Every phrase of a host's renders inside a boundary: one that
 // throws says what a missing one would.
 
+import type { ToolPart } from "@coldsmirk/drawboy-core";
 import type { ReactNode } from "react";
 
-import type { ToolFace, ToolPartView, ToolPhrase } from "./context";
+import type { Said, ToolCallProps, ToolFaces } from "./faces";
 import type { AssistantLocale } from "./locales";
 
 import { RenderBoundary } from "./boundary";
 import { useAssistantLocale, useAssistantUi } from "./context";
+import { faceMember, readOf } from "./faces";
 import { IconBookmark, IconBookmarkOff, IconPackage, IconQuestion, IconTool } from "./icons";
 import { underWay } from "./transcript-blocks";
+import { useWaitingCard } from "./waiting-card";
 
 const BUILTIN_ICONS: Record<string, ReactNode> = {
   ask_question: <IconQuestion />,
@@ -20,37 +23,104 @@ const BUILTIN_ICONS: Record<string, ReactNode> = {
 };
 
 /**
- * A tool's icon, whatever set and size it was drawn in.
+ * The icon of a call's tool, whatever set and size it was drawn in.
  */
-export function ToolIcon({ name }: { name: string }) {
-  const { tools } = useAssistantUi();
+export function ToolIcon({ call }: { call: ToolPart }) {
+  const ui = useAssistantUi();
 
   return (
     <span className="drawboy-tool-icon">
-      {tools[name]?.icon ?? BUILTIN_ICONS[name] ?? <IconTool />}
+      {faceMember(call.name, "icon", ui) ?? BUILTIN_ICONS[call.name] ?? <IconTool />}
     </span>
   );
 }
 
-function hostLabel(face: ToolFace | undefined, input: unknown): string | undefined {
-  if (typeof face?.label !== "function") {
-    return face?.label;
-  }
+function hostLabel(call: ToolPart, faces: ToolFaces): string | undefined {
+  const label = faceMember(call.name, "label", faces);
 
-  try {
-    return face.label(input);
-  } catch {
-    return undefined;
-  }
+  return typeof label === "function" ? readOf<string | undefined>(call, label, undefined) : label;
 }
 
 /**
- * The act a call asks for, by name.
+ * The act a call asks for, by name; `named` where the host is who named it.
  */
-export function useToolLabel(name: string, input: unknown): string {
-  const { tools, locale } = useAssistantUi();
+export function useToolLabel(call: ToolPart): { label: string; named: boolean } {
+  const ui = useAssistantUi();
+  const label = hostLabel(call, ui);
 
-  return hostLabel(tools[name], input) ?? locale.builtinTools[name]?.label ?? name;
+  return label === undefined
+    ? { label: ui.locale.builtinTools[call.name]?.label ?? call.name, named: false }
+    : { label, named: true };
+}
+
+// A phrase drawn from the call is called here, as a component: it may use hooks, and a throw lands
+// in the boundary around it.
+function Drawn({
+  phrase,
+  call,
+  silence,
+  children
+}: {
+  phrase: (props: ToolCallProps) => ReactNode;
+  call: ToolPart;
+  silence: ReactNode;
+  children: (said: ReactNode) => ReactNode;
+}) {
+  const waiting = useWaitingCard(call);
+  const said = phrase(waiting === undefined ? { call } : { call, waiting });
+
+  return said === null || said === undefined || said === "" || said === false ? silence : children(said);
+}
+
+type PhraseMember = "description" | "doing" | "done" | "result" | "subject";
+
+export interface ToolPhraseProps {
+  call: ToolPart;
+  /**
+   * Which of the face's phrases.
+   */
+  member: PhraseMember;
+  /**
+   * What stands where the host gives none, or one that throws.
+   */
+  fallback?: ReactNode;
+  /**
+   * What stands where the host's says nothing.
+   */
+  silence?: ReactNode;
+  /**
+   * Draws what is said, only where something is.
+   */
+  children?: (said: ReactNode) => ReactNode;
+}
+
+function asSaid(said: ReactNode): ReactNode {
+  return said;
+}
+
+/**
+ * One phrase of the host's about a call.
+ */
+export function ToolPhrase({
+  call,
+  member,
+  fallback = null,
+  silence = null,
+  children = asSaid
+}: ToolPhraseProps) {
+  const phrase: Said | undefined = faceMember(call.name, member, useAssistantUi());
+
+  if (phrase === undefined) {
+    return fallback;
+  }
+
+  return typeof phrase === "string"
+    ? children(phrase)
+    : (
+        <RenderBoundary fallback={fallback} resetKey={call}>
+          <Drawn call={call} phrase={phrase} silence={silence}>{children}</Drawn>
+        </RenderBoundary>
+      );
 }
 
 /**
@@ -71,100 +141,43 @@ function headlineArgument(input: unknown): string | null {
 /**
  * What a call is about, beside its label.
  */
-export function ToolSubject({ name, input }: { name: string; input: unknown }) {
-  const { tools } = useAssistantUi();
-  const Subject = tools[name]?.subject;
-
-  return Subject
-    ? (
-        <RenderBoundary fallback={null} resetKey={input}>
-          <Subject input={input} />
-        </RenderBoundary>
-      )
-    : headlineArgument(input);
-}
-
-// A phrase that draws from the call is called here, as a component: it may use hooks, and a throw
-// lands in the boundary around it.
-function Drawn({
-  phrase,
-  part,
-  silence,
-  children
-}: {
-  phrase: (part: ToolPartView) => ReactNode;
-  part: ToolPartView;
-  silence: ReactNode;
-  children: (said: ReactNode) => ReactNode;
-}) {
-  const said = phrase(part);
-
-  return said === null || said === undefined || said === "" || said === false ? silence : children(said);
-}
-
-/**
- * One phrase of a face, `children` drawing what it says; `silence` where it says nothing.
- */
-export function Phrase({
-  phrase,
-  part,
-  fallback = null,
-  silence = null,
-  children = said => said
-}: {
-  phrase: ToolPhrase | undefined;
-  part: ToolPartView;
-  fallback?: ReactNode;
-  silence?: ReactNode;
-  children?: (said: ReactNode) => ReactNode;
-}) {
-  if (phrase === undefined) {
-    return fallback;
-  }
-
-  return typeof phrase === "string"
-    ? children(phrase)
-    : (
-        <RenderBoundary fallback={fallback} resetKey={part}>
-          <Drawn part={part} phrase={phrase} silence={silence}>{children}</Drawn>
-        </RenderBoundary>
-      );
+export function ToolSubject({ call }: { call: ToolPart }) {
+  return <ToolPhrase call={call} fallback={headlineArgument(call.input)} member="subject" />;
 }
 
 // Whether the call did something its `done` can say: one that never ran did nothing.
-function ran(part: ToolPartView): boolean {
-  return part.state === "output_available" || part.state === "output_error" || part.state === "output_unknown";
+function ran(call: ToolPart): boolean {
+  return call.state === "output_available" || call.state === "output_error" || call.state === "output_unknown";
 }
 
 /**
  * What a call is doing, or did.
  */
-export function ToolSaid({ part }: { part: ToolPartView }) {
-  const { tools, locale } = useAssistantUi();
-  const label = useToolLabel(part.name, part.input);
-  const builtin = locale.builtinTools[part.name];
-  const face = tools[part.name];
+export function ToolSaid({ call }: { call: ToolPart }) {
+  const ui = useAssistantUi();
+  const { label, named } = useToolLabel(call);
   // A host that named the tool said more than the kit does.
-  const own = face?.label === undefined ? builtin : undefined;
+  const own = named ? undefined : ui.locale.builtinTools[call.name];
 
-  if (underWay(part.state)) {
-    return <Phrase fallback={own?.doing ?? locale.callUnderWay(label)} part={part} phrase={face?.doing} />;
+  if (underWay(call.state)) {
+    const doing = own?.doing ?? ui.locale.callUnderWay(label);
+
+    return <ToolPhrase call={call} fallback={doing} member="doing" silence={doing} />;
   }
 
-  const named = face?.subject === undefined && headlineArgument(part.input) === null
+  const bare = faceMember(call.name, "subject", ui) === undefined && headlineArgument(call.input) === null;
+  const act = bare
     ? label
     : (
         <>
           {label}
           {" "}
-          <ToolSubject input={part.input} name={part.name} />
+          <ToolSubject call={call} />
         </>
       );
+  const done = own?.done ?? act;
 
-  // A host may leave a call that succeeded unsaid, never one that did not.
-  return ran(part)
-    ? <Phrase fallback={own?.done ?? named} part={part} phrase={face?.done} silence={part.state === "output_available" ? null : named} />
-    : named;
+  return ran(call) ? <ToolPhrase call={call} fallback={done} member="done" silence={done} /> : act;
 }
 
 /**
@@ -172,11 +185,12 @@ export function ToolSaid({ part }: { part: ToolPartView }) {
  * are fixed, which ended alike — so that a line naming several says it once; `null` for a call
  * whose words are its own.
  */
-export function repetitionKey(part: ToolPartView, tools: Record<string, ToolFace>, locale: AssistantLocale): string | null {
-  const face = tools[part.name];
-  const fixed = typeof face?.done === "string" || (face?.done === undefined && face?.label === undefined && locale.builtinTools[part.name] !== undefined);
+export function repetitionKey(call: ToolPart, faces: ToolFaces, locale: AssistantLocale): string | null {
+  const done = faceMember(call.name, "done", faces);
+  const fixed = typeof done === "string"
+    || (done === undefined && faceMember(call.name, "label", faces) === undefined && locale.builtinTools[call.name] !== undefined);
 
-  return ran(part) && fixed ? `${part.name}:${part.state}` : null;
+  return ran(call) && fixed ? `${call.name}:${call.state}` : null;
 }
 
 function After({ children }: { children: ReactNode }) {
@@ -193,26 +207,25 @@ function After({ children }: { children: ReactNode }) {
 /**
  * What came of a call, after its words: its result, or how it ended where it did not succeed.
  */
-export function ToolOutcome({ part }: { part: ToolPartView }) {
-  const { tools } = useAssistantUi();
+export function ToolOutcome({ call }: { call: ToolPart }) {
   const locale = useAssistantLocale();
 
-  if (underWay(part.state)) {
+  if (underWay(call.state)) {
     return null;
   }
 
-  return part.state === "output_available"
-    ? <Phrase part={part} phrase={tools[part.name]?.result}>{said => <After>{said}</After>}</Phrase>
-    : <After>{locale.toolStates[part.state]}</After>;
+  return call.state === "output_available"
+    ? <ToolPhrase call={call} member="result">{said => <After>{said}</After>}</ToolPhrase>
+    : <After>{locale.toolStates[call.state]}</After>;
 }
 
 /**
  * How a call that did not succeed ended, set apart in a line that says several.
  */
-export function ToolEnding({ part }: { part: ToolPartView }) {
+export function ToolEnding({ call }: { call: ToolPart }) {
   const locale = useAssistantLocale();
 
-  return underWay(part.state) || part.state === "output_available"
+  return underWay(call.state) || call.state === "output_available"
     ? null
-    : <span className="drawboy-tone-muted">{locale.callEnding(locale.toolStates[part.state])}</span>;
+    : <span className="drawboy-tone-muted">{locale.callEnding(locale.toolStates[call.state])}</span>;
 }

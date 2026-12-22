@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { SessionMenu } from "./session-menu";
 import { fakeClient, renderWithAssistant } from "./testing";
 
-function session(id: string, title: string, turnActive = false): SessionSummary {
+function session(id: string, title: string | null, turnActive = false): SessionSummary {
   return {
     id,
     title,
@@ -29,7 +29,7 @@ describe("SessionMenu", () => {
 
     client.sessionPages.push(
       { sessions: [session("s1", "First")], next_cursor: "cursor-1" },
-      { sessions: [session("s2", "Second")], next_cursor: null }
+      { sessions: [session("s2", "Second"), session("s3", null)], next_cursor: null }
     );
     renderWithAssistant(<SessionMenu />, client);
     openMenu();
@@ -37,6 +37,8 @@ describe("SessionMenu", () => {
     expect(await screen.findByText("First")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
     expect(await screen.findByText("Second")).toBeInTheDocument();
+    // An image alone gives a conversation no title.
+    expect(screen.getByText("Untitled conversation")).toBeInTheDocument();
     expect(screen.getByText("First")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
   });

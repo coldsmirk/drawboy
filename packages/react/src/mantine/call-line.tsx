@@ -1,16 +1,14 @@
-// A call in a line of its own — one that asked the user, once it is answered: the act, what it was
-// on, and what came of it, in words. Opened, it shows what it asked.
+// A call in a line of its own: the act, what it was on, and what came of it, in words. Opened, it
+// shows what it asked and what it left.
 
-import type { ToolState } from "@coldsmirk/drawboy-core";
+import type { ToolPart, ToolState } from "@coldsmirk/drawboy-core";
 import type { ReactNode } from "react";
-
-import type { ToolPartView } from "../context";
 
 import { Collapse, Loader, UnstyledButton } from "@mantine/core";
 import clsx from "clsx";
 import { useId } from "react";
 
-import { useAssistantLocale, useAssistantUi } from "../context";
+import { useAssistantLocale } from "../context";
 import {
   IconChevronDown,
   IconCircleCheck,
@@ -19,7 +17,7 @@ import {
   IconCircleSlash,
   IconCircleX
 } from "../icons";
-import { Phrase, ToolSubject, useToolLabel } from "../tool-words";
+import { ToolPhrase, ToolSubject, useToolLabel } from "../tool-words";
 import { useViewState } from "../view-state";
 import { useToolDetail } from "./tool-detail";
 
@@ -36,38 +34,19 @@ const MARKS: Record<ToolState, { tone: Tone; mark: ReactNode }> = {
   output_error: { tone: "failed", mark: <IconCircleX /> },
   output_denied: { tone: "muted", mark: <IconCircleSlash /> },
   output_unknown: { tone: "waiting", mark: <IconCircleQuestion /> },
-  interrupted: { tone: "muted", mark: <IconCircleMinus /> }
+  not_executed: { tone: "muted", mark: <IconCircleMinus /> }
 };
 
-function beneath(said: ReactNode): ReactNode {
-  return <span className="drawboy-call-aside">{said}</span>;
+function Aside({ children }: { children: ReactNode }) {
+  return <span className="drawboy-call-aside">{children}</span>;
 }
 
-// What the user should know beneath the line: what went wrong, in the host's words; that an unknown
-// end may have changed something.
-function Aside({ part }: { part: ToolPartView }) {
-  const { tools, locale } = useAssistantUi();
-
-  switch (part.state) {
-    case "output_error": {
-      return <Phrase part={part} phrase={tools[part.name]?.failure}>{beneath}</Phrase>;
-    }
-
-    case "output_unknown": {
-      return beneath(locale.unknownOutcome);
-    }
-
-    default: {
-      return null;
-    }
-  }
-}
-
-function Line({ part }: { part: ToolPartView }) {
+function Line({ call }: { call: ToolPart }) {
   const locale = useAssistantLocale();
-  const label = useToolLabel(part.name, part.input);
-  const { tone, mark } = MARKS[part.state];
-  const answered = part.asked === "question" && part.state === "output_available";
+  const { label } = useToolLabel(call);
+  const { tone, mark } = MARKS[call.state];
+  // A call that only asked has answers to show for it, and no act that was done.
+  const answered = call.state === "output_available" && (call.interactions?.every(interaction => interaction.kind === "question") ?? false);
 
   return (
     <>
@@ -76,17 +55,28 @@ function Line({ part }: { part: ToolPartView }) {
       <span className="drawboy-call-words">
         <span className="drawboy-call-act">
           <span className="drawboy-call-label">{label}</span>
-
-          <span className="drawboy-call-subject">
-            <ToolSubject input={part.input} name={part.name} />
-          </span>
+          <span className="drawboy-call-subject"><ToolSubject call={call} /></span>
 
           <span className={clsx("drawboy-call-state", `drawboy-tone-${tone}`)}>
-            {answered ? locale.questionAnswered : locale.toolStates[part.state]}
+            {answered ? locale.questionAnswered : locale.toolStates[call.state]}
+
+            {call.state === "output_available"
+              ? (
+                  <ToolPhrase call={call} member="result">
+                    {said => (
+                      <>
+                        {locale.resultSeparator}
+                        {said}
+                      </>
+                    )}
+                  </ToolPhrase>
+                )
+              : null}
           </span>
         </span>
 
-        <Aside part={part} />
+        <ToolPhrase call={call} member="description">{said => <Aside>{said}</Aside>}</ToolPhrase>
+        {call.state === "output_unknown" ? <Aside>{locale.unknownOutcome}</Aside> : null}
       </span>
     </>
   );
@@ -95,23 +85,23 @@ function Line({ part }: { part: ToolPartView }) {
 /**
  * The line of one call, opening onto its detail where it has any.
  */
-export function CallLine({ part }: { part: ToolPartView }) {
+export function CallLine({ call }: { call: ToolPart }) {
   const [opened, setOpened] = useViewState("call", false);
-  const detail = useToolDetail(part);
+  const detail = useToolDetail(call);
   const bodyId = useId();
 
   if (detail === null) {
     return (
-      <div className="drawboy-call drawboy-edged" data-state={part.state}>
-        <div className="drawboy-call-line"><Line part={part} /></div>
+      <div className="drawboy-call drawboy-edged" data-state={call.state}>
+        <div className="drawboy-call-line"><Line call={call} /></div>
       </div>
     );
   }
 
   return (
-    <div className="drawboy-call drawboy-edged" data-state={part.state}>
+    <div className="drawboy-call drawboy-edged" data-state={call.state}>
       <UnstyledButton aria-controls={bodyId} aria-expanded={opened} className="drawboy-call-line" onClick={() => setOpened(!opened)}>
-        <Line part={part} />
+        <Line call={call} />
         <IconChevronDown className={clsx("drawboy-chevron drawboy-tone-muted", opened && "drawboy-chevron-flip")} size={14} />
       </UnstyledButton>
 

@@ -1,18 +1,17 @@
-// The UI's fixed strings, per locale. English is the default; the zh-CN pack ships alongside
-// (heddle's console vocabulary). Hosts pass one to <AssistantProvider locale={...}> — or a
-// customized copy: the type is plain data, spread-and-override friendly.
+// The UI's fixed strings, per locale: English by default, and a zh-CN pack beside it. A host gives
+// one to <AssistantProvider locale={...}>, or a copy with words of its own: it is plain data.
 //
-// Everything the protocol sends as a code renders from here — a provider failure by its class;
-// server-rendered text (a compaction memo, the message of a failure the locale has no code for)
-// arrives in the host's language (its Lexicon).
+// What the protocol sends as a code is said here; a host's own refusal, and a compaction's memo,
+// come in the words the server gave them.
 
 import type {
-  AssistantNoticeCode,
+  AssistantErrorCode,
   CompactionMode,
   FailureClass,
-  InteractionKind,
+  Interaction,
   NoticeCode,
-  ToolState
+  ToolState,
+  TurnErrorCode
 } from "@coldsmirk/drawboy-core";
 
 /**
@@ -27,6 +26,10 @@ export interface AssistantLocale {
   sessionsRetry: string;
   sessionsMore: string;
   sessionRunning: string;
+  /**
+   * A conversation whose first message gave it no title (an image alone).
+   */
+  sessionUntitled: string;
   deleteSession: string;
   confirmDelete: string;
   emptyTitle: string;
@@ -34,7 +37,6 @@ export interface AssistantLocale {
    * A stored conversation is loading into the empty view (the loader's accessible name).
    */
   loadingSession: string;
-  emptyDescription: string;
   composerPlaceholder: string;
   /**
    * The composer's placeholder while an approval waits: words sent answer it.
@@ -78,6 +80,10 @@ export interface AssistantLocale {
    */
   failureClasses: Record<FailureClass, string>;
   /**
+   * A turn whose end could not be saved: yet, or at all.
+   */
+  unsavedTurns: Record<Exclude<TurnErrorCode, FailureClass>, string>;
+  /**
    * The conversation's reply runs without this view's stream (opened mid-reply, or the
    * connection broke while it ran on).
    */
@@ -114,11 +120,16 @@ export interface AssistantLocale {
   resultSeparator: string;
   toolInput: string;
   toolOutput: string;
+  toolError: string;
+  /**
+   * Beneath a value that was cut to fit.
+   */
+  toolClipped: string;
   /**
    * A card that waits on the user: on the card, on the way back to it when it is out of view, and
    * announced as it appears.
    */
-  interactionWaiting: Record<InteractionKind, string>;
+  interactionWaiting: Record<Interaction["kind"], string>;
   /**
    * The approval card's button where the host has no label for the act (one it has names the
    * button).
@@ -147,6 +158,10 @@ export interface AssistantLocale {
   compactNow: string;
   compactExplanation: string;
   compacting: string;
+  /**
+   * There was nothing to compact.
+   */
+  compactUnchanged: string;
   /**
    * The model picker's name, naming the model the next message goes to.
    */
@@ -219,17 +234,17 @@ export interface AssistantLocale {
    */
   unknownNotice: (code: string) => string;
   /**
-   * The client's own notices (the panel's banner).
+   * What a request of the client's met (the error banner).
    */
-  clientNotices: Record<AssistantNoticeCode, string>;
+  errors: Record<AssistantErrorCode, string>;
   /**
-   * The server's refusals by error code, shown under a notice in place of the server's own
-   * (English) message. A code left out — one whose message carries the specifics, such as
-   * `invalid_request` — shows the server's message.
+   * Drawboy's own refusals by their code, beneath the error, in place of the server's message
+   * (English). A code left out — a host's own, or one whose message carries the specifics, as
+   * `invalid_request` — shows the message it came with.
    */
   serverErrors: Partial<Record<string, string>>;
   /**
-   * The kit's built-in tools (ask_question, load_tool_group, remember, forget_memory) where the
+   * Drawboy's own tools (ask_question, load_tool_group, remember, forget_memory) where the
    * host's `tools` registry has no label for the name: the act, what a call is doing, and what it
    * did.
    */
@@ -245,12 +260,12 @@ export const en: AssistantLocale = {
   sessionsRetry: "Try again",
   sessionsMore: "Show more",
   sessionRunning: "A reply is in progress",
+  sessionUntitled: "Untitled conversation",
   deleteSession: "Delete conversation",
   confirmDelete: "Click again to delete",
   emptyTitle: "How can I help?",
   loadingSession: "Loading the conversation…",
-  emptyDescription: "Ask anything — tools run with your approval.",
-  composerPlaceholder: "Ask a question, or say what to do",
+  composerPlaceholder: "Write a message",
   composerPlaceholderApproval: "To change it, say what you want instead",
   composerPlaceholderOff: "The assistant is off.",
   send: "Send",
@@ -289,6 +304,10 @@ export const en: AssistantLocale = {
     truncated: "The reply was cut off",
     other: "The provider request failed"
   },
+  unsavedTurns: {
+    commit_pending: "This reply is not saved yet; the server is still trying.",
+    commit_failed: "This reply could not be saved and may be missing when the conversation is opened again."
+  },
   observing: "A reply is in progress in this conversation; it appears here when it ends.",
   toolStates: {
     input_streaming: "Preparing",
@@ -299,7 +318,7 @@ export const en: AssistantLocale = {
     output_error: "Failed",
     output_denied: "Not done",
     output_unknown: "Outcome unknown",
-    interrupted: "Not run"
+    not_executed: "Not run"
   },
   questionAnswered: "Answered",
   unknownOutcome: "It may have taken effect. Check before trying again.",
@@ -309,12 +328,14 @@ export const en: AssistantLocale = {
   resultSeparator: " · ",
   toolInput: "Input",
   toolOutput: "Result",
+  toolError: "Error",
+  toolClipped: "Cut to fit; the whole of it is longer.",
   interactionWaiting: {
     question: "Waiting for your answer",
     approval: "Waiting for your confirmation"
   },
-  approve: "Do it",
-  deny: "Don't",
+  approve: "Approve",
+  deny: "Deny",
   questionTitle: "The assistant needs a few answers",
   questionMultiSelectBadge: "Multiple choice",
   questionOtherOption: "Other (type your own)",
@@ -334,6 +355,7 @@ export const en: AssistantLocale = {
   compactExplanation:
     "Compress the earlier conversation into a summary to free context space. Key conclusions are kept.",
   compacting: "Compacting context…",
+  compactUnchanged: "Nothing to compact yet.",
   modelPickerLabel: model => `Choose a model (now ${model})`,
   modelPickerDefault: "Default",
   modelSwitcherOpen: "Change the default model…",
@@ -390,14 +412,14 @@ export const en: AssistantLocale = {
       "The connection broke and the outcome is unknown; reopen the conversation to check before resending."
   },
   unknownNotice: code => `The reply stopped (${code}).`,
-  clientNotices: {
+  errors: {
     send_rejected: "The message was not sent.",
     send_never_landed: "The message did not reach the server; it is back in the input.",
     session_load_failed: "The conversation could not be loaded.",
     interaction_failed: "The answer did not go through; try again.",
+    interaction_stale: "That card no longer waits for an answer.",
     cancel_failed: "The stop request failed; the connection was dropped instead.",
     compact_failed: "The context could not be compacted.",
-    compact_noop: "Nothing to compact yet.",
     delete_failed: "The conversation could not be deleted.",
     model_unavailable: "The model you chose is no longer offered; pick another and try again.",
     protocol_mismatch: "The server speaks a different protocol version; update the page or the app."
@@ -449,12 +471,12 @@ export const zhCN: AssistantLocale = {
   sessionsRetry: "重试",
   sessionsMore: "加载更多",
   sessionRunning: "正在回复",
+  sessionUntitled: "未命名对话",
   deleteSession: "删除对话",
   confirmDelete: "再次点击以删除",
   emptyTitle: "有什么可以帮您？",
   loadingSession: "正在加载对话…",
-  emptyDescription: "可随时提问，执行操作前会先征得您的确认。",
-  composerPlaceholder: "提问，或让助手替您操作",
+  composerPlaceholder: "输入消息",
   composerPlaceholderApproval: "想改动这次操作，直接在这里说",
   composerPlaceholderOff: "助手尚未启用。",
   send: "发送",
@@ -493,6 +515,10 @@ export const zhCN: AssistantLocale = {
     truncated: "回复被截断",
     other: "模型服务请求失败"
   },
+  unsavedTurns: {
+    commit_pending: "本轮回复尚未保存，服务端仍在重试。",
+    commit_failed: "本轮回复未能保存，再次打开对话时可能看不到。"
+  },
   observing: "本对话有一轮回复正在进行，完成后将显示在此处。",
   toolStates: {
     input_streaming: "准备中",
@@ -503,7 +529,7 @@ export const zhCN: AssistantLocale = {
     output_error: "没有成功",
     output_denied: "没有执行",
     output_unknown: "结果未知",
-    interrupted: "未执行"
+    not_executed: "未执行"
   },
   questionAnswered: "已回答",
   unknownOutcome: "可能已经生效，请核对后再决定是否重试。",
@@ -513,12 +539,14 @@ export const zhCN: AssistantLocale = {
   resultSeparator: " · ",
   toolInput: "参数",
   toolOutput: "结果",
+  toolError: "错误",
+  toolClipped: "内容过长，此处仅为部分。",
   interactionWaiting: {
     question: "等您回答",
     approval: "等您确认"
   },
-  approve: "执行",
-  deny: "不执行",
+  approve: "批准",
+  deny: "拒绝",
   questionTitle: "助手需要您确认以下问题",
   questionMultiSelectBadge: "可多选",
   questionOtherOption: "其他（自行输入）",
@@ -537,6 +565,7 @@ export const zhCN: AssistantLocale = {
   compactNow: "立即压缩",
   compactExplanation: "将较早的对话压缩为摘要，以释放上下文空间。压缩后助手仍保留关键结论。",
   compacting: "正在压缩上下文…",
+  compactUnchanged: "暂无可压缩的内容。",
   modelPickerLabel: model => `选择模型（当前：${model}）`,
   modelPickerDefault: "默认",
   modelSwitcherOpen: "更改默认模型…",
@@ -590,14 +619,14 @@ export const zhCN: AssistantLocale = {
     outcome_unknown: "连接中断，结果未知。请重新打开对话核对后，再决定是否重新发送。"
   },
   unknownNotice: code => `回复已中止（${code}）。`,
-  clientNotices: {
+  errors: {
     send_rejected: "消息未能发送。",
     send_never_landed: "消息未送达服务端，已放回输入框。",
     session_load_failed: "对话加载失败。",
     interaction_failed: "回答未能送达，请重试。",
+    interaction_stale: "该卡片已不再等待回答。",
     cancel_failed: "停止请求失败，已改为断开连接。",
     compact_failed: "上下文压缩失败。",
-    compact_noop: "暂无可压缩的内容。",
     delete_failed: "对话删除失败。",
     model_unavailable: "所选模型已不再提供，请重新选择后再试。",
     protocol_mismatch: "服务端的协议版本不同，请刷新页面或更新应用。"

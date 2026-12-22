@@ -89,23 +89,16 @@ describe("Composer", () => {
     await waitFor(() => expect(input()).toHaveValue("first\nsecond\ntyped meanwhile"));
   });
 
-  it("puts a send the client handed back ahead of what was typed since", async () => {
+  it("shows what the client puts back into the draft, ahead of what was typed since", () => {
     const client = fakeClient();
 
     renderWithAssistant(<Composer />, client);
     type("typed meanwhile");
-    act(() => client.setState({
-      handedBack: [
-        {
-          id: "m1",
-          text: "never landed",
-          options: {}
-        }
-      ]
+    act(() => client.setDraft(draft => {
+      return { ...draft, text: `never landed\n${draft.text}` };
     }));
 
-    await waitFor(() => expect(input()).toHaveValue("never landed\ntyped meanwhile"));
-    expect(client.getState().handedBack).toEqual([]);
+    expect(input()).toHaveValue("never landed\ntyped meanwhile");
   });
 
   it("removes a queued message", () => {
@@ -258,13 +251,7 @@ describe("Composer", () => {
         models: [FLASH],
         default_model: FLASH.id
       },
-      handedBack: [
-        {
-          id: "m1",
-          text: "",
-          options: { attachments: [{ media_type: "image/png", data: "iVBORw0KGgo=" }] }
-        }
-      ]
+      draft: { text: "", attachments: [{ media_type: "image/png", data: "iVBORw0KGgo=" }] }
     }, {
       ...STATUS,
       models: [FLASH],
@@ -276,13 +263,49 @@ describe("Composer", () => {
     expect(container.querySelector(".drawboy-chip-image")).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo=");
   });
 
-  it("takes words a host puts in the box, unsent", async () => {
+  it("takes words a host puts in the box, unsent", () => {
     const client = fakeClient();
 
-    client.fillDraft("Add a field to the branch");
+    client.setDraft({ text: "Add a field to the branch", attachments: [] });
     renderWithAssistant(<Composer />, client);
 
-    await waitFor(() => expect(input()).toHaveValue("Add a field to the branch"));
+    expect(input()).toHaveValue("Add a field to the branch");
     expect(client.sent).toEqual([]);
+  });
+
+  it("keeps what is typed though it leaves the page, as a view that closes does", () => {
+    const client = fakeClient();
+    const { unmount } = renderWithAssistant(<Composer />, client);
+
+    type("half a thought");
+    unmount();
+    renderWithAssistant(<Composer />, client);
+
+    expect(input()).toHaveValue("half a thought");
+  });
+
+  it("hands the host's own keys to the host first, and leaves one it took alone", () => {
+    const client = fakeClient();
+
+    renderWithAssistant(
+      <Composer
+        textareaProps={{
+          "aria-label": "Message",
+          onKeyDown: event => {
+            if (event.key === "Enter" && event.currentTarget.value.startsWith("/")) {
+              event.preventDefault();
+            }
+          }
+        }}
+      />,
+      client
+    );
+    type("/notes");
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Enter" });
+    expect(client.sent).toEqual([]);
+
+    type("hello");
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(client.sent).toEqual(["hello"]);
   });
 });

@@ -10,7 +10,7 @@ import { currentModel } from "@coldsmirk/drawboy-core";
 import { Button, Group, Loader, Popover, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
 import { useState } from "react";
 
-import { useAssistant, useAssistantLocale, useAssistantSelector } from "../context";
+import { useAssistant, useAssistantLocale, useAssistantSelector, useTurnOptions } from "../context";
 import { IconCompress } from "../icons";
 
 function formatTokens(count: number): string {
@@ -36,7 +36,19 @@ export function ContextGauge() {
   // this session's manual request (session-keyed gate).
   const folding = useAssistantSelector(state => state.compacting
     || (state.compactingSession !== null && state.compactingSession === state.sessionId));
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const turnOptions = useTurnOptions();
+  const [popover, setPopover] = useState<"closed" | "confirm" | "unchanged">("closed");
+
+  async function compact() {
+    const { sessionId } = client.getState();
+
+    setPopover("closed");
+
+    // Said only of the conversation it was asked for.
+    if (await client.compactSession(turnOptions()) === "unchanged" && client.getState().sessionId === sessionId) {
+      setPopover("unchanged");
+    }
+  }
 
   if (folding) {
     return (
@@ -63,7 +75,7 @@ export function ContextGauge() {
   ) + (interactive ? locale.contextGaugeCompactHint : "");
 
   return (
-    <Popover opened={confirmOpen} position="top" shadow="md" width={240} onChange={setConfirmOpen}>
+    <Popover opened={popover !== "closed"} position="top" shadow="md" width={240} onChange={opened => setPopover(opened ? "confirm" : "closed")}>
       <Popover.Target>
         <Tooltip label={label}>
           <UnstyledButton
@@ -72,7 +84,7 @@ export function ContextGauge() {
             className="drawboy-gauge"
             onClick={() => {
               if (interactive) {
-                setConfirmOpen(open => !open);
+                setPopover(shown => shown === "closed" ? "confirm" : "closed");
               }
             }}
           >
@@ -107,22 +119,25 @@ export function ContextGauge() {
       </Popover.Target>
 
       <Popover.Dropdown>
-        <Stack gap="xs">
-          <Text size="sm">{locale.compactExplanation}</Text>
+        {popover === "unchanged"
+          ? <Text role="status" size="sm">{locale.compactUnchanged}</Text>
+          : (
+              <Stack gap="xs">
+                <Text size="sm">{locale.compactExplanation}</Text>
 
-          <Group justify="flex-end">
-            <Button
-              leftSection={<IconCompress size={14} />}
-              size="xs"
-              onClick={() => {
-                setConfirmOpen(false);
-                void client.compactSession();
-              }}
-            >
-              {locale.compactNow}
-            </Button>
-          </Group>
-        </Stack>
+                <Group justify="flex-end">
+                  <Button
+                    leftSection={<IconCompress size={14} />}
+                    size="xs"
+                    onClick={() => {
+                      void compact();
+                    }}
+                  >
+                    {locale.compactNow}
+                  </Button>
+                </Group>
+              </Stack>
+            )}
       </Popover.Dropdown>
     </Popover>
   );

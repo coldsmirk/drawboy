@@ -1,39 +1,35 @@
 // The composer: one framed vessel — queued messages, attachment chips, the input, and a toolbar
-// (attach / host tools / stop / send). While a reply runs, sending queues the message behind
-// it — but while an approval waits, words sent answer it. Whatever the client hands back — the
-// queue a stop withdrew, a send that never landed, what was queued in a view that was left, words
-// a host put there — goes to the draft, merged AHEAD of anything typed meanwhile. The server's
-// limits (message length, image count and size, an answer's size) and the picked model's image
-// input are checked before anything is sent. Preserves heddle's proven input behaviors:
-// Enter sends with the WebKit-safe IME guard, image-only pastes intercept, and file drags claim
-// the drop (an unclaimed drop would navigate the SPA away).
+// (attach / host tools / stop / send). It is a view of the client's draft: what a stop withdrew, a
+// send that never landed, words a host put there are all in it, and Enter is the client's
+// `submitDraft` — which queues behind a running reply and, while an approval waits, declines it with
+// the words. The server's limits (a message's length, the images' count and size, an answer's size)
+// and whether the model reads images are checked before anything is sent.
 
 import type { ClientLimits } from "@coldsmirk/drawboy-core";
-import type { ChangeEvent, ClipboardEvent, DragEvent, KeyboardEvent, ReactNode } from "react";
+import type { TextareaProps } from "@mantine/core";
+import type { ClipboardEvent, CompositionEvent, KeyboardEvent, ReactNode } from "react";
 
-import type { ImageAttachment } from "../image";
 import type { AssistantLocale } from "../locales";
+import type { ImageIntake } from "./image-intake";
 
-import { answersApproval, attachmentDataUrl, attachmentFromDataUrl, currentModel } from "@coldsmirk/drawboy-core";
+import { attachmentDataUrl, waitingApproval } from "@coldsmirk/drawboy-core";
 import { ActionIcon, CloseButton, Group, Stack, Text, Textarea, Tooltip } from "@mantine/core";
-import { nanoid } from "nanoid";
+import clsx from "clsx";
 import { useEffect, useRef, useState } from "react";
 
+import { answerBytes } from "../answers";
 import { useComposerFocus } from "../composer-focus";
-import { useAssistant, useAssistantLocale, useAssistantSelector, useSend } from "../context";
+import { useAssistant, useAssistantLocale, useAssistantSelector, useSubmitDraft } from "../context";
 import { IconArrowUp, IconClock, IconPhoto, IconStop } from "../icons";
-import {
-  dataUrlBytes,
-  extractImageFiles,
-  fileToImageAttachment,
-  isFileDrag,
-  SUPPORTED_IMAGE_TYPES
-} from "../image";
-import { answerBytes } from "./interaction-cards";
+import { extractImageFiles, isFileDrag, SUPPORTED_IMAGE_TYPES } from "../image";
+import { useImageIntake } from "./image-intake";
 
-interface PendingImage extends ImageAttachment {
-  id: string;
-}
+/**
+ * How soon after a composition ends an Enter is still the one that ended it (ms).
+ */
+const COMPOSITION_GRACE_MS = 100;
+
+export type ComposerPart = "frame" | "hint" | "input" | "queue" | "root" | "toolbar";
 
 export interface ComposerProps {
   /**
@@ -42,25 +38,22 @@ export interface ComposerProps {
    */
   placeholder?: string;
   /**
-   * Extra toolbar content (the context gauge, the model chip, a context toggle).
+   * What stands in the toolbar beside the image button (the model picker, the context gauge, a
+   * control of the host's).
    */
   toolbar?: ReactNode;
-}
-
-function megabytes(bytes: number): string {
-  return (bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "");
-}
-
-function withIds(dataUrls: string[]): PendingImage[] {
-  return dataUrls.map(dataUrl => {
-    return { dataUrl, id: nanoid() };
-  });
+  /**
+   * The input's own props. A handler of the host's runs first, and one that prevents the event's
+   * default keeps the composer's from running (a menu that takes Enter).
+   */
+  textareaProps?: Omit<TextareaProps, "classNames" | "defaultValue" | "disabled" | "onChange" | "placeholder" | "ref" | "value">;
+  classNames?: Partial<Record<ComposerPart, string>>;
 }
 
 // What the server would refuse the words for: too long for a message, or for the answer they are.
 function excess(text: string, answers: boolean, limits: ClientLimits, locale: AssistantLocale): string | null {
   if (answers) {
-    const bytes = answerBytes({ approved: false, words: text });
+    const bytes = answerBytes({ approved: false, reason: text });
 
     return bytes > limits.max_answer_bytes ? locale.denialTooLong(bytes, limits.max_answer_bytes) : null;
   }
@@ -70,357 +63,376 @@ function excess(text: string, answers: boolean, limits: ClientLimits, locale: As
   return length > limits.max_message_chars ? locale.composerHints.messageTooLong(length, limits.max_message_chars) : null;
 }
 
-export function Composer({ placeholder, toolbar }: ComposerProps) {
-  const client = useAssistant();
-  const send = useSend();
+interface Submission {
+  /**
+   * The words would answer the approval that waits.
+   */
+  answers: boolean;
+  empty: boolean;
+  possible: boolean;
+  /**
+   * Why the draft cannot go as it stands.
+   */
+  obstacle: string | null;
+}
+
+// What Enter would do with the draft as it stands.
+function useSubmission(vision: boolean): Submission {
   const locale = useAssistantLocale();
-  const status = useAssistantSelector(state => state.status);
-  const loadingSession = useAssistantSelector(state => state.loadingSession);
-  // This session's manual compaction holds its server-side turn lease for the whole round trip
-  // (session-keyed, so it survives view switches) — a send during it would be refused.
-  const compactionHoldsLease = useAssistantSelector(state => state.compactingSession !== null && state.compactingSession === state.sessionId);
-  const cancelling = useAssistantSelector(state => state.cancelling);
-  const approvalWaits = useAssistantSelector(answersApproval);
+  const draft = useAssistantSelector(state => state.draft);
+  const limits = useAssistantSelector(state => state.assistant?.limits ?? null);
+  const approvalWaits = useAssistantSelector(state => waitingApproval(state) !== null);
+  // The view cannot send: the assistant is off, a conversation is loading into it, or a fold holds
+  // the one it shows.
+  const held = useAssistantSelector(state => state.assistant?.enabled === false
+    || state.loadingSession
+    || (state.compactingSession !== null && state.compactingSession === state.sessionId));
+  const text = draft.text.trim();
+  const images = draft.attachments.length > 0;
+  // Images cannot go with the words of a denial: a message with any waits for the turn to end.
+  const answers = approvalWaits && !images;
+  const tooLong = limits === null ? null : excess(text, answers, limits, locale);
+  // Images the model cannot read (it was picked after they were attached, or they came back from a
+  // send) wait until they are removed, or a model that reads them is picked.
+  const obstacle = tooLong ?? (images && !vision ? locale.composerHints.imagesUnsupported : null);
+  const empty = text === "" && !images;
+
+  return {
+    answers,
+    empty,
+    possible: !held && !empty && obstacle === null,
+    obstacle
+  };
+}
+
+function Queue({ className }: { className: string | undefined }) {
+  const client = useAssistant();
+  const locale = useAssistantLocale();
   const queue = useAssistantSelector(state => state.queue);
-  const handedBack = useAssistantSelector(state => state.handedBack);
-  const vision = useAssistantSelector(state => currentModel(state)?.vision ?? false);
+
+  return queue.length === 0
+    ? null
+    : (
+        <Stack className={clsx("drawboy-queue", className)} gap={2}>
+          {queue.map(message => (
+            <Group key={message.id} className="drawboy-queued" gap={6} wrap="nowrap">
+              <IconClock className="drawboy-shrink0 drawboy-tone-muted" size={13} />
+
+              <Text c="dimmed" className="drawboy-queued-text" size="xs">
+                {message.text === "" ? locale.queuedLabel : message.text}
+              </Text>
+
+              <CloseButton aria-label={locale.removeQueued} size="xs" onClick={() => client.dequeue(message.id)} />
+            </Group>
+          ))}
+        </Stack>
+      );
+}
+
+function DraftImages() {
+  const client = useAssistant();
+  const locale = useAssistantLocale();
+  const attachments = useAssistantSelector(state => state.draft.attachments);
+
+  return attachments.length === 0
+    ? null
+    : (
+        <Group className="drawboy-composer-chips" gap="xs">
+          {attachments.map((attachment, index) => (
+            <div key={index} className="drawboy-chip">
+              <img alt="" className="drawboy-chip-image" src={attachmentDataUrl(attachment)} />
+
+              <CloseButton
+                aria-label={locale.removeImage}
+                className="drawboy-chip-remove"
+                size="xs"
+                onClick={() => client.setDraft(draft => {
+                  return { ...draft, attachments: draft.attachments.filter(each => each !== attachment) };
+                })}
+              />
+            </div>
+          ))}
+        </Group>
+      );
+}
+
+function AttachButton({ intake }: { intake: ImageIntake }) {
+  const locale = useAssistantLocale();
+  const picker = useRef<HTMLInputElement>(null);
+
+  return (
+    <>
+      <input
+        ref={picker}
+        hidden
+        multiple
+        accept={SUPPORTED_IMAGE_TYPES.join(",")}
+        type="file"
+        onChange={event => {
+          const files = [...event.currentTarget.files ?? []];
+
+          event.currentTarget.value = "";
+          void intake.add(files);
+        }}
+      />
+
+      {intake.vision
+        ? (
+            <Tooltip label={locale.attachImage}>
+              <ActionIcon aria-label={locale.attachImage} size="sm" variant="subtle" onClick={() => picker.current?.click()}>
+                <IconPhoto size={16} />
+              </ActionIcon>
+            </Tooltip>
+          )
+        : null}
+    </>
+  );
+}
+
+function SendButtons({ submission, onSend }: { submission: Submission; onSend: () => void }) {
+  const client = useAssistant();
+  const locale = useAssistantLocale();
+  const live = useAssistantSelector(state => state.status !== "idle");
+  const cancelling = useAssistantSelector(state => state.cancelling);
+  const sendLabel = submission.answers ? locale.sendAnswer : live ? locale.queueSend : locale.send;
+
+  return (
+    <Group gap={6} wrap="nowrap">
+      {live
+        ? (
+            <Tooltip label={cancelling ? locale.stopping : locale.stop}>
+              <ActionIcon
+                aria-label={locale.stop}
+                className="drawboy-stop"
+                loading={cancelling}
+                radius="md"
+                size={32}
+                variant="transparent"
+                onClick={() => {
+                  void client.cancel();
+                }}
+              >
+                <IconStop size={14} />
+              </ActionIcon>
+            </Tooltip>
+          )
+        : null}
+
+      {!live || !submission.empty
+        ? (
+            <Tooltip label={sendLabel}>
+              <ActionIcon
+                aria-label={sendLabel}
+                disabled={!submission.possible}
+                radius="md"
+                size={32}
+                variant="filled"
+                onClick={onSend}
+              >
+                <IconArrowUp size={18} />
+              </ActionIcon>
+            </Tooltip>
+          )
+        : null}
+    </Group>
+  );
+}
+
+interface InputProps extends Pick<ComposerProps, "placeholder" | "textareaProps"> {
+  className: string | undefined;
+  answers: boolean;
+  intake: ImageIntake;
+  onSend: () => void;
+}
+
+function Input({
+  placeholder,
+  textareaProps,
+  className,
+  answers,
+  intake,
+  onSend
+}: InputProps) {
+  const client = useAssistant();
+  const locale = useAssistantLocale();
+  const composerFocus = useComposerFocus();
+  const text = useAssistantSelector(state => state.draft.text);
   // The server said the assistant is off: nothing sent now would be answered.
   const off = useAssistantSelector(state => state.assistant?.enabled === false);
-  const limits = useAssistantSelector(state => state.assistant?.limits ?? null);
-  const composerFocus = useComposerFocus();
-  const [draft, setDraft] = useState("");
-  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
-  // The images as of the latest change. Intake awaits encoding, so two intakes can overlap, and
-  // each must count what the other added — render state lags; this never does.
-  const images = useRef<PendingImage[]>([]);
-  const [dragDepth, setDragDepth] = useState(0);
-  const [hint, setHint] = useState<string | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
   // WebKit fires `compositionend` BEFORE the confirming keydown, so `isComposing` alone misses
   // it: an Enter arriving right after a composition ended is the IME confirm, not a send.
-  const compositionEndedAt = useRef(0);
+  const compositionEndedAt = useRef(-COMPOSITION_GRACE_MS);
 
   useEffect(() => composerFocus.stand(() => textarea.current?.focus()), [composerFocus]);
 
-  const live = status !== "idle";
-  const text = draft.trim();
-  // Images cannot go with the words of a denial: a message with any waits for the turn to end.
-  const answers = approvalWaits && pendingImages.length === 0;
-  const tooLong = limits === null ? null : excess(text, answers, limits, locale);
-  const empty = text === "" && pendingImages.length === 0;
-  // Images the picked model cannot read (it was picked after they were attached, or they came
-  // back from a send): the send waits until they are removed or a model that reads them is picked.
-  const imagesRefused = pendingImages.length > 0 && !vision;
-  const canSend = !off && !empty && tooLong === null && !imagesRefused && !loadingSession && !compactionHoldsLease;
-
-  function changeImages(change: (current: PendingImage[]) => PendingImage[]) {
-    images.current = change(images.current);
-    setPendingImages(images.current);
-  }
-
-  // What the client hands back returns to the draft as ONE unit, AHEAD of anything typed or
-  // attached meanwhile — an either-or would silently drop it under a newer draft, or pair its
-  // images with unrelated text.
-  useEffect(() => {
-    if (handedBack.length === 0) {
-      return;
-    }
-
-    const messages = client.takeHandedBack();
-    const restoredText = messages.map(message => message.text).filter(message => message !== "").join("\n");
-    const restoredImages = withIds(messages.flatMap(message => (message.options.attachments ?? []).map(attachment => attachmentDataUrl(attachment))));
-
-    if (restoredText !== "") {
-      setDraft(current => current === "" ? restoredText : `${restoredText}\n${current}`);
-    }
-
-    if (restoredImages.length > 0) {
-      images.current = [...restoredImages, ...images.current];
-      setPendingImages(images.current);
-    }
-  }, [handedBack, client]);
-
-  async function addImageFiles(files: File[]) {
-    if (files.length === 0) {
-      return;
-    }
-
-    if (!vision) {
-      setHint(locale.composerHints.imagesUnsupported);
-
-      return;
-    }
-
-    const settled = await Promise.allSettled(files.map(file => fileToImageAttachment(file)));
-    const encoded = settled
-      .filter((result): result is PromiseFulfilledResult<ImageAttachment> => result.status === "fulfilled")
-      .map(result => result.value);
-    const maxBytes = limits?.max_attachment_bytes ?? Infinity;
-    const fitting = encoded.filter(image => dataUrlBytes(image.dataUrl) <= maxBytes);
-    const room = Math.max(0, (limits?.max_attachments ?? Infinity) - images.current.length);
-    const accepted = fitting.slice(0, room);
-
-    if (encoded.length < files.length) {
-      setHint(locale.composerHints.imageUnreadable);
-    } else if (fitting.length < encoded.length && limits !== null) {
-      setHint(locale.composerHints.imageTooLarge(megabytes(limits.max_attachment_bytes)));
-    } else if (accepted.length < fitting.length && limits !== null) {
-      setHint(locale.composerHints.tooManyImages(limits.max_attachments));
-    }
-
-    changeImages(current => [...current, ...withIds(accepted.map(image => image.dataUrl))]);
-  }
-
-  function submit(submitted: string, submittedImages: PendingImage[]) {
-    const attachments = submittedImages
-      .map(image => attachmentFromDataUrl(image.dataUrl))
-      .filter(attachment => attachment !== null);
-
-    // A send that never lands is handed back.
-    void send(submitted, { attachments });
-  }
-
-  function handleSend() {
-    // Guard before clearing: a draft must never be swallowed while a send cannot start.
-    if (!canSend) {
-      return;
-    }
-
-    const sent = images.current;
-
-    setDraft("");
-    changeImages(() => []);
-    setHint(null);
-    submit(text, sent);
-  }
-
-  function stop() {
-    // The messages queued behind the reply are handed back.
-    void client.cancel();
+  function handleCompositionEnd(event: CompositionEvent<HTMLTextAreaElement>) {
+    compositionEndedAt.current = event.timeStamp;
+    textareaProps?.onCompositionEnd?.(event);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    // Enter sends; Shift+Enter breaks the line. IME composing never sends: Chromium reports
-    // `isComposing` on the confirm keydown; WebKit ends the composition first, so a just-ended
-    // composition (≤100ms) also swallows the Enter.
-    if (event.key !== "Enter" || event.shiftKey) {
-      return;
-    }
+    textareaProps?.onKeyDown?.(event);
 
-    if (event.nativeEvent.isComposing || event.timeStamp - compositionEndedAt.current < 100) {
+    // Enter sends; Shift+Enter breaks the line, and one that confirms a composition does neither.
+    const confirms = event.nativeEvent.isComposing || event.timeStamp - compositionEndedAt.current < COMPOSITION_GRACE_MS;
+
+    if (event.defaultPrevented || event.key !== "Enter" || event.shiftKey || confirms) {
       return;
     }
 
     event.preventDefault();
-    handleSend();
+    onSend();
   }
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    textareaProps?.onPaste?.(event);
+
     const files = extractImageFiles(event.clipboardData);
 
     // Only intercept image-only pastes; mixed text falls through to the normal paste.
-    if (files.length > 0 && !event.clipboardData.getData("text")) {
+    if (!event.defaultPrevented && files.length > 0 && !event.clipboardData.getData("text")) {
       event.preventDefault();
-      void addImageFiles(files);
+      void intake.add(files);
     }
   }
 
-  function handleFilePick(event: ChangeEvent<HTMLInputElement>) {
-    const files = [...event.currentTarget.files ?? []];
+  const invitation = answers ? locale.composerPlaceholderApproval : placeholder ?? locale.composerPlaceholder;
 
-    event.currentTarget.value = "";
-    void addImageFiles(files);
-  }
+  return (
+    <Textarea
+      autosize
+      maxRows={6}
+      minRows={1}
+      variant="unstyled"
+      {...textareaProps}
+      ref={textarea}
+      classNames={{ input: clsx("drawboy-composer-input", className) }}
+      disabled={off}
+      placeholder={off ? locale.composerPlaceholderOff : invitation}
+      value={text}
+      onChange={event => {
+        const { value } = event.currentTarget;
 
-  function handleDrop(event: DragEvent<HTMLDivElement>) {
-    // Always claim the drop: dragOver accepted the file drag, so an unclaimed drop would make
-    // the browser NAVIGATE to the dropped file — unmounting the SPA and every unsaved edit.
-    event.preventDefault();
-    setDragDepth(0);
-    void addImageFiles(extractImageFiles(event.dataTransfer));
-  }
+        intake.dismissRefusal();
+        client.setDraft(draft => {
+          return { ...draft, text: value };
+        });
+      }}
+      onCompositionEnd={handleCompositionEnd}
+      onKeyDown={handleKeyDown}
+      onPaste={handlePaste}
+    />
+  );
+}
 
-  const note = tooLong ?? (imagesRefused ? locale.composerHints.imagesUnsupported : hint);
-  const sendLabel = answers ? locale.sendAnswer : live ? locale.queueSend : locale.send;
+// The composer's whole area takes the files dropped on it. A drop is always claimed: dragging over
+// it accepted the files, and one nobody claims has the browser NAVIGATE to the file — unmounting the
+// application and every unsaved edit in it.
+function DropZone({
+  intake,
+  className,
+  children
+}: { intake: ImageIntake; className: string | undefined; children: ReactNode }) {
+  const locale = useAssistantLocale();
+  const [depth, setDepth] = useState(0);
 
   return (
     <div
-      className="drawboy-composer-zone"
+      className={clsx("drawboy-composer-zone", className)}
       onDragEnter={event => {
         if (!isFileDrag(event.dataTransfer)) {
           return;
         }
 
         event.preventDefault();
-        setDragDepth(depth => depth + 1);
+        setDepth(current => current + 1);
       }}
-      onDragLeave={() => setDragDepth(depth => Math.max(0, depth - 1))}
+      onDragLeave={() => setDepth(current => Math.max(0, current - 1))}
       onDragOver={event => {
         if (isFileDrag(event.dataTransfer)) {
           event.preventDefault();
         }
       }}
-      onDrop={handleDrop}
+      onDrop={event => {
+        event.preventDefault();
+        setDepth(0);
+        void intake.add(extractImageFiles(event.dataTransfer));
+      }}
     >
-      {dragDepth > 0
+      {depth > 0
         ? (
             <div className="drawboy-drop-veil">
               <Group gap="xs">
                 <IconPhoto size={20} />
 
                 <Text fw={500} size="sm">
-                  {vision ? locale.attachImage : locale.composerHints.imagesUnsupported}
+                  {intake.vision ? locale.attachImage : locale.composerHints.imagesUnsupported}
                 </Text>
               </Group>
             </div>
           )
         : null}
 
+      {children}
+    </div>
+  );
+}
+
+export function Composer({
+  placeholder,
+  toolbar,
+  textareaProps,
+  classNames
+}: ComposerProps) {
+  const submitDraft = useSubmitDraft();
+  const intake = useImageIntake();
+  const submission = useSubmission(intake.vision);
+  const hint = submission.obstacle ?? intake.refusal;
+
+  function send() {
+    if (!submission.possible) {
+      return;
+    }
+
+    intake.dismissRefusal();
+    void submitDraft();
+  }
+
+  return (
+    <DropZone className={classNames?.root} intake={intake}>
       <Stack className="drawboy-composer" gap={4}>
-        <div className="drawboy-composer-frame">
-          {queue.length > 0
-            ? (
-                <Stack className="drawboy-queue" gap={2}>
-                  {queue.map(message => (
-                    <Group key={message.id} className="drawboy-queued" gap={6} wrap="nowrap">
-                      <IconClock className="drawboy-shrink0 drawboy-tone-muted" size={13} />
+        <div className={clsx("drawboy-composer-frame", classNames?.frame)}>
+          <Queue className={classNames?.queue} />
+          <DraftImages />
 
-                      <Text c="dimmed" className="drawboy-queued-text" size="xs">
-                        {message.text === "" ? locale.queuedLabel : message.text}
-                      </Text>
-
-                      <CloseButton
-                        aria-label={locale.removeQueued}
-                        size="xs"
-                        onClick={() => client.dequeue(message.id)}
-                      />
-                    </Group>
-                  ))}
-                </Stack>
-              )
-            : null}
-
-          {pendingImages.length > 0
-            ? (
-                <Group className="drawboy-composer-chips" gap="xs">
-                  {pendingImages.map(image => (
-                    <div key={image.id} className="drawboy-chip">
-                      <img alt="" className="drawboy-chip-image" src={image.dataUrl} />
-
-                      <CloseButton
-                        aria-label={locale.removeImage}
-                        className="drawboy-chip-remove"
-                        size="xs"
-                        onClick={() => changeImages(current => current.filter(entry => entry.id !== image.id))}
-                      />
-                    </div>
-                  ))}
-                </Group>
-              )
-            : null}
-
-          <input
-            ref={fileInput}
-            hidden
-            multiple
-            accept={SUPPORTED_IMAGE_TYPES.join(",")}
-            type="file"
-            onChange={handleFilePick}
+          <Input
+            answers={submission.answers}
+            className={classNames?.input}
+            intake={intake}
+            placeholder={placeholder}
+            textareaProps={textareaProps}
+            onSend={send}
           />
 
-          <Textarea
-            ref={textarea}
-            autosize
-            classNames={{ input: "drawboy-composer-input" }}
-            disabled={off}
-            maxRows={6}
-            minRows={1}
-            value={draft}
-            variant="unstyled"
-            placeholder={off
-              ? locale.composerPlaceholderOff
-              : answers
-                ? locale.composerPlaceholderApproval
-                : placeholder ?? locale.composerPlaceholder}
-            onChange={event => {
-              setDraft(event.currentTarget.value);
-              setHint(null);
-            }}
-            onCompositionEnd={event => {
-              compositionEndedAt.current = event.timeStamp;
-            }}
-            onKeyDown={handleKeyDown}
-            onPaste={handlePaste}
-          />
-
-          <Group className="drawboy-composer-toolbar" gap={6} justify="space-between" wrap="nowrap">
+          <Group className={clsx("drawboy-composer-toolbar", classNames?.toolbar)} gap={6} justify="space-between" wrap="nowrap">
             <Group className="drawboy-composer-tools" gap={6} wrap="nowrap">
-              {vision
-                ? (
-                    <Tooltip label={locale.attachImage}>
-                      <ActionIcon
-                        aria-label={locale.attachImage}
-                        size="sm"
-                        variant="subtle"
-                        onClick={() => fileInput.current?.click()}
-                      >
-                        <IconPhoto size={16} />
-                      </ActionIcon>
-                    </Tooltip>
-                  )
-                : null}
-
+              <AttachButton intake={intake} />
               {toolbar}
             </Group>
 
-            <Group gap={6} wrap="nowrap">
-              {live
-                ? (
-                    <Tooltip label={cancelling ? locale.stopping : locale.stop}>
-                      <ActionIcon
-                        aria-label={locale.stop}
-                        className="drawboy-stop"
-                        loading={cancelling}
-                        radius="md"
-                        size={32}
-                        variant="transparent"
-                        onClick={stop}
-                      >
-                        <IconStop size={14} />
-                      </ActionIcon>
-                    </Tooltip>
-                  )
-                : null}
-
-              {!live || !empty
-                ? (
-                    <Tooltip label={sendLabel}>
-                      <ActionIcon
-                        aria-label={sendLabel}
-                        disabled={!canSend}
-                        radius="md"
-                        size={32}
-                        variant="filled"
-                        onClick={handleSend}
-                      >
-                        <IconArrowUp size={18} />
-                      </ActionIcon>
-                    </Tooltip>
-                  )
-                : null}
-            </Group>
+            <SendButtons submission={submission} onSend={send} />
           </Group>
         </div>
 
-        {note === null
+        {hint === null
           ? null
           : (
-              <Text c="dimmed" className="drawboy-composer-hint" role="status" size="xs">
-                {note}
+              <Text c="dimmed" className={clsx("drawboy-composer-hint", classNames?.hint)} role="status" size="xs">
+                {hint}
               </Text>
             )}
       </Stack>
-    </div>
+    </DropZone>
   );
 }

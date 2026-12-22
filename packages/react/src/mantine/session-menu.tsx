@@ -63,8 +63,8 @@ export function SessionMenu() {
     }
 
     setArmed(null);
-    void client.deleteSession(id).then(deleted => {
-      if (deleted) {
+    void client.deleteSession(id).then(outcome => {
+      if (outcome === "deleted") {
         setPage(current => current && { ...current, sessions: current.sessions.filter(session => session.id !== id) });
       }
     });
@@ -163,7 +163,7 @@ export function SessionMenu() {
                       >
                         <Group gap={6} wrap="nowrap">
                           <Text className="drawboy-truncate" size="sm">
-                            {session.title}
+                            {session.title ?? locale.sessionUntitled}
                           </Text>
 
                           {session.turn_active

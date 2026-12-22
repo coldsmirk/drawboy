@@ -64,7 +64,7 @@ export function useComposerFocus(): ComposerFocus {
 }
 
 /**
- * Puts the cursor in the composer's box — as a host does beside `client.fillDraft`, or where the
+ * Puts the cursor in the composer's box — as a host does beside `client.setDraft`, or where the
  * user asks for the assistant. Asked before the composer is mounted, it is done once it is.
  */
 export function useFocusComposer(): () => void {

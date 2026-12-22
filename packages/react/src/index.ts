@@ -1,23 +1,19 @@
 // What a host needs that draws with a component library of its own, or with none: the provider and
-// its hooks, the types of what it is given, the images, the words. `./mantine` is the kit.
+// its hooks, what a host says of its tools and how it is resolved, how a message stands in the
+// transcript, the card that waits, and the words. `./mantine` is the kit.
 
+export type { AnsweredQuestion } from "./answers";
+export { answerBytes, answeredQuestions, denialReason } from "./answers";
 export { useFocusComposer } from "./composer-focus";
 export type {
   AssistantProviderProps,
   AssistantUiConfig,
-  DataPartView,
   DataRenderer,
   FenceProps,
   FenceRenderer,
-  InteractionCardProps,
-  InteractionRenderer,
   MarkdownMath,
   MarkdownOptions,
-  PluggableList,
-  ToolFace,
-  ToolPartView,
-  ToolPhrase,
-  ToolRenderer
+  PluggableList
 } from "./context";
 export {
   AssistantProvider,
@@ -26,11 +22,22 @@ export {
   useAssistantSelector,
   useAssistantState,
   useAssistantUi,
-  useSend
+  useSend,
+  useSubmitDraft,
+  useTurnOptions
 } from "./context";
-export type { ImageAttachment } from "./image";
+export type {
+  Said,
+  ToolCallProps,
+  ToolCardProps,
+  ToolDisplay,
+  ToolFace,
+  ToolFaces,
+  WaitingCard
+} from "./faces";
+export { displayOf, faceMember } from "./faces";
 export {
-  dataUrlBytes,
+  attachmentBytes,
   extractImageFiles,
   fileToImageAttachment,
   isFileDrag,
@@ -40,4 +47,10 @@ export {
 export type { AssistantLocale } from "./locales";
 export { en, locales, zhCN } from "./locales";
 export { messageText } from "./message-text";
-export { useViewState, ViewStateScope } from "./view-state";
+export type { ToolPhraseProps } from "./tool-words";
+export { ToolIcon, ToolOutcome, ToolPhrase, ToolSaid, ToolSubject, useToolLabel } from "./tool-words";
+export type { ActivityStep, ReasoningPart, TranscriptBlock, TranscriptFaces } from "./transcript-blocks";
+export { transcriptBlocks, underWay, worksUnseen } from "./transcript-blocks";
+export { useViewState, ViewStateRoot, ViewStateScope } from "./view-state";
+export { useWaitingCard } from "./waiting-card";
+export { errorWords, turnEndWords } from "./words";

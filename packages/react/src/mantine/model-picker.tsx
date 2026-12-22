@@ -1,6 +1,6 @@
 // The composer-side model control: names the model the next message goes to. With more than one
 // model on offer it opens a menu to pick another — the view's pick, which every later send goes
-// to — and an operator's panel adds an entry opening the default-model switcher.
+// to — and an operator's adds an entry opening the default-model switcher.
 
 import type { ModelChoice } from "@coldsmirk/drawboy-core";
 
@@ -13,7 +13,7 @@ import { IconCheck, IconChevronDown, IconCpu } from "../icons";
 
 export interface ModelPickerProps {
   /**
-   * An operator's panel: opens the switcher for the deployment's default model.
+   * For an operator: opens the switcher for the deployment's default model.
    */
   onSwitchDefault?: () => void;
 }
@@ -35,6 +35,9 @@ export function ModelPicker({ onSwitchDefault }: ModelPickerProps) {
   if (current === null) {
     return null;
   }
+
+  // Two providers may offer one model: then each says whose it is.
+  const severalProviders = models.some(choice => choice.provider !== current.provider);
 
   const face = (
     <>
@@ -88,13 +91,13 @@ export function ModelPicker({ onSwitchDefault }: ModelPickerProps) {
                 {choice.label}
               </Text>
 
-              {choice.label === choice.model
-                ? null
-                : (
-                    <Text c="dimmed" className="drawboy-mono drawboy-truncate" size="xs">
-                      {choice.model}
+              {severalProviders
+                ? (
+                    <Text c="dimmed" className="drawboy-truncate" size="xs">
+                      {choice.provider_label}
                     </Text>
-                  )}
+                  )
+                : null}
             </Menu.RadioItem>
           ))}
         </Menu.RadioGroup>

@@ -2,7 +2,7 @@
 // — observed, since the transcript grows, scrolls, hides and shows again without a word to it — and
 // how one that appears is brought to its top.
 
-import type { AssistantClientState, InteractionKind } from "@coldsmirk/drawboy-core";
+import type { AssistantClientState, Interaction } from "@coldsmirk/drawboy-core";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import type { RefObject } from "react";
 
@@ -45,7 +45,7 @@ export function waitingAt({ messages, pendingInteraction }: AssistantClientState
   }
 
   const at = messages.findLastIndex(message => message.role === "assistant"
-    && message.parts.some(part => part.type === "tool" && part.tool_call_id === pendingInteraction.toolCallId));
+    && message.parts.some(part => part.type === "tool" && part.tool_call_id === pendingInteraction.tool_call_id));
 
   return at === -1 ? null : at;
 }
@@ -75,7 +75,7 @@ function useOnView(viewport: RefObject<HTMLElement | null>, card: HTMLElement | 
 }
 
 export interface WaitingCardView {
-  kind: InteractionKind | null;
+  kind: Interaction["kind"] | null;
   /**
    * The card waits where the reader does not see it.
    */
@@ -92,12 +92,12 @@ export interface WaitingCardView {
  * from its top: one taller than the viewport, which following would show the end of, is brought to
  * it — again each frame while the messages around it are still being measured.
  */
-export function useWaitingCard(
+export function useWaitingCardView(
   viewport: RefObject<HTMLElement | null>,
   virtualizer: Virtualizer<HTMLDivElement, HTMLDivElement>,
   following: RefObject<boolean>
 ): WaitingCardView {
-  const kind = useAssistantSelector(state => state.pendingInteraction?.kind ?? null);
+  const kind = useAssistantSelector(state => state.pendingInteraction?.interaction.kind ?? null);
   const [card, setCard] = useState<HTMLElement | null>(null);
   const onView = useOnView(viewport, card);
 

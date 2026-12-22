@@ -1,15 +1,16 @@
-// How an assistant message's parts stand in the transcript. A run of calls that ask nothing of the
-// user, with the reasoning between them, is one block — the activity line; everything the user
-// reads or answers — prose, a call that asked, what a host draws, why the turn stopped — is a block
-// of its own, and ends the run before it. What draws nothing (a round's boundary, blank prose, data
-// nobody renders) is no block and ends nothing, and a call waiting its turn behind another is none
-// yet: calls run in order.
+// How an assistant message's parts stand in the transcript. A run of calls folded together, with
+// the reasoning between them, is one block — the activity; everything that stands by itself —
+// prose, a call in a line of its own, what a host draws, why the turn stopped — is a block too, and
+// ends the run before it. What draws nothing (a round's boundary, blank prose, a call or a reasoning
+// the host hides, data nobody renders) is no block and ends nothing, and a call waiting its turn
+// behind another is none yet: calls run in order.
 
-import type { AssistantPart, ToolState } from "@coldsmirk/drawboy-core";
+import type { AssistantPart, ToolPart, ToolState } from "@coldsmirk/drawboy-core";
 
 import type { AssistantUiConfig } from "./context";
 
-export type ToolPart = Extract<AssistantPart, { type: "tool" }>;
+import { displayOf } from "./faces";
+
 export type ReasoningPart = Extract<AssistantPart, { type: "reasoning" }>;
 
 /**
@@ -28,9 +29,9 @@ export type TranscriptBlock
     | { kind: "activity"; key: string; steps: ActivityStep[] };
 
 /**
- * What decides whether a part is drawn in a place of its own.
+ * What decides where a part stands: the provider's configuration has it.
  */
-export type BlockFaces = Pick<AssistantUiConfig, "dataRenderers" | "tools">;
+export type TranscriptFaces = Pick<AssistantUiConfig, "dataRenderers" | "defaultTool" | "showReasoning" | "tools">;
 
 const UNDER_WAY: ReadonlySet<ToolState> = new Set(["input_streaming", "input_available", "approval_requested", "approval_responded"]);
 
@@ -58,32 +59,42 @@ function partKeys(parts: AssistantPart[]): string[] {
   });
 }
 
-function drawsNothing(part: AssistantPart, { dataRenderers }: BlockFaces): boolean {
+function drawsNothing(part: AssistantPart, faces: TranscriptFaces): boolean {
   switch (part.type) {
     case "step_start": {
       return true;
     }
 
     case "data": {
-      return part.data_type !== "sources" && dataRenderers[part.data_type] === undefined;
+      return part.data_type !== "sources" && faces.dataRenderers[part.data_type] === undefined;
+    }
+
+    case "tool": {
+      return displayOf(part, faces) === "hidden";
+    }
+
+    case "reasoning": {
+      return !faces.showReasoning || part.text.trim() === "";
+    }
+
+    case "text": {
+      return part.text.trim() === "";
     }
 
     default: {
-      // Prose and reasoning, blank until their first words.
-      return "text" in part && part.text.trim() === "";
+      return false;
     }
   }
 }
 
-function isStep(part: AssistantPart, { tools }: BlockFaces): part is ToolPart | ReasoningPart {
-  return part.type === "reasoning"
-    || (part.type === "tool" && part.asked === undefined && tools[part.name]?.render === undefined);
+function isStep(part: AssistantPart, faces: TranscriptFaces): part is ToolPart | ReasoningPart {
+  return part.type === "reasoning" || (part.type === "tool" && displayOf(part, faces) === "grouped");
 }
 
 /**
  * The blocks a message's parts draw, in order.
  */
-export function blocksOf(parts: AssistantPart[], faces: BlockFaces): TranscriptBlock[] {
+export function transcriptBlocks(parts: AssistantPart[], faces: TranscriptFaces): TranscriptBlock[] {
   const keys = partKeys(parts);
   const blocks: TranscriptBlock[] = [];
   let run: ActivityStep[] = [];
@@ -109,16 +120,16 @@ export function blocksOf(parts: AssistantPart[], faces: BlockFaces): TranscriptB
   }
 
   for (const [index, part] of parts.entries()) {
-    if (drawsNothing(part, faces)) {
-      continue;
-    }
-
     if (part.type === "tool" && underWay(part.state)) {
       if (running) {
         continue;
       }
 
       running = true;
+    }
+
+    if (drawsNothing(part, faces)) {
+      continue;
     }
 
     const step = { key: keys[index]!, part };
@@ -134,4 +145,36 @@ export function blocksOf(parts: AssistantPart[], faces: BlockFaces): TranscriptB
   endRun();
 
   return blocks;
+}
+
+/**
+ * Whether a reply being written is at something none of its blocks shows: nothing drawn yet, a
+ * round just opened, or a call or a reasoning the host hides. The view then says that it works, and
+ * not at what. The activity it ends on, and a call under way in a line of its own, say so
+ * themselves.
+ */
+export function worksUnseen(parts: AssistantPart[], faces: TranscriptFaces): boolean {
+  const last = transcriptBlocks(parts, faces).at(-1);
+
+  if (last === undefined) {
+    return true;
+  }
+
+  if (last.kind === "activity") {
+    return false;
+  }
+
+  switch (last.part.type) {
+    case "tool": {
+      return !underWay(last.part.state);
+    }
+
+    case "data": {
+      return true;
+    }
+
+    default: {
+      return last.part !== parts.at(-1);
+    }
+  }
 }

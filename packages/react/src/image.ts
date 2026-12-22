@@ -2,6 +2,8 @@
 // before base64-encoding (the server's per-image ceiling, `limits.max_attachment_bytes`, is for
 // clients that don't).
 
+import type { ChatAttachment } from "@coldsmirk/drawboy-core";
+
 import { attachmentFromDataUrl } from "@coldsmirk/drawboy-core";
 
 export const SUPPORTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -10,13 +12,6 @@ export const SUPPORTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "
  * The longest edge an attachment keeps; matches common provider guidance (~1.5k px).
  */
 const MAX_EDGE = 1568;
-
-export interface ImageAttachment {
-  /**
-   * The (possibly downscaled) image as a data URL: what the draft draws, and what is sent.
-   */
-  dataUrl: string;
-}
 
 export function isSupportedImage(file: File): boolean {
   return SUPPORTED_IMAGE_TYPES.includes(file.type);
@@ -56,18 +51,9 @@ function readAsDataUrl(file: File): Promise<string> {
   });
 }
 
-/**
- * Encode one file for sending, downscaling anything whose longest edge exceeds the cap. GIFs
- * pass through untouched (re-encoding drops animation).
- */
-export async function fileToImageAttachment(file: File): Promise<ImageAttachment> {
-  const original = await readAsDataUrl(file);
-
-  if (file.type === "image/gif") {
-    return { dataUrl: original };
-  }
-
-  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+// Decoded by the browser: a file that only names itself an image fails here.
+function decoded(dataUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
     const element = new Image();
 
     element.addEventListener("load", () => {
@@ -78,39 +64,51 @@ export async function fileToImageAttachment(file: File): Promise<ImageAttachment
       reject(new Error("failed to decode image"));
     });
 
-    element.src = original;
+    element.src = dataUrl;
   });
+}
 
+// The image at the edge an attachment keeps; `original` where it already fits.
+function downscaled(image: HTMLImageElement, type: string, original: string): string {
   const longest = Math.max(image.naturalWidth, image.naturalHeight);
+  const canvas = document.createElement("canvas");
+  const context = longest > MAX_EDGE ? canvas.getContext("2d") : null;
 
-  if (longest <= MAX_EDGE) {
-    return { dataUrl: original };
+  if (context === null) {
+    return original;
   }
 
   const scale = MAX_EDGE / longest;
-  const canvas = document.createElement("canvas");
 
   canvas.width = Math.round(image.naturalWidth * scale);
   canvas.height = Math.round(image.naturalHeight * scale);
-  const context = canvas.getContext("2d");
-
-  if (!context) {
-    return { dataUrl: original };
-  }
-
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
   // JPEG for photographs' size, unless transparency may matter.
-  const mime = file.type === "image/png" ? "image/png" : "image/jpeg";
-
-  return { dataUrl: canvas.toDataURL(mime, 0.9) };
+  return canvas.toDataURL(type === "image/png" ? "image/png" : "image/jpeg", 0.9);
 }
 
 /**
- * The decoded size of a base64 data URL's payload, in bytes.
+ * An image file as a draft holds it, downscaled where its longest edge exceeds the cap. A GIF is
+ * taken as it is (encoding it again drops the animation). Rejects where the file is no image the
+ * browser reads.
  */
-export function dataUrlBytes(dataUrl: string): number {
-  const data = attachmentFromDataUrl(dataUrl)?.data ?? "";
+export async function fileToImageAttachment(file: File): Promise<ChatAttachment> {
+  const original = await readAsDataUrl(file);
+  const dataUrl = file.type === "image/gif" ? original : downscaled(await decoded(original), file.type, original);
+  const attachment = attachmentFromDataUrl(dataUrl);
+
+  if (attachment === null) {
+    throw new Error("failed to read image");
+  }
+
+  return attachment;
+}
+
+/**
+ * An attachment's decoded size, in bytes: what `limits.max_attachment_bytes` is held against.
+ */
+export function attachmentBytes({ data }: ChatAttachment): number {
   const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
 
   return Math.floor((data.length * 3) / 4) - padding;

@@ -18,8 +18,8 @@
 // choice kept as view state, like the render. Every render also runs under mermaid's `secure`
 // list extended to the keys that carry CSS or label markup, so a diagram's directives and front
 // matter cannot bring a stylesheet, theme variables, fonts, a label-HTML switch, or a sanitizer
-// configuration of their own. The host's Content-Security-Policy (`img-src`) stays the
-// platform-level guarantee.
+// configuration of their own. The host's Content-Security-Policy (`img-src`) stays
+// the guarantee the browser itself gives.
 
 import type mermaidDefault from "mermaid";
 

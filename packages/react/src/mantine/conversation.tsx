@@ -17,17 +17,16 @@ import type { UiMessage } from "@coldsmirk/drawboy-core";
 import type { Range, Rect, VirtualItem, Virtualizer } from "@tanstack/react-virtual";
 import type { ReactNode, RefObject } from "react";
 
-import type { BlockFaces } from "../transcript-blocks";
-
 import { ActionIcon, Button, Group, Loader, ScrollArea, Text, Tooltip, VisuallyHidden } from "@mantine/core";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
+import clsx from "clsx";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useAssistantLocale, useAssistantSelector, useAssistantUi } from "../context";
 import { IconArrowDown } from "../icons";
-import { blocksOf, underWay } from "../transcript-blocks";
+import { worksUnseen } from "../transcript-blocks";
 import { ViewStateRoot, ViewStateScope } from "../view-state";
-import { useWaitingCard, waitingAt, WaitingCardFrameContext } from "../waiting-card-view";
+import { useWaitingCardView, waitingAt, WaitingCardFrameContext } from "../waiting-card-view";
 import { Actions } from "./actions";
 import { Message } from "./message";
 import { Working } from "./working";
@@ -112,29 +111,6 @@ function slotOf(scroller: HTMLElement, node: Node | null): number | null {
   return slot && scroller.contains(slot) ? Number(slot.dataset.index) : null;
 }
 
-// Whether the live turn is between visible output: nothing shown yet, a round opened without
-// content, or a call settled with the next round not begun. An activity line at the tail says so
-// itself.
-function awaitingOutput(messages: UiMessage[], faces: BlockFaces): boolean {
-  const tail = messages.at(-1);
-
-  if (tail?.role !== "assistant") {
-    return true;
-  }
-
-  const block = blocksOf(tail.parts, faces).at(-1);
-
-  if (block === undefined) {
-    return true;
-  }
-
-  if (block.kind === "activity" || tail.parts.some(part => part.type === "tool" && underWay(part.state))) {
-    return false;
-  }
-
-  return block.part.type === "tool" || block.part.type === "data" || tail.parts.at(-1)?.type === "step_start";
-}
-
 // The messages the two ends of the reader's text selection sit in.
 function useSelectedMessages(viewport: RefObject<HTMLElement | null>): readonly number[] {
   const [selected, setSelected] = useState<readonly number[]>([]);
@@ -172,8 +148,12 @@ function TurnActivity() {
   const locale = useAssistantLocale();
   const status = useAssistantSelector(state => state.status);
   const retry = useAssistantSelector(state => state.retry);
-  const faces = useAssistantUi();
-  const waiting = useAssistantSelector(state => awaitingOutput(state.messages, faces));
+  const ui = useAssistantUi();
+  const unseen = useAssistantSelector(({ messages }) => {
+    const tail = messages.at(-1);
+
+    return tail?.role !== "assistant" || worksUnseen(tail.parts, ui);
+  });
 
   if (status === "observing") {
     return (
@@ -197,13 +177,13 @@ function TurnActivity() {
         <Loader size={14} />
 
         <Text c="dimmed" size="sm">
-          {locale.retrying(retry.attempt, retry.maxAttempts, locale.failureClasses[retry.code])}
+          {locale.retrying(retry.attempt, retry.max_attempts, locale.failureClasses[retry.code])}
         </Text>
       </Group>
     );
   }
 
-  return waiting ? <Working>{locale.thinking}</Working> : null;
+  return unseen ? <Working>{locale.thinking}</Working> : null;
 }
 
 function copyAction(message: UiMessage): ReactNode {
@@ -246,26 +226,29 @@ function JumpToLatest({ waiting, onJump }: { waiting: string | null; onJump: () 
       );
 }
 
+export type ConversationPart = "message" | "root" | "transcript";
+
 export interface ConversationProps {
   /**
    * What sits under each settled assistant message (by default its copy action).
    */
   actions?: (message: UiMessage) => ReactNode;
+  classNames?: Partial<Record<ConversationPart, string>>;
 }
 
 /**
  * The transcript: every message (virtualized), the actions under settled replies, and the live
  * turn's activity at the tail.
  */
-export function Conversation({ actions = copyAction }: ConversationProps) {
+export function Conversation({ actions = copyAction, classNames }: ConversationProps) {
   const sessionId = useAssistantSelector(state => state.sessionId);
 
   // Another conversation is another transcript: fresh measurements, fresh view state, and the
   // reader back at the bottom.
-  return <Transcript key={sessionId ?? "new"} actions={actions} />;
+  return <Transcript key={sessionId ?? "new"} actions={actions} classNames={classNames} />;
 }
 
-function Transcript({ actions }: Required<ConversationProps>) {
+function Transcript({ actions, classNames }: ConversationProps & Required<Pick<ConversationProps, "actions">>) {
   const locale = useAssistantLocale();
   const messages = useAssistantSelector(state => state.messages);
   const live = useAssistantSelector(state => state.status === "sending" || state.status === "streaming");
@@ -362,7 +345,7 @@ function Transcript({ actions }: Required<ConversationProps>) {
     }
   });
 
-  const card = useWaitingCard(viewport, virtualizer, pinnedRef);
+  const card = useWaitingCardView(viewport, virtualizer, pinnedRef);
 
   // A transcript opens at its latest message (and stays there while the tail measures).
   useLayoutEffect(() => {
@@ -429,7 +412,7 @@ function Transcript({ actions }: Required<ConversationProps>) {
   return (
     <ViewStateRoot>
       <WaitingCardFrameContext value={card.report}>
-        <div className="drawboy-conversation-shell">
+        <div className={clsx("drawboy-conversation-shell", classNames?.root)}>
           <ScrollArea
             className="drawboy-conversation"
             viewportRef={viewport}
@@ -445,7 +428,7 @@ function Transcript({ actions }: Required<ConversationProps>) {
             <div
               ref={virtualizer.containerRef}
               aria-label={locale.assistantTitle}
-              className="drawboy-transcript"
+              className={clsx("drawboy-transcript", classNames?.transcript)}
               role="list"
             >
               {virtualizer.getVirtualItems().map(item => {
@@ -463,7 +446,7 @@ function Transcript({ actions }: Required<ConversationProps>) {
                     aria-live={tail ? "polite" : undefined}
                     aria-posinset={item.index + 1}
                     aria-setsize={messages.length}
-                    className="drawboy-message-slot"
+                    className={clsx("drawboy-message-slot", classNames?.message)}
                     data-index={item.index}
                     data-tail={tail || undefined}
                     role="listitem"

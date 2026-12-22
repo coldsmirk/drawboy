@@ -6,23 +6,16 @@ import "@testing-library/jest-dom/vitest";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { approvalOf, DONE, toolCall } from "../calls.testing";
 import { Conversation } from "./conversation";
 import { assistantMessage, fakeClient, renderWithAssistant, waitingApproval } from "./testing";
 
 const user: UiMessage = { role: "user", parts: [{ type: "text", text: "Save a note." }] };
 
-function toolReply(summary: string): UiMessage {
+function toolReply(title: string): UiMessage {
   return assistantMessage([
     { type: "step_start" },
-    {
-      type: "tool",
-      tool_call_id: "call_1",
-      name: "save_note",
-      input: { title: summary },
-      state: "output_available",
-      asked: "approval",
-      summary: "{}"
-    }
+    toolCall("call_1", "save_note", DONE, { input: { title }, interactions: [approvalOf({ title }, { approved: true })] })
   ]);
 }
 
@@ -105,8 +98,8 @@ describe("Conversation", () => {
     act(() => client.setState({
       retry: {
         attempt: 2,
-        maxAttempts: 4,
-        delayMs: 1000,
+        max_attempts: 4,
+        delay_ms: 1000,
         code: "overloaded"
       }
     }));
@@ -252,13 +245,7 @@ describe("Conversation", () => {
 
   it("says nothing of a wait a line at the tail says itself, nor while a card waits", () => {
     const running = assistantMessage([
-      {
-        type: "tool",
-        tool_call_id: "call_1",
-        name: "find_notes",
-        input: {},
-        state: "output_available"
-      },
+      toolCall("call_1", "find_notes"),
       { type: "step_start" }
     ]);
     const client = fakeClient({ status: "streaming", messages: [user, running] });
@@ -270,11 +257,41 @@ describe("Conversation", () => {
     expect(screen.queryByText("Thinking…")).not.toBeInTheDocument();
   });
 
+  it("says that it works, and not at what, while what runs is hidden", () => {
+    const hidden = toolCall("call_1", "find_notes", { state: "input_available" });
+    const prose = { type: "text", text: "Let me look." } as const;
+    const client = fakeClient({ status: "streaming", messages: [user, assistantMessage([prose, hidden])] });
+    const { container } = renderWithAssistant(<Conversation />, client, { defaultTool: { display: "hidden" }, showReasoning: false });
+
+    expect(screen.getAllByText("Thinking…")).toHaveLength(1);
+    expect(container).not.toHaveTextContent("find_notes");
+
+    act(() => client.setState({ messages: [user, assistantMessage([prose, { type: "reasoning", text: "Hm, notes." }])] }));
+    expect(screen.getAllByText("Thinking…")).toHaveLength(1);
+    expect(container).not.toHaveTextContent("Hm, notes.");
+
+    act(() => client.setState({
+      messages: [
+        user,
+        assistantMessage([
+          prose,
+          {
+            ...hidden,
+            state: "output_available",
+            output: {}
+          },
+          { type: "text", text: "Found" }
+        ])
+      ]
+    }));
+    expect(screen.queryByText("Thinking…")).not.toBeInTheDocument();
+  });
+
   it("keeps a card that waits mounted, with what the user did in it, wherever the transcript scrolls", () => {
     const { messages = [], ...waiting } = waitingApproval({ title: "milk" });
     const client = fakeClient({ ...waiting, messages: [...exchanges(20), ...messages] });
     const { container } = renderWithAssistant(<Conversation />, client, {
-      tools: { save_note: { interaction: () => <input aria-label="Reason" /> } }
+      tools: { save_note: { card: () => <input aria-label="Reason" /> } }
     });
 
     scrollTo(container, FAR_DOWN);
