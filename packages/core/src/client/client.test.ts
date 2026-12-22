@@ -19,6 +19,7 @@ import {
   clientOf,
   controlledStream,
   FINISH,
+  inputOf,
   json,
   messageIdOf,
   NEVER,
@@ -32,6 +33,7 @@ import {
   userSaid
 
 } from "./testing";
+import { toolPartOf } from "./tool-part";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -238,6 +240,42 @@ describe("the host", () => {
     await until(() => client.getState().status === "idle");
     expect(onData).toHaveBeenCalledExactlyOnceWith(preview);
     await until(() => reported.mock.calls.length === 2);
+  });
+
+  it("finds in the state what it is told of", async () => {
+    const preview: Frame = {
+      type: "data",
+      tool_call_id: "c1",
+      data_type: "note.preview",
+      payload: 7
+    };
+    const found: unknown[] = [];
+    const { client } = clientOf(() => sse([
+      TURN_START,
+      { type: "step_start" },
+      inputOf("c1"),
+      preview,
+      {
+        type: "tool_output_available",
+        tool_call_id: "c1",
+        name: "save_note",
+        output: 1
+      },
+      FINISH
+    ]), {
+      onData: part => {
+        const message = client.getState().messages.at(-1);
+
+        found.push([part.payload, message?.role === "assistant" ? message.parts.at(-1) : undefined]);
+      },
+      onToolResult: call => {
+        found.push([call.state, toolPartOf(client.getState().messages, "c1")?.state]);
+      }
+    });
+
+    await client.send("hello");
+    await until(() => client.getState().status === "idle");
+    expect(found).toEqual([[7, preview], ["output_available", "output_available"]]);
   });
 
   it("is warned once of a server that speaks another protocol", async () => {

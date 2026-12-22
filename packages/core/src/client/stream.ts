@@ -1,5 +1,6 @@
 // A turn's stream, read to its end.
 
+import type { AssistantClientAdapters } from "../client";
 import type { Frame } from "../protocol";
 import type { TurnReduction } from "../reducer";
 import type { FrameLog } from "./frame-log";
@@ -11,6 +12,7 @@ import type { View } from "./view";
 import { parseFrame } from "../protocol";
 import { applyFrame, hasEnded } from "../reducer";
 import { SseDataParser } from "../sse";
+import { isolate } from "./isolate";
 import { toolPartOf } from "./tool-part";
 
 /**
@@ -24,6 +26,7 @@ export type ReadStream = (
 ) => Promise<boolean>;
 
 export interface StreamParts {
+  adapters: AssistantClientAdapters;
   store: Store;
   view: View;
   observe: ObserveFrame;
@@ -32,13 +35,14 @@ export interface StreamParts {
 }
 
 export function createStreamReader({
+  adapters: { onData },
   store,
   view,
   observe,
   frameLog,
   toolResults
 }: StreamParts): ReadStream {
-  // Show one frame of the turn, all it changes at once.
+  // Show one frame of the turn, all it changes at once, and tell the host of what the state then holds.
   function take(frame: Frame, reduction: TurnReduction): TurnReduction {
     const next = applyFrame(reduction, frame);
 
@@ -51,6 +55,10 @@ export function createStreamReader({
       observe(frame);
       store.setState({ messages: next.messages });
     });
+
+    if (frame.type === "data" && onData) {
+      isolate(() => onData(frame));
+    }
 
     const { sessionId } = store.getState();
     const call = "tool_call_id" in frame ? toolPartOf(next.messages, frame.tool_call_id) : undefined;

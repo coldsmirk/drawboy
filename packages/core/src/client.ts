@@ -52,7 +52,7 @@ export interface AssistantClientAdapters {
    */
   onToolResult?: (call: ToolPart) => void;
   /**
-   * Every `data` part a tool emits, besides its place in the transcript.
+   * Every `data` part a tool emits, besides its place in the transcript: the state holds it by then.
    */
   onData?: (part: DataPart) => void;
 }

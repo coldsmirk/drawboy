@@ -67,12 +67,12 @@ function createTurnPath(
   const cards = createCards({ ...foundation, pause });
   const observe = createFrameObserver({
     ...foundation,
-    adapters,
     cards,
     stop
   });
   const readStream = createStreamReader({
     ...foundation,
+    adapters,
     observe,
     frameLog
   });
