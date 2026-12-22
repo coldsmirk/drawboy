@@ -2,7 +2,7 @@
 
 Releases are **tag-driven**. Pushing an annotated `v*` tag runs the [`Release`](.github/workflows/release.yml) workflow on `ubuntu-latest`, which:
 
-1. verifies that the tag matches root `package.json`, every publishable npm package, `[workspace.package] version`, every internal crate dependency in `[workspace.dependencies]`, every publishable crate's Cargo metadata version, and every package's `LICENSE` copy (`scripts/release.ts verify-tag`);
+1. verifies that the tag matches root `package.json`, every publishable npm package, `[workspace.package] version`, every internal crate dependency in `[workspace.dependencies]`, every publishable crate's Cargo metadata version, every version a README installs, and every package's `LICENSE` copy (`scripts/release.ts verify-tag`);
 2. re-runs every TypeScript gate (`typecheck`, `lint:check`, `lint:css:check`, `test`, `build`) and every Rust gate (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-features` against Postgres);
 3. rehearses both registries without publishing (`cargo publish --workspace --dry-run --locked` and `scripts/release.ts verify-npm-packs`);
 4. publishes `@coldsmirk/drawboy-core` and `@coldsmirk/drawboy-react` to npm with `--provenance` (`scripts/release.ts publish-npm`), skipping any version already on npm;
@@ -71,7 +71,7 @@ cargo package --workspace --exclude drawboy-evals --exclude drawboy-minimal-host
 
 ### Bump, commit, tag, push
 
-Bump every npm manifest, `[workspace.package] version`, the internal `[workspace.dependencies]` versions, and `Cargo.lock` in one step:
+Bump every npm manifest, `[workspace.package] version`, the internal `[workspace.dependencies]` versions, the versions the READMEs install, and `Cargo.lock` in one step:
 
 ```bash
 pnpm version:patch      # or version:minor / version:major / an explicit x.y.z
@@ -80,17 +80,17 @@ pnpm version:patch      # or version:minor / version:major / an explicit x.y.z
 Copy the exact commands the script prints (they carry the computed version):
 
 ```bash
-git add package.json packages/*/package.json Cargo.toml Cargo.lock
+git add package.json packages/*/package.json Cargo.toml Cargo.lock README.md crates/*/README.md
 git commit -m "chore(release): v<next>"
 git tag -a v<next> -m "v<next>"
 git push --follow-tags
 ```
 
-The manifests are staged **by name** so unrelated working-tree edits never slip into the release commit. The tag is **annotated** (`-a`) because `git push --follow-tags` pushes annotated tags and ignores lightweight ones.
+The files are staged **by name** so unrelated working-tree edits never slip into the release commit. The tag is **annotated** (`-a`) because `git push --follow-tags` pushes annotated tags and ignores lightweight ones.
 
 A Husky **pre-push** hook runs `pnpm typecheck && pnpm test` before the push completes, so a failing tree stops before the tag reaches GitHub.
 
-Always bump with `pnpm version:*`. Both `scripts/version.ts` and the release workflow refuse when root `package.json`, any publishable `packages/*/package.json`, `[workspace.package] version`, or any internal crate entry in `[workspace.dependencies]` disagrees.
+Always bump with `pnpm version:*`. Both `scripts/version.ts` and the release workflow refuse when root `package.json`, any publishable `packages/*/package.json`, `[workspace.package] version`, any internal crate entry in `[workspace.dependencies]`, or a version a README installs disagrees.
 
 ## When a release fails
 

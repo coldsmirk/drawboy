@@ -28,6 +28,7 @@ function createFixtureWorkspace(overrides: {
   readonly cargoPackageVersion?: string;
   readonly drawboyDepLine?: string;
   readonly hostDepLine?: string;
+  readonly readmeVersion?: string;
 } = {}): string {
   const root = mkdtempSync(join(tmpdir(), "drawboy-version-test-"));
   tempDirs.push(root);
@@ -100,6 +101,11 @@ function createFixtureWorkspace(overrides: {
 
   writeFileSync(join(root, "Cargo.toml"), cargoToml);
 
+  const installed = overrides.readmeVersion ?? "0.1.0";
+
+  writeFileSync(join(root, "README.md"), `drawboy = "${installed}"\ndrawboy-host = { version = "${installed}", features = ["in-memory"] }\ntokio = "1"\n`);
+  writeFileSync(join(root, "crates/drawboy/README.md"), `drawboy = "${installed}"\n`);
+
   return root;
 }
 
@@ -147,6 +153,10 @@ describe("bumpWorkspaceVersion", () => {
     // External dependencies stay untouched.
     expect(updatedCargo).toContain("axum = \"0.8.9\"");
     expect(updatedCargo).toContain("serde = { version = \"1\", features = [\"derive\"] }");
+    // The READMEs install what was released, and other crates as they did.
+    expect(readFileSync(join(root, "README.md"), "utf-8"))
+      .toBe("drawboy = \"0.2.0\"\ndrawboy-host = { version = \"0.2.0\", features = [\"in-memory\"] }\ntokio = \"1\"\n");
+    expect(readFileSync(join(root, "crates/drawboy/README.md"), "utf-8")).toBe("drawboy = \"0.2.0\"\n");
     expect(() => assertVersionsAligned(root)).not.toThrow();
   });
 
@@ -154,6 +164,7 @@ describe("bumpWorkspaceVersion", () => {
     const cases = [
       { label: "workspace.package disagrees", overrides: { cargoPackageVersion: "0.2.0" } },
       { label: "npm package disagrees", overrides: { reactVersion: "0.1.1" } },
+      { label: "a README installs another version", overrides: { readmeVersion: "0.0.9" } },
       {
         label: "internal crate dependency disagrees",
         overrides: { hostDepLine: "drawboy-host = { version = \"0.1.1\", path = \"crates/drawboy-host\" }" }

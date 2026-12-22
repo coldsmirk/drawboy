@@ -84,8 +84,9 @@ function assertLicensesMatchRoot(root: string, directories: readonly string[]): 
 
 /**
  * Verifies that `tag` (`v<x.y.z>`) matches every publishable npm package, `[workspace.package]`,
- * every internal crate dependency in `[workspace.dependencies]`, every publishable Cargo crate's
- * metadata version, and every publishable artifact's `LICENSE` file.
+ * every internal crate dependency in `[workspace.dependencies]`, every version a README installs,
+ * every publishable Cargo crate's metadata version, and every publishable artifact's `LICENSE`
+ * file.
  */
 export function verifyTag(
   root: string,
@@ -491,7 +492,7 @@ async function main(): Promise<void> {
       }
 
       const version = verifyTag(root, tag);
-      console.log(`Verified tag ${tag} matches all npm packages, Cargo crates, internal dependencies, and LICENSE files (v${version}).`);
+      console.log(`Verified tag ${tag} matches all npm packages, Cargo crates, internal dependencies, README installs, and LICENSE files (v${version}).`);
 
       return;
     }

@@ -1,6 +1,7 @@
 /**
- * Shared workspace discovery, version-alignment checks, and topological ordering for the
- * release and version-bump scripts (`scripts/version.ts`, `scripts/release.ts`).
+ * Shared workspace discovery (manifests and the READMEs that install the crates),
+ * version-alignment checks, and topological ordering for the release and version-bump scripts
+ * (`scripts/version.ts`, `scripts/release.ts`).
  */
 import { execFileSync } from "node:child_process";
 import { globSync, readFileSync } from "node:fs";
@@ -30,6 +31,15 @@ export interface CargoWorkspaceVersions {
   readonly workspaceVersion?: string;
   readonly internalDependencies: readonly InternalCrateDependency[];
   readonly publishableCrateNames: readonly string[];
+}
+
+export interface Readme {
+  readonly path: string;
+  readonly text: string;
+  /**
+   * The workspace crates its Cargo snippets install, each at the version it names.
+   */
+  readonly installs: ReadonlyArray<{ readonly crate: string; readonly version: string }>;
 }
 
 export interface CargoMetadataPackage {
@@ -76,6 +86,8 @@ const PATH_FIELD = /\bpath\s*=\s*"(?<path>[^"]+)"/;
 const VERSION_FIELD = /\bversion\s*=\s*"(?<version>[^"]+)"/;
 const CRATE_NAME = /^\[package\][^[]*?\nname\s*=\s*"(?<name>[^"]+)"/m;
 const CRATE_PUBLISH_FALSE = /^\[package\][^[]*?\npublish\s*=\s*false\b/m;
+// A Cargo dependency line of a README: `name = "x.y.z"`, or `name = { version = "x.y.z", … }`.
+const INSTALL_LINE = /^(?<head>(?<name>[\w-]+)\s*=\s*(?:\{[^\n}]*?\bversion\s*=\s*)?)"(?<version>[^"]+)"/gm;
 
 export function repoRoot(metaUrl: string): string {
   return join(dirname(fileURLToPath(metaUrl)), "..");
@@ -197,17 +209,59 @@ export function readCargoWorkspace(root: string): CargoWorkspaceVersions {
 }
 
 /**
+ * The READMEs that install a crate of the workspace, by name: the root's and each crate's.
+ */
+export function readReadmes(root: string, crates: ReadonlySet<string>): Readme[] {
+  return globSync(["README.md", "crates/*/README.md"], { cwd: root })
+    .toSorted()
+    .flatMap(path => {
+      const text = readFileSync(join(root, path), "utf-8");
+      const installs = text.matchAll(INSTALL_LINE)
+        .map(match => match.groups as { name: string; version: string })
+        .filter(({ name }) => crates.has(name))
+        .map(({ name, version }) => {
+          return { crate: name, version };
+        })
+        .toArray();
+
+      return installs.length === 0
+        ? []
+        : [
+            {
+              path: path.replaceAll("\\", "/"),
+              text,
+              installs
+            }
+          ];
+    });
+}
+
+/**
+ * Replaces the version in every line of a README that installs a crate of the workspace.
+ */
+export function rewriteReadmeVersions(text: string, crates: ReadonlySet<string>, next: string): string {
+  return text.replaceAll(INSTALL_LINE, (line, ...match: unknown[]) => {
+    const { head, name } = match.at(-1) as { head: string; name: string };
+
+    return crates.has(name) ? `${head}"${next}"` : line;
+  });
+}
+
+/**
  * Verifies that root `package.json`, every publishable npm package, `[workspace.package] version`,
- * and every internal crate dependency in `[workspace.dependencies]` carry one shared version.
+ * every internal crate dependency in `[workspace.dependencies]`, and every version a README
+ * installs carry one shared version.
  */
 export function assertVersionsAligned(root: string): {
   readonly version: string;
   readonly npmPackages: readonly WorkspaceNpmPackage[];
   readonly cargo: CargoWorkspaceVersions;
+  readonly readmes: readonly Readme[];
 } {
   const version = readRootVersion(root);
   const npmPackages = readNpmPackages(root);
   const cargo = readCargoWorkspace(root);
+  const readmes = readReadmes(root, new Set(cargo.publishableCrateNames));
   const problems: string[] = [];
 
   for (const pkg of npmPackages) {
@@ -236,6 +290,12 @@ export function assertVersionsAligned(root: string): {
     }
   }
 
+  for (const { path, installs } of readmes) {
+    problems.push(...installs
+      .filter(install => install.version !== version)
+      .map(install => `${path} installs "${install.crate}" at "${install.version}", expected "${version}"`));
+  }
+
   if (problems.length > 0) {
     throw new Error(`Workspace versions disagree — align them first:\n- ${problems.join("\n- ")}`);
   }
@@ -243,7 +303,8 @@ export function assertVersionsAligned(root: string): {
   return {
     version,
     npmPackages,
-    cargo
+    cargo,
+    readmes
   };
 }
 

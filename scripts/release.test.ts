@@ -188,6 +188,15 @@ describe("verifyTag", () => {
     writeFileSync(join(root, "crates/drawboy/LICENSE"), "MIT License (modified)\n");
     expect(() => verifyTag(root, "v0.1.0", { readMetadata: () => metadata })).toThrow(/LICENSE differs/);
   });
+
+  it("refuses a README that installs another version", () => {
+    const { root, metadata } = createReleaseWorkspace("0.1.0");
+
+    writeFileSync(join(root, "crates/drawboy-axum/README.md"), "drawboy-axum = \"0.0.9\"\n");
+
+    expect(() => verifyTag(root, "v0.1.0", { readMetadata: () => metadata }))
+      .toThrow("crates/drawboy-axum/README.md installs \"drawboy-axum\" at \"0.0.9\", expected \"0.1.0\"");
+  });
 });
 
 describe("publishNpm", () => {

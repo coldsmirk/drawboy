@@ -1,7 +1,8 @@
-// Bump the synced version across the root manifest, every publishable package, and the Cargo
+// Bump the synced version across the root manifest, every publishable package, the Cargo
 // workspace (`[workspace.package] version` and every internal crate's version in
-// `[workspace.dependencies]`), then print the git commands to cut the release. The package and
-// crate sets are discovered from disk (not hardcoded) so they can never drift from the workspace,
+// `[workspace.dependencies]`), and the versions the READMEs install, then print the git commands to
+// cut the release. The package, crate and README sets are discovered from disk (not hardcoded) so
+// they can never drift from the workspace,
 // and writes are computed up front then flushed together so any mismatch aborts before a file is
 // mutated. The pnpm lockfile does not change (workspace links are path-based); Cargo.lock records
 // the workspace crates' versions, so it is refreshed with `cargo update --workspace --offline`.
@@ -11,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { assertVersionsAligned, isDirectExecution, repoRoot, rewriteCargoVersions } from "./workspace";
+import { assertVersionsAligned, isDirectExecution, repoRoot, rewriteCargoVersions, rewriteReadmeVersions } from "./workspace";
 
 export interface BumpResult {
   readonly current: string;
@@ -71,7 +72,8 @@ export function bumpWorkspaceVersion(
   const {
     version: current,
     npmPackages,
-    cargo
+    cargo,
+    readmes
   } = assertVersionsAligned(root);
   const next = nextVersion(current, bump);
 
@@ -95,6 +97,15 @@ export function bumpWorkspaceVersion(
     path: cargo.manifestPath,
     contents: rewriteCargoVersions(cargo.text, next)
   });
+
+  const crates = new Set(cargo.publishableCrateNames);
+
+  writes.push(...readmes.map(readme => {
+    return {
+      path: join(root, readme.path),
+      contents: rewriteReadmeVersions(readme.text, crates, next)
+    };
+  }));
 
   for (const { path, contents } of writes) {
     writeFileSync(path, contents);
@@ -122,12 +133,12 @@ function main(): void {
   const result = bumpWorkspaceVersion(root, bump);
 
   console.log(
-    `Bumped ${result.current} -> ${result.next} across ${result.packageManifestCount} package manifests and the Cargo workspace (${result.internalCrateCount} internal crates).`
+    `Bumped ${result.current} -> ${result.next} across ${result.packageManifestCount} package manifests, the Cargo workspace (${result.internalCrateCount} internal crates) and the READMEs.`
   );
   console.log("Next:");
-  // Stage the touched manifests by name — `commit -am` would sweep any unrelated tracked change
+  // Stage the touched files by name — `commit -am` would sweep any unrelated tracked change
   // sitting in the working tree into the release commit.
-  console.log("  git add package.json packages/*/package.json Cargo.toml Cargo.lock");
+  console.log("  git add package.json packages/*/package.json Cargo.toml Cargo.lock README.md crates/*/README.md");
   console.log(`  git commit -m "chore(release): v${result.next}"`);
   // Annotated tag (-a): `git push --follow-tags` pushes annotated tags but not lightweight ones.
   console.log(`  git tag -a v${result.next} -m "v${result.next}"`);
