@@ -17,7 +17,8 @@ import sessionFixture from "../../../protocol/fixtures/rest/session.json";
 import sessionsFixture from "../../../protocol/fixtures/rest/sessions.json";
 import statusFixture from "../../../protocol/fixtures/rest/status.json";
 import toolRounds from "../../../protocol/fixtures/turns/tool_rounds.json";
-import { answersApproval, createAssistantClient, currentModel } from "./client";
+import { answersApproval, currentModel } from "./client";
+import { createAssistantClient } from "./client/create-assistant-client";
 import { TransportError } from "./transport";
 
 interface Call {

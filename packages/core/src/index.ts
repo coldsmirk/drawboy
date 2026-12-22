@@ -18,7 +18,8 @@ export type {
   TurnStatus
 } from "./client";
 
-export { answersApproval, createAssistantClient, currentModel } from "./client";
+export { answersApproval, currentModel } from "./client";
+export { createAssistantClient } from "./client/create-assistant-client";
 export type {
   AbortReason,
   AnswerResponse,
