@@ -216,6 +216,15 @@ user typed.
 | `ProviderOverview::{providers, configs}`, `ProviderInfo` | `ProviderOverview::{kinds, providers}`, `ProviderKindInfo` |
 | `MemoryScope::Platform`, `MemorySettings::platform_cap` | `MemoryScope::Global`, `MemorySettings::global_cap` |
 
+### Cards and conversations, from host code
+
+| 0.6 | 0.7 |
+| --- | --- |
+| `InteractionKind` | the variants of `Interaction` itself, with what each asks |
+| `AnswerError::KindMismatch`, `Resolution::KindMismatch` | `AnswerError::Invalid(reason)`, `Resolution::Refused(InvalidAnswer)`: an answer is judged against its card, its kind among the rest |
+| `derive_ui_messages(entries, first, folds, lexicon)` | without the lexicon: what it said is codes now |
+| `ToolState::from_outcome(outcome)` | nothing: `derive_ui_messages` gives each call its state |
+
 ### A store of your own
 
 The conformance suite (`drawboy_host::conformance`) tells the rest; what it holds that 0.6's did not:
@@ -283,6 +292,8 @@ server's `Response` on needs nothing. **One that makes a `Response` of its own i
 | a check of your own of the limits before a send | `draftObstacle(state)`, a `code` with its figures or `null`: `submitDraft()` and `askAgain()` hold to it, and `obstacleWords` of `@coldsmirk/drawboy-react` says it |
 | `answersApproval(state)` | `waitingApproval(state)`: the approval itself, or `null` |
 | `ToolResult`, given to `onToolResult` | the call's own part, a `ToolPart` |
+| types `SendResolution`, `AssistantNoticeCode` | `SendOutcome`, `AssistantErrorCode` |
+| type `InteractionKind` | `Interaction["kind"]` |
 | `RetryState` (`maxAttempts`, `delayMs`) | `Retry`, as the wire has it (`max_attempts`, `delay_ms`) |
 
 ### The parts of a message
@@ -312,7 +323,7 @@ A part is narrowed by its `state`: `call.state === "output_available" ? call.out
 | `interactionRenderers` on the provider | `defaultTool={{ card: … }}`, reading `waiting.interaction.kind` |
 | `done: () => null`, to leave a call out | `display: "hidden"`, or a function of the call; a `done` that says nothing now says the label |
 | `ToolPartView`, `DataPartView` | `ToolPart`, `DataPart` of `@coldsmirk/drawboy-core` |
-| `ToolPhrase`, `ToolRenderer`, `InteractionCardProps` (types) | `Said`, `ComponentType<ToolCallProps>`, `ToolCardProps` |
+| `ToolPhrase`, `ToolRenderer`, `InteractionRenderer`, `InteractionCardProps` (types) | `Said`, `ComponentType<ToolCallProps>`, `ComponentType<ToolCardProps>`, `ToolCardProps` |
 
 New: `defaultTool`, `display`, `showReasoning`.
 
