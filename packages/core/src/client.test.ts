@@ -3,7 +3,7 @@
 // field on the server side fails here.
 
 import type { AssistantClientAdapters, AssistantNotice, FrameLogEntry, ToolResult } from "./client";
-import type { AssistantStatus, ChatRequest, Frame, SessionDetail, UiMessage } from "./protocol";
+import type { AssistantPart, AssistantStatus, ChatRequest, Frame, SessionDetail, ToolState, UiMessage } from "./protocol";
 import type { TransportInit } from "./transport";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -139,6 +139,72 @@ async function until(condition: () => boolean): Promise<void> {
 
 function messageIdOf(call: Call | undefined): string {
   return (call?.init.body as { message_id: string }).message_id;
+}
+
+// The conversation the recorded turn's `turn_start` names.
+const SESSION = (recordedTurn.frames[0] as Extract<Frame, { type: "turn_start" }>).session_id;
+
+function userSaid(text: string): UiMessage {
+  return { role: "user", parts: [{ type: "text", text }] };
+}
+
+function called(...parts: AssistantPart[]): UiMessage {
+  return { role: "assistant", parts };
+}
+
+function recordedCall(id: string, state: ToolState): AssistantPart {
+  return {
+    type: "tool",
+    tool_call_id: id,
+    name: "save_note",
+    input: { id },
+    state,
+    summary: `{"of":"${id}"}`
+  };
+}
+
+// The record of a conversation, `turn` naming the message of the turn that runs, `null` when none
+// does.
+function recordOf(messages: UiMessage[], turn: string | null = null, id = SESSION): SessionDetail {
+  return {
+    ...storedSession,
+    id,
+    messages,
+    turn_active: turn !== null,
+    turn_message_id: turn,
+    last_message_id: turn ?? storedSession.last_message_id
+  };
+}
+
+function inputOf(id: string): Frame {
+  return {
+    type: "tool_input_available",
+    id,
+    name: "save_note",
+    input: { id }
+  };
+}
+
+function toldOf(results: ToolResult[]): Array<[string, ToolState]> {
+  return results.map(result => [result.toolCallId, result.state]);
+}
+
+// A client whose chat stream the test speaks on, and whose reads of a session `read` answers.
+function listening(read: (path: string, calls: Call[]) => Response) {
+  const live = controlledStream();
+  const results: ToolResult[] = [];
+  const wired = wire(path => path === "/chat" ? live.response : read(path, wired.calls), {
+    onToolResult: result => {
+      results.push(result);
+    }
+  });
+
+  return {
+    ...wired,
+    client: createAssistantClient(wired.adapters, { reconcilePauseMs: 0 }),
+    live,
+    results
+  };
 }
 
 afterEach(() => {
@@ -1151,6 +1217,167 @@ describe("createAssistantClient", () => {
     expect(results.map(result => result.state)).toEqual(["output_available", "output_available"]);
     expect(results[0]?.input).not.toBeNull();
     expect(reported).toHaveBeenCalledTimes(2);
+  });
+
+  describe("a call that ends without the view hearing it", () => {
+    it.each([
+      { read: "the turn has ended", runningReads: 0 },
+      { read: "the turn runs on", runningReads: 2 }
+    ])("tells of it from the record, once, when the stream broke after an approval and $read", async ({ runningReads }) => {
+      const running = [userSaid("save it"), called(recordedCall("c1", "output_unknown"))];
+      const ended = [userSaid("save it"), called(recordedCall("c1", "output_available"), recordedCall("c2", "output_error"))];
+      let reads = 0;
+      const {
+        client,
+        live,
+        results
+      } = listening((_path, calls) => {
+        reads += 1;
+
+        const record = reads <= runningReads ? recordOf(running, messageIdOf(calls[0])) : recordOf(ended);
+
+        return json(record);
+      });
+      const sending = client.send("save it");
+
+      live.push(recordedTurn.frames[0], { type: "step_start" }, inputOf("c1"), {
+        type: "interaction_request",
+        id: "i1",
+        tool_call_id: "c1",
+        kind: "approval",
+        name: "save_note",
+        payload: {}
+      }, {
+        type: "interaction_resolved",
+        id: "i1",
+        tool_call_id: "c1"
+      });
+      await until(() => client.getState().pendingInteraction === null && client.getState().status === "streaming");
+      expect(results).toEqual([]);
+      live.close();
+      await sending;
+
+      expect(results).toEqual([
+        {
+          toolCallId: "c1",
+          name: "save_note",
+          input: { id: "c1" },
+          state: "output_available",
+          summary: "{\"of\":\"c1\"}"
+        },
+        {
+          toolCallId: "c2",
+          name: "save_note",
+          input: { id: "c2" },
+          state: "output_error",
+          summary: "{\"of\":\"c2\"}"
+        }
+      ]);
+
+      // Reading the conversation again tells nothing new.
+      await client.openSession(SESSION);
+      expect(results).toHaveLength(2);
+    });
+
+    it("tells nothing twice of a call the stream had settled before it broke", async () => {
+      const record = recordOf([
+        userSaid("save it"),
+        called(recordedCall("c1", "output_available"), recordedCall("c2", "output_available"))
+      ]);
+      const {
+        client,
+        live,
+        results
+      } = listening(() => json(record));
+      const sending = client.send("save it");
+
+      live.push(recordedTurn.frames[0], { type: "step_start" }, inputOf("c1"), {
+        type: "tool_output_available",
+        id: "c1",
+        name: "save_note",
+        summary: "{}"
+      });
+      await until(() => results.length === 1);
+      live.close();
+      await sending;
+
+      expect(toldOf(results)).toEqual([["c1", "output_available"], ["c2", "output_available"]]);
+    });
+
+    it("tells of a watched turn's calls as it ends, not of those ended when it was opened", async () => {
+      const earlier = [userSaid("earlier"), called(recordedCall("c0", "output_unknown")), userSaid("now")];
+      const running = recordOf([
+        ...earlier,
+        called(recordedCall("c1", "output_available"), recordedCall("c2", "output_unknown"), recordedCall("c3", "interrupted"))
+      ], "m2");
+      const ended = recordOf([
+        ...earlier,
+        called(
+          recordedCall("c1", "output_available"),
+          recordedCall("c2", "output_available"),
+          recordedCall("c3", "interrupted"),
+          recordedCall("c4", "output_denied")
+        )
+      ]);
+      let turnRuns = true;
+      const { client, results } = listening(() => {
+        const record = turnRuns ? running : ended;
+
+        return json(record);
+      });
+      const opening = client.openSession(SESSION);
+
+      await until(() => client.getState().status === "observing");
+      expect(results).toEqual([]);
+      turnRuns = false;
+      await opening;
+
+      expect(toldOf(results)).toEqual([["c2", "output_available"], ["c3", "interrupted"], ["c4", "output_denied"]]);
+    });
+
+    it("tells nothing as another conversation takes the view's place", async () => {
+      const mine = recordOf([userSaid("save it"), called(recordedCall("c1", "output_available"))]);
+      const other = recordOf([userSaid("hi"), called(recordedCall("c5", "output_available"))], null, "other");
+      const {
+        client,
+        live,
+        results
+      } = listening(path => {
+        const record = path === "/sessions/other" ? other : mine;
+
+        return json(record);
+      });
+
+      void client.send("save it");
+      live.push(recordedTurn.frames[0], { type: "step_start" }, inputOf("c1"));
+      await until(() => client.getState().messages.length === 2);
+      await client.openSession("other");
+      await client.openSession(SESSION);
+      live.close();
+
+      expect(results).toEqual([]);
+    });
+
+    it("tells of a call the view gave up on, once the record is read", async () => {
+      const record = recordOf([userSaid("save it"), called(recordedCall("c1", "output_available"))]);
+      let reachable = false;
+      const {
+        client,
+        live,
+        results
+      } = listening(() => reachable ? json(record) : new Response("bad gateway", { status: 502 }));
+      const sending = client.send("save it");
+
+      live.push(recordedTurn.frames[0], { type: "step_start" }, inputOf("c1"));
+      await until(() => client.getState().messages.length === 2);
+      live.close();
+      await sending;
+      expect(results).toEqual([]);
+      reachable = true;
+      await client.openSession(SESSION);
+
+      expect(toldOf(results)).toEqual([["c1", "output_available"]]);
+    });
   });
 
   it("decodes a character split across network chunks", async () => {

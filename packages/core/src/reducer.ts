@@ -7,9 +7,14 @@
 // assistant message appears with its first part; a fold's seam lands before the turn's message
 // while the turn has shown nothing, after the output once it has.
 
-import type { AssistantPart, ChatAttachment, CompactionMode, Frame, NoticeCode, ToolState, UiMessage } from "./protocol";
+import type { AssistantPart, ChatAttachment, CompactionMode, Frame, NoticeCode, SessionDetail, ToolState, UiMessage } from "./protocol";
 
 import { attachmentDataUrl, attachmentFromDataUrl } from "./attachments";
+
+/**
+ * One tool part of an assistant message.
+ */
+export type ToolPart = Extract<AssistantPart, { type: "tool" }>;
 
 /**
  * A streaming turn's reduction. Start one per turn with {@link startTurn}.
@@ -322,6 +327,26 @@ export function settleInterrupted(reduction: TurnReduction): TurnReduction {
       : part),
     reduction.keys
   );
+}
+
+// What a running turn's record holds a call at before its end: as not run, while it has not run
+// yet, and as of unknown outcome, while it runs (PROTOCOL.md §7.3).
+const PLACEHOLDER_STATES: ReadonlySet<ToolState> = new Set(["interrupted", "output_unknown"]);
+
+/**
+ * The calls a session's record shows ended. While a turn runs, those of it — after the message
+ * that started it, once that is recorded — which hold a placeholder have not.
+ */
+export function endedCalls(detail: SessionDetail): ToolPart[] {
+  const runsFrom = detail.turn_active && detail.last_message_id === detail.turn_message_id
+    ? detail.messages.findLastIndex(message => message.role === "user")
+    : detail.messages.length;
+
+  return detail.messages.flatMap((message, index) => message.role === "assistant"
+    ? message.parts
+        .filter(part => part.type === "tool")
+        .filter(part => TERMINAL_TOOL_STATES.has(part.state) && !(index > runsFrom && PLACEHOLDER_STATES.has(part.state)))
+    : []);
 }
 
 /**

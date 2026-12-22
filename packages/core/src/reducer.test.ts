@@ -1,9 +1,9 @@
-import type { Frame, UiMessage } from "./protocol";
+import type { AssistantPart, Frame, SessionDetail, ToolState, UiMessage } from "./protocol";
 import type { TurnReduction } from "./reducer";
 
 import { describe, expect, it } from "vitest";
 
-import { appendNotice, applyFrame, settleInterrupted, startTurn, userMessage } from "./reducer";
+import { appendNotice, applyFrame, endedCalls, settleInterrupted, startTurn, userMessage } from "./reducer";
 
 function reduce(frames: Frame[], history: UiMessage[] = []): TurnReduction {
   return frames.reduce((reduction, frame) => applyFrame(reduction, frame), startTurn(history, userMessage("go")));
@@ -405,5 +405,64 @@ describe("settleInterrupted and appendNotice", () => {
         { type: "notice", code: "outcome_unknown" }
       ]
     });
+  });
+});
+
+function recordedCall(id: string, state: ToolState): AssistantPart {
+  return {
+    type: "tool",
+    tool_call_id: id,
+    name: "save_note",
+    input: {},
+    state
+  };
+}
+
+describe("endedCalls", () => {
+  const earlier: AssistantPart[] = [recordedCall("c1", "output_unknown")];
+  const last: AssistantPart[] = [
+    recordedCall("c2", "output_available"),
+    recordedCall("c3", "output_unknown"),
+    recordedCall("c4", "interrupted")
+  ];
+  const messages: UiMessage[] = [
+    userMessage("earlier"),
+    { role: "assistant", parts: earlier },
+    userMessage("now"),
+    { role: "assistant", parts: last }
+  ];
+
+  it.each([
+    {
+      name: "every ended call once no turn runs",
+      turn: null,
+      last: "m2",
+      ids: ["c1", "c2", "c3", "c4"]
+    },
+    {
+      name: "not the placeholders of the turn that runs",
+      turn: "m2",
+      last: "m2",
+      ids: ["c1", "c2"]
+    },
+    {
+      name: "those of earlier turns while the running one's message is not recorded",
+      turn: "m3",
+      last: "m2",
+      ids: ["c1", "c2", "c3", "c4"]
+    }
+  ])("reads $name", ({
+    turn,
+    last: recorded,
+    ids
+  }) => {
+    const detail = {
+      messages,
+      turn_active: turn !== null,
+      turn_message_id: turn,
+      last_message_id: recorded
+    } as SessionDetail;
+
+    expect(endedCalls(detail).map(part => part.tool_call_id)).toEqual(ids);
   });
 });

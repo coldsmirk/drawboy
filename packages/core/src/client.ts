@@ -12,7 +12,6 @@
 
 import type {
   AnswerResponse,
-  AssistantPart,
   AssistantStatus,
   CancelRequest,
   CancelResponse,
@@ -33,7 +32,7 @@ import type {
   ToolState,
   UiMessage
 } from "./protocol";
-import type { TurnReduction } from "./reducer";
+import type { ToolPart, TurnReduction } from "./reducer";
 import type { Transport, TransportInit } from "./transport";
 
 import { nanoid } from "nanoid";
@@ -43,6 +42,7 @@ import { parseFrame, PROTOCOL_HEADER, PROTOCOL_VERSION } from "./protocol";
 import {
   appendNotice,
   applyFrame,
+  endedCalls,
   sentAs,
   settleInterrupted,
   startTurn,
@@ -83,8 +83,10 @@ export interface AssistantClientAdapters {
    */
   onUnauthorized?: (error: TransportError) => void;
   /**
-   * Every settled tool call — the host's cache-invalidation seam (the input names what the call
-   * touched).
+   * Every tool call that ends, once — the host's cache-invalidation seam (the input names what the
+   * call touched). Told as the turn's stream says it, or, for a call that ended without the view
+   * hearing it, as the server's record takes the view's place: after a broken stream, or of a turn
+   * the view watches. A conversation opened with its calls ended tells none of them.
    */
   onToolResult?: (result: ToolResult) => void;
   /**
@@ -476,8 +478,13 @@ function usageOf(context: SessionContext): ContextUsage | null {
     : null;
 }
 
+// What the host has heard of is kept by conversation: a call's id is unique within one.
+function heardKey(sessionId: string, toolCallId: string): string {
+  return JSON.stringify([sessionId, toolCallId]);
+}
+
 // The tool part a settled call's frame addresses, searched from the newest message back.
-function toolPartOf(messages: UiMessage[], toolCallId: string): Extract<AssistantPart, { type: "tool" }> | undefined {
+function toolPartOf(messages: UiMessage[], toolCallId: string): ToolPart | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
 
@@ -516,6 +523,8 @@ export function createAssistantClient(
   let view = 0;
   // Bumped by every session opening, so a slower one cannot land over a later one.
   let navigations = 0;
+  // The calls whose end is no news: told to the host, or ended when their conversation was opened.
+  const heard = new Set<string>();
 
   function setState(patch: Partial<AssistantClientState>): void {
     state = { ...state, ...patch };
@@ -760,9 +769,43 @@ export function createAssistantClient(
     }
   }
 
+  // Tell the host of a call's end, unless it has heard of it.
+  function report(sessionId: string, result: ToolResult): void {
+    const { onToolResult } = adapters;
+    const key = heardKey(sessionId, result.toolCallId);
+
+    if (onToolResult && !heard.has(key)) {
+      heard.add(key);
+      isolate(() => onToolResult(result));
+    }
+  }
+
+  // Show the server's record of the view's conversation in place of its messages, and tell of
+  // each call it shows ended that the host has not heard of.
+  function showRecord(detail: SessionDetail, patch: Partial<AssistantClientState> = {}): void {
+    setState({
+      ...patch,
+      messages: detail.messages,
+      usage: usageOf(detail.context) ?? state.usage
+    });
+    reportRecord(detail);
+  }
+
+  function reportRecord(detail: SessionDetail): void {
+    for (const part of endedCalls(detail)) {
+      report(detail.id, {
+        toolCallId: part.tool_call_id,
+        name: part.name,
+        input: part.input,
+        state: part.state,
+        summary: part.summary ?? ""
+      });
+    }
+  }
+
   // A settled call, reported to the host with the input it ran on.
   function reportToolResult(frame: Frame, messages: UiMessage[]): void {
-    const { onToolResult } = adapters;
+    const { sessionId } = state;
     let settled: ToolState | null = null;
 
     switch (frame.type) {
@@ -796,19 +839,17 @@ export function createAssistantClient(
       }
     }
 
-    if (!onToolResult || settled === null || !("summary" in frame)) {
+    if (sessionId === null || settled === null || !("summary" in frame)) {
       return;
     }
 
-    const result: ToolResult = {
+    report(sessionId, {
       toolCallId: frame.id,
       name: frame.name,
       input: toolPartOf(messages, frame.id)?.input ?? null,
       state: settled,
       summary: frame.summary
-    };
-
-    isolate(() => onToolResult(result));
+    });
   }
 
   // Read a turn's stream to its end, reporting each new reduction to `track`. Resolves whether
@@ -902,7 +943,7 @@ export function createAssistantClient(
       const detail = await readSession(sessionId);
 
       if (generation === view && state.status === "idle" && !detail.turn_active) {
-        setState({ messages: detail.messages, usage: usageOf(detail.context) ?? state.usage });
+        showRecord(detail);
       }
     } catch {
       // The view's next read shows it.
@@ -933,7 +974,7 @@ export function createAssistantClient(
 
         if (!(detail.turn_active && detail.turn_message_id === messageId)) {
           // This turn is recorded (another may run by now: the watch shows it when it ends).
-          setState({ messages: detail.messages, usage: usageOf(detail.context) ?? state.usage });
+          showRecord(detail);
         }
 
         observed = detail.turn_active ? detail.turn_message_id : null;
@@ -972,12 +1013,7 @@ export function createAssistantClient(
 
         if (!detail.turn_active) {
           observed = null;
-          setState({
-            status: "idle",
-            cancelling: false,
-            messages: detail.messages,
-            usage: usageOf(detail.context) ?? state.usage
-          });
+          showRecord(detail, { status: "idle", cancelling: false });
 
           return;
         }
@@ -1470,7 +1506,17 @@ export function createAssistantClient(
         return;
       }
 
+      // The view's own conversation read again: what ended since is news. Another's calls that
+      // ended before it was opened are not.
+      const readAgain = detail.id === state.sessionId;
+
       leaveView();
+
+      if (!readAgain) {
+        for (const part of endedCalls(detail)) {
+          heard.add(heardKey(detail.id, part.tool_call_id));
+        }
+      }
 
       const opened = view;
 
@@ -1488,6 +1534,10 @@ export function createAssistantClient(
         status: detail.turn_active ? "observing" : "idle",
         model: (resumed ? detail : state).model
       });
+
+      if (readAgain) {
+        reportRecord(detail);
+      }
 
       if (detail.turn_active) {
         await watch(detail.id, opened);
