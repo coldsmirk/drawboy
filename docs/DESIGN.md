@@ -1,10 +1,9 @@
 # drawboy — Design record
 
-**Status: implemented (2026-12, protocol v4).** drawboy is an embeddable AI-assistant framework
-extracted from the Heddle integration platform's production assistant: the same durability
-invariants, interaction machinery, context management, and UI — with every Heddle-specific
-assumption replaced by a host seam, and (since v2) its own tool loop and transcript instead of
-rig's. This record is the *why*: the architecture, the port contracts, the invariants, and the
+**Status: implemented (2026-12, protocol v5).** drawboy is an embeddable AI-assistant framework: a
+turn engine with its own tool loop and transcript, a runtime that keeps a conversation whole across
+replicas and crashes, and a UI that draws it — with everything of the domain left to a host seam.
+This record is the *why*: the architecture, the port contracts, the invariants, and the
 naming ledger. The wire contract lives in [PROTOCOL.md](PROTOCOL.md); it wins on wire questions.
 
 - [1. Vision](#1-vision)
@@ -33,9 +32,7 @@ protocol, and a Mantine UI that renders it all.
 rig-core is the **provider transport** — one streaming completion per round — and nothing more:
 no rig type crosses the core's public API, and none is ever persisted.
 
-Provenance: `heddle/crates/assistant` (core), `heddle/apps/heddle/src/api/assistant.rs` (host
-pipeline, generalized into `drawboy-host`), `heddle/console/app/src/assistant/` (UI). The heddle
-test harness (a scripted, in-process OpenAI-compatible mock provider) doubles as the example
+The test harness (a scripted, in-process OpenAI-compatible mock provider) doubles as the example
 host's offline model and the playground's scenario director.
 
 ## 2. Artifacts
@@ -43,7 +40,7 @@ host's offline model and the playground's scenario director.
 | artifact | what it is |
 | --- | --- |
 | `drawboy` (crate) | The core: the turn engine (`run_turn`) that drives the tool loop round by round, the `Tool` / `ToolSet` API, interactions (`InteractionBroker`, `AskQuestion`), the versioned transcript (`Entry`) and provider-aware replay, compaction (fold records + executed-actions ledger), memory, the model-knowledge stack (catalog, `ModelFacts` probes, `resolve_model`), `Frame` / `UiMessage`. No web framework, no database. |
-| `drawboy-host` (crate) | The framework-agnostic runtime: the storage **ports** (it owns them), the `Host` seam, `Principal`, and the `Assistant` — the turn lifecycle (claim, heartbeat, checkpoint, commit, replay, cancel, shutdown, panic recovery), sessions, `ProviderService`, `MemoryService`, the relay. Feature `in-memory` ships single-process stores; feature `conformance` ships the port conformance suite. |
+| `drawboy-host` (crate) | The framework-agnostic runtime: the storage **ports** (it owns them), the `Host` seam, `Models`, `Principal`, and the `Assistant` — the turn lifecycle (claim, heartbeat, checkpoint, commit, replay, cancel, shutdown, panic recovery), sessions, `ProviderService`, `MemoryService`, the relay. Feature `in-memory` ships single-process stores; feature `conformance` ships the port conformance suite. |
 | `drawboy-axum` (crate) | The HTTP adapter only: `chat_router` and `admin_router`, the `Caller` extractor, the typed DTOs, and the one error shape. |
 | `drawboy-postgres` (crate) | sqlx implementations of every port, a versioned migration runner, and the LISTEN/NOTIFY relay. Depends on `drawboy-host`, not on axum. |
 | `@coldsmirk/drawboy-core` (npm) | Framework-free protocol types, the SSE parser, the `UiMessage` reducer, `createAssistantClient` (a subscription store with an explicit turn state machine and send reconciliation), and `createAdminClient`. |
@@ -72,10 +69,10 @@ host's offline model and the playground's scenario director.
 - **The engine** (`drawboy::run_turn`) owns the loop: per round it assembles the context (fold
   memo + tail, replayed for the target provider), streams one completion through the
   `Transport`, shapes the stream into frames (exact steps, block ids, tool-input deltas, inline
-  `<think>` splitting per model profile), and runs the round's calls in order — prepare
-  arguments → validate against the schema → park for approval → checkpoint the intent (mutating
-  tools) → execute under a budget that excludes this call's park → record the capped result →
-  checkpoint. Every checkpoint is a whole transcript: the round's calls not run yet carry a
+  `<think>` splitting per model profile), and runs the round's calls in order — prepare the input →
+  repair and validate it by the schema → let the tool check it → ask the turn's approval policy, and
+  park where it asks → checkpoint the intent (mutating tools) → execute under a budget that excludes
+  this call's park → record the capped result → checkpoint. Every checkpoint is a whole transcript: the round's calls not run yet carry a
   not-executed placeholder until a later checkpoint replaces it. Retries happen only before a
   round produced output; a context overflow folds and retries once. Folds are sized from the
   model's window (the recent context kept, the memo, and the summarizer's own request), so a small
@@ -83,11 +80,11 @@ host's offline model and the playground's scenario director.
   client leaving — a reader that stopped reading counts, for good — the server shutting down).
 - **The transcript** is drawboy's own, versioned per entry (`ENTRY_FORMAT`): a user entry, one
   assistant entry per round (content in stream order, its end — stop, length, content filter, or
-  an interruption with its cause), and one tool-result entry per call (outcome, output, data
-  parts). Folds are append-only records (`FOLD_FORMAT`) with their seam position and watermark;
+  an interruption with its cause), and one tool-result entry per call (outcome, output, the
+  cards it showed with their answers, what its view is given, data parts). Folds are append-only records (`FOLD_FORMAT`) with their seam position and watermark;
   the history itself never shrinks.
 - **The runtime** (`drawboy_host::Assistant`) owns everything around a turn: validation, the
-  claim, the heartbeat, the journal the engine checkpoints through, the commit before the terminal
+  claim, the heartbeat, the host's word on the turn (`Host::prepare`), the journal the engine checkpoints through, the commit before the terminal
   frame, background commit replay, the relay, provider and memory services — independent of any
   web framework. The HTTP adapter is a thin mapping.
 - **Frames**: the engine emits content frames and a failed turn's `error` / `abort`; the runtime
@@ -112,10 +109,10 @@ pub trait SessionStore: Send + Sync {
     async fn renew(&self, lease: &Lease, duration: Duration) -> Result<LeaseStatus, StoreError>;
     async fn checkpoint(&self, lease: &Lease, base: u32, entries: &[StoredEntry]) -> Result<LeaseStatus, StoreError>;
     /// The card the running turn waits on (`None`: none) — what every replica checks answers against.
-    async fn park(&self, lease: &Lease, interaction: Option<&ParkedInteraction>) -> Result<LeaseStatus, StoreError>;
+    async fn park(&self, lease: &Lease, interaction: Option<&Interaction>) -> Result<LeaseStatus, StoreError>;
     async fn complete(&self, lease: &Lease, commit: &TurnCommit) -> Result<CompleteOutcome, StoreError>;
     async fn release(&self, lease: &Lease) -> Result<LeaseStatus, StoreError>;
-    async fn request_cancel(&self, owner: &Principal, session_id: &str) -> Result<CancelOutcome, StoreError>;
+    async fn request_cancel(&self, owner: &Principal, session_id: &str, message_id: &str) -> Result<CancelOutcome, StoreError>;
     async fn meta(&self, owner: &Principal, session_id: &str) -> Result<Option<SessionMeta>, StoreError>;
     async fn read(&self, owner: &Principal, session_id: &str, since: u32) -> Result<Option<SessionRead>, StoreError>;
     async fn list(&self, owner: &Principal, cursor: Option<&SessionCursor>, limit: u32) -> Result<Vec<SessionSummary>, StoreError>;
@@ -133,12 +130,15 @@ pub trait SessionStore: Send + Sync {
 - **checkpoint** replaces the rows from the turn's `base` on — each checkpoint supersedes the
   turn's previous one — and a crashed turn's last checkpoint simply stands (every checkpoint is
   coherent: each call it records has a result).
-- **park** records the card the running turn waits on, fenced like a checkpoint, before the card
-  is announced; `SessionMeta::parked` reads it back while the turn runs, and a claim, a commit, or
-  a release clears it. An answer is checked against it on whichever replica it lands.
+- **park** records the whole card the running turn waits on, fenced like a checkpoint, before the
+  card is announced; `SessionMeta::parked` reads it back while the turn runs, and a claim, a commit,
+  or a release clears it. An answer is judged against it on whichever replica it lands: what an answer
+  may say depends on what the card asks.
 - **complete** is the single exit: entries, folds, occupancy (with its source), tool groups, and
   the lease release in one fenced write — `Committed`, `AlreadyCommitted` (a replay of a landed
   commit, recognized by the last committed token), or `Superseded`.
+- **release** ends a lease with nothing written — and removes a session in which nothing was ever
+  recorded, so a first message the host refuses leaves no empty conversation in the list.
 - Reads, lists, search, cancel, and delete are **owner-scoped**: another principal's session does
   not exist.
 
@@ -147,16 +147,17 @@ pub trait SessionStore: Send + Sync {
 pub trait ProviderStore: Send + Sync {
     async fn state(&self) -> Result<Option<AssistantState>, StoreError>;   // enabled + active
     async fn set_state(&self, state: &AssistantState) -> Result<(), StoreError>;
-    async fn list(&self) -> Result<Vec<ProviderRecord>, StoreError>;
-    async fn get(&self, provider: &str) -> Result<Option<ProviderRecord>, StoreError>;
-    /// `KeyUpdate::Keep { base_url }` keeps the key only while it is stored with that endpoint
-    /// (`PutOutcome::Moved` otherwise); the update's measured offered models take their facts.
-    async fn put(&self, provider: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError>;
-    /// Initialize from the environment only while no state is stored — atomically; a state stored
+    async fn list(&self) -> Result<Vec<ProviderConfig>, StoreError>;
+    async fn get(&self, id: &str) -> Result<Option<ProviderConfig>, StoreError>;
+    /// `KeyUpdate::Keep { base_url }` keeps the key only while it is stored with that endpoint, and a
+    /// stored provider's kind never changes (`PutOutcome::Moved` otherwise); the update's measured
+    /// offered models take their facts.
+    async fn put(&self, id: &str, update: &ProviderUpdate) -> Result<PutOutcome, StoreError>;
+    /// Take the model the assistant was started with, only while no state is stored — atomically; a state stored
     /// meanwhile wins (`Adoption::Declined`) and nothing is written.
-    async fn adopt(&self, provider: &str, update: &ProviderUpdate, state: &AssistantState) -> Result<Adoption, StoreError>;
+    async fn adopt(&self, id: &str, update: &ProviderUpdate, state: &AssistantState) -> Result<Adoption, StoreError>;
     /// Also clears the active pointer when it named the provider, and withdraws its offered models.
-    async fn delete(&self, provider: &str) -> Result<bool, StoreError>;
+    async fn delete(&self, id: &str) -> Result<bool, StoreError>;
     async fn offered(&self) -> Result<Vec<OfferedModel>, StoreError>;          // in order
     /// Whole-list replace: every entry names a stored provider, each (provider, model) once;
     /// concurrent replacements serialize.
@@ -182,7 +183,7 @@ pub trait Relay: Send + Sync + 'static {
     async fn publish_answer(&self, answer: &RelayedAnswer) -> Result<Published, StoreError>;
     /// Take recorded answers for locally parked cards (each is taken at most once).
     async fn take_answers(&self, interaction_ids: &[String]) -> Result<Vec<RelayedAnswer>, StoreError>;
-    async fn publish_cancel(&self, session_id: &str) -> Result<Published, StoreError>;
+    async fn publish_cancel(&self, session_id: &str, message_id: &str) -> Result<Published, StoreError>;
     /// Deliver the other replicas' signals; after every (re)connect call `RelaySink::resync`
     /// (the runtime also resyncs the parked cards every `renew_every`: signals are wakeups).
     fn listen(&self, sink: RelaySink);
@@ -194,7 +195,8 @@ pub trait UsageRecorder: Send + Sync {
 }
 ```
 
-`ProviderRecord` carries the key as entered — stored in plaintext, by decision (§9) — the model, the base URL,
+A `ProviderConfig` is what an operator set up, by an `id` of its own; its `kind` is what it speaks,
+and several may be of one kind. It carries the operator's `label`, the key as entered — stored in plaintext, by decision (§9) — the model, the base URL,
 and `ModelSettings` (the operator's window/vision/effort overrides plus the provider's measured
 `ModelFacts`). An `OfferedModel` is a model users may choose beside the default: its provider, the
 model id, the label users see, and the `ModelFacts` measured at the endpoint it records
@@ -208,45 +210,55 @@ atomically. `LocalRelay` and `NoUsage` are the single-replica / no-accounting de
 ```rust
 #[async_trait]
 pub trait Host: Send + Sync + 'static {
-    /// Byte-stable across requests (providers cache the prefix); names the tool groups, if any.
-    fn system_prompt(&self) -> &str;
-    /// This turn's tools; `memory` offers the built-in remember / forget_memory tools, granted
-    /// explicitly (behind approval if writes should ask first).
-    fn tools(&self, turn: &TurnContext, memory: &MemoryTools) -> ToolSet;
-    /// What is true right now (the page, the selection) — rides with the turn's message, never persisted.
-    fn context_document(&self, turn: &TurnContext) -> Option<String> { None }
-    fn memory_scope_key(&self, turn: &TurnContext) -> Option<String> { None }
-    async fn validate_scope_key(&self, scope_key: &str) -> Result<(), String> { Ok(()) }
-    fn summary_directives(&self) -> SummaryDirectives { SummaryDirectives::default() }
-    /// The words a request is answered in, chosen per request from what the host established.
-    fn lexicon(&self, context: &HostContext) -> Lexicon { Lexicon::default() }
-    fn turn_policy(&self) -> TurnPolicy { TurnPolicy::default() }
+    /// What this turn runs with, or why the host refuses it.
+    async fn prepare(&self, turn: &TurnContext) -> Result<TurnSetup, HostRefusal>;
     /// Each frame the turn sends, from `turn_start` to `finish`, whether or not the client still
     /// reads — what a host's metrics of its turns and their tool calls are read from. Must not block.
     fn observe(&self, turn: &TurnContext, frame: &Frame) {}
 }
+
+TurnSetup::new(system_prompt).tools(set).context_document(text)
+    .turn_policy(policy).summary_directives(directives)
 ```
+
+**One hook decides a turn.** `prepare` is asked once the session is held and before anything is
+recorded or sent, so it may wait: a quota, an entitlement, a closed conversation are read there with
+`?`, from the host's own database. While it runs the lease is renewed, and a stop, a shutdown or a
+client that leaves drops its future. A refusal is the host's own `HostRefusal` — `invalid`,
+`forbidden`, `conflict`, `too_many_requests`, with the host's code and words —, and any error is one
+too, told as `503 host_unavailable` and logged. A turn that ends there was never one: nothing is
+recorded, and a session it would have begun does not exist. A compaction the user asks for sends the
+conversation as a turn does, so it is asked of the host as well; a fold inside a turn is that turn's.
+What the prompt, the tools, the limits and the language of a memo are may each differ by tenant and by
+person; only the prompt's stability within a session is asked for, since providers cache the prefix.
+
+`TurnContext` gives the **trusted** principal and host context, the session id, the **untrusted**
+client context (whatever the client sent), the message that began the turn, and the memory tools bound
+to it where the assistant keeps memory.
+
+Tools implement `drawboy::Tool` — `name`, `description`, `input_schema`, `effect` (required:
+`ReadOnly` or `Mutating`), an optional `prepare_input`, an optional `check_input` (a refusal over the
+input's content, decided before any approval card is shown), and
+`call(input, &ToolContext) -> Result<ToolOutput, ToolError>`: the value or the error the model reads,
+each with an optional `display` its view is given instead, and an error that says whether the call may
+have taken effect. They gather into a `ToolSet` (`tool`, deferred `group`s behind the stable
+`load_tool_group` meta tool, `approval`, `max_tool_runtime`). A set never panics over a tool that
+cannot serve: `check` names the first one, and a turn is refused a set that has one. `ToolContext`
+gives a call its id, its data sink, its questions, and word that the turn must stop.
+
+**Whether a call asks is one policy of the turn's set**, judged with the input the call would run
+with; the default is by effect, so a host that lets a change run unasked says so.
 
 A turn runs in the tracing span `start_turn` was called in, as does every task it starts — its
 lease's heartbeat, a commit replayed — so a host's request span holds what the turn, its tools
 and its hooks trace.
 
-`TurnContext` gives the hooks the **trusted** principal and host context, the session id, and
-the **untrusted** client context (whatever the client sent). Tools implement `drawboy::Tool` —
-`name`, `description`, `input_schema`, `effect` (required: `ReadOnly` or `Mutating`), an optional
-`prepare_arguments`, an optional `check_arguments` (a refusal over the arguments' content, decided
-before any approval card is shown and answered as a failed call is: a text or an object under
-`error`), and `call(input, &ToolContext)` — and gather into a `ToolSet` (`tool`,
-`tool_requiring_approval`, deferred `group`s behind the stable `load_tool_group` meta tool,
-`max_tool_runtime`). `ToolContext` gives a call its id, its data sink, and its interactions.
-
-Assembly:
+Assembly — what a turn runs with is `prepare`'s; what the process stands on is the builder's:
 
 ```rust
-let assistant = Assistant::builder(host)
-    .sessions(store).providers(providers).memories(memories)
+let assistant = Assistant::builder(host, sessions, Models::managed(providers))   // or one ModelConfig
+    .memory(memories).memory_scopes(scopes)
     .relay(relay).usage(recorder).limits(limits).lease(lease)
-    .env_bootstrap(AssistantConfig::from_env("MYAPP_ASSISTANT"))
     .build();
 let app = Router::new()
     .nest("/assistant", drawboy_axum::chat_router(assistant.clone()).layer(user_auth))
@@ -260,12 +272,20 @@ axum::serve(listener, app)
     .await?;
 ```
 
+What an assistant cannot do without, `builder` takes, so `build` has nothing left to fail at. What it
+may go without — memory, an operator's providers — it says it has not (`memory()`, `providers()`
+answer `None`), and the admin router mounts no route for it. `MemoryScopes` names the scopes a host
+keeps memory by, and judges their names.
+
 The host's user middleware puts a `Principal` on each chat request as an extension; a request
 without one is refused (`401`) — a missing middleware fails closed. Where the middleware
 establishes more of the request — the sign-in it rode, the language it is answered in — it puts a
 `HostContext` beside the principal, which drawboy never reads itself: it hands it back to the
-turn's hooks (`TurnContext::host_context`) and to `Host::lexicon`, which chooses the words that
-request is answered in, its stream's and its session read's alike.
+turn's hooks (`TurnContext::host_context`).
+
+drawboy says no word to a user: a view is given codes, and says them in its reader's language. What
+the server writes in English is for the model or for whoever reads a log. A host's refusal alone
+carries words a view shows as they stand.
 
 Whoever reads a conversation reads all of it: every tool's arguments and answers and the model's
 reasoning reach their browser, whatever the page draws. So the person a turn acts for must be
@@ -290,7 +310,7 @@ trusted with everything its tools read.
 4. **Approval re-arms the lease** before the approved tool runs — a fenced renewal, not a read —
    so an approval arriving after a lapse never executes under a successor. A denial is final and
    wire-distinct (`tool_output_denied`; the outcome is structural, never a substring scan), and is
-   checkpointed, with the words it carries, before anything follows it: a call asked again with a
+   checkpointed, with the reason it carries, before anything follows it: a call asked again with a
    change is another call, on another card.
 5. **Append-only transcript, assembled context.** Compaction appends a fold record and moves a
    watermark; it never rewrites history. The model reads the assembled view: the latest memo
@@ -303,7 +323,11 @@ trusted with everything its tools read.
    the recorded fixtures assert the TypeScript reducer agrees.
 7. **Interaction parks are unbounded but accounted.** A human decision has no deadline; parked
    time is not charged to the tool's runtime budget; a park ends when the client leaves. A card
-   is journaled before it is announced, so every replica gives an answer the same verdict.
+   is journaled whole before it is announced, so every replica gives an answer the same verdict, and a
+   wrong answer leaves the card waiting.
+8. **Nothing a host does makes drawboy panic.** A panic in a tool, in the approval policy, in `prepare`
+   or in `observe` is contained where it happened: the call fails, the card is shown, the turn is
+   refused, the frame goes on.
 
 ## 7. Frontend stack constitution
 
@@ -327,24 +351,35 @@ themselves, inkstone (the newest library scaffolding) wins; deviations are logge
 | husky | `commit-msg` → commitlint, `pre-commit` → lint-staged, `pre-push` → `pnpm typecheck && pnpm test` | inkstone/nodeloom |
 | release | `cliff.toml` + `RELEASING.md` + `scripts/version.ts` (jiti) + `version:{patch,minor,major}` scripts | inkstone |
 | package.json shape | `exports` with `source` condition, ESM-only `types`/`default`, `files: ["dist"]`, `publishConfig` stripping `source`; styles shipped as `"./styles.css"` with `sideEffects: ["*.css"]` | inkstone + nodeloom-mantine |
-| example app | Vite `8.3.4` + `@vitejs/plugin-react` `6.1.2` | heddle console |
-| list virtualization | `@tanstack/react-virtual` `^3.14.18` (the transcript) | heddle console, ledger (mantine), vef-framework-react |
+| example app | Vite `8.3.4` + `@vitejs/plugin-react` `6.1.2` | — |
+| list virtualization | `@tanstack/react-virtual` `^3.14.18` (the transcript) | ledger (mantine), vef-framework-react |
 | math | `katex` on the line `rehype-katex` renders with (`^0.16`): the stylesheet `math.css` imports must be the renderer's own, so the two move together | — |
 
 ## 8. Naming ledger
 
-Every significant public name, with rejected alternatives and rationale. Rule of thumb: **keep
-the heddle name where the general concept is unchanged**, **rename where the heddle name encoded
-heddle**.
+Every significant public name, with rejected alternatives and rationale. Rule of thumb: **the AI
+SDK's word where the meaning is the same**, else the field's; a word of our own needs a reason that
+fits in a sentence.
 
 | name | rejected | rationale |
 | --- | --- | --- |
-| **drawboy** | — | The weaver's assistant who pulled the cords the weaver called for. Heddle is the loom; drawboy its assistant — "the assistant that works any loom". |
+| **drawboy** | — | The weaver's assistant, who pulled the cords the weaver called for: the assistant that works any loom. |
 | `drawboy-host` (crate) | keeping the runtime in `drawboy-axum`; `drawboy-runtime`, `drawboy-kit` | The runtime is what a *host* embeds, whatever its web framework; putting ports in the axum crate made `drawboy-postgres` depend on axum. `-runtime` collides with async-runtime vocabulary; `-kit` says nothing. |
 | `Principal` | `UserId`, `Owner`, `Actor` | Security vocabulary for "who a request acts for", established by the host's authentication — not necessarily a user (a service account, a tenant). Stores call the same value `owner`. |
 | `TurnContext` | `TurnHandle` (v1), `TurnInfo` | What a turn's hooks read: the trusted principal and host context, and the untrusted client context. v1's `TurnHandle` wired tools to rig; tools now take a `ToolContext` per call, so the turn-level value is plain context. |
 | `HostContext` | facts carried in the client context; a field per fact on `Principal`; a type parameter of the `Host` | What the host's middleware established of a request beside who it acts for — trusted, opaque to drawboy, read back by type. The client context is untrusted, so a host must never take such a fact from it; `Principal` is an identity stores compare, and a fact of one request is no part of it; a type parameter would infect every handler (the reason ports are `dyn`). |
-| `Host::lexicon(&HostContext)` | one `Lexicon` read when the assistant is built | A host may answer each person in their own language: the words follow the request, as the principal does. |
+| `Host::prepare` / `TurnSetup` | a hook for each of the prompt, the tools, the context document, the policy, the directives (0.6); `configure`, `begin`; a `before_turn` guard beside them | One decision, made once, where the host may wait and may say no: seven synchronous hooks could do neither, and each guessed what the others had read. It prepares a turn that has not begun, which `begin` would claim; what it gives is the turn's setup. |
+| `HostRefusal` (`invalid`, `forbidden`, `conflict`, `too_many_requests`) | an HTTP status the host picks; one free `reason` string; a refusal enum of drawboy's own | The kinds say what a refusal is about, for any adapter, HTTP or not; the code and the words are the host's, since only it knows what it refused. Any error converts, so a hook reads its database with `?` — and is told to nobody but the log. |
+| `Models` / `Models::managed(store)` / `seeded_by` | `env_bootstrap` (0.6); a `ProviderStore` every host must bring; `Models::dynamic` | A host that names its model in code needs no store and no settings page, and one with an operator says who manages it. The seed is what a store starts from, wherever it was read — the environment was one place among others. Opaque, so several models named in code can come without a break. |
+| `ModelConfig` | `AssistantConfig` (0.6), `ProviderConfig` | It configures a model at a provider, never the assistant. `ProviderConfig` is the operator's stored provider. |
+| `MemoryScopes` | two hooks of the `Host` (0.6), `memory_scope_key` and `validate_scope_key` | Naming a scope and judging a name are one concern, a host without scopes has none of it, and each may wait. |
+| `MemoryScope::Global` | `Platform` (0.6), `Shared`, `Everyone` | What every conversation reads, whatever the host is; "platform" was the word of one host. |
+| `ToolOutput` / `ToolError` | `Value` for both, told apart by an `error` member; `ToolResult`; `ToolOutcome` returned by the tool | What a call came to stands in the type, so a value may hold a member named `error`, and an error may be of the host's own shape. `ToolOutcome` is the record's word, and says more than a tool can (denied, not executed). |
+| `ToolError::unknown` | a third variant beside `Ok` and `Err`; `timeout` | "It may have taken effect" is a kind of not knowing the end, whichever cause; a tool that waited in vain for a remote change is the one that knows it. |
+| `display` | `summary` (0.6), `ui`, `details` | What a view is given in the place of the output. A summary is one use of it; a count, an address or nothing are others. |
+| `prepare_input` / `check_input` | `prepare_arguments`, `check_arguments` (0.6) | `input` is the word everywhere else: the schema's, the frame's, the card's. |
+| `ToolSet::approval(policy)` / `Approval` | `tool_requiring_approval` (0.6), per tool; `needs_approval` on `Tool`; a list of names | Whether a call asks depends on the call — its input, the person, the turn — and is the host's word on its turn, never the tool's on itself. `Approval::{Required, NotRequired}` reads at the call; a `bool` would not say which way it goes. |
+| `ToolSet::check` / `ToolSetError` | panicking as the set is built (0.6); `build() -> Result` | Tools made from data (an MCP server's) are not a programmer's error. A chain that cannot fail stays a chain, and the turn is refused whole rather than run without a tool. |
 | `Tool::effect` / `ToolEffect` | `mutating() -> bool` defaulting to false (v1) | Required, two-valued, and named for what matters (does calling it change the world?): a default of "read-only" silently opted a tool out of record-before-execute. |
 | `ToolContext` | positional call args, `CallHandle` | A call's capabilities in one value: its id, its data sink, its interactions. |
 | `TurnJournal` | `TurnCheckpoint` + `LeaseProbe` closures (v1) | One seam for the turn's durable moments (checkpoint, re-arm) whose answers are one go/no-go vocabulary (`Recorded` / `Superseded` / `Unavailable`). |
@@ -357,16 +392,18 @@ heddle**.
 | `StoreError::{Transient, Permanent}` | `StoreError(String)` (v1) | The runtime must not retry a permanent failure (a rejected value) as if the database blinked. |
 | `Relay` / `LocalRelay` | `InteractionRelay` / `NullRelay` (v1) | It now carries cancels as well as answers; `LocalRelay` says "everything is local", which is exactly its semantics. |
 | `drawboy_postgres::migrate` | `bootstrap_schema` (v1) | The schema is versioned now (checksummed migrations under an advisory lock), so the verb is the standard one. |
-| `Verdict` (`Approved`, `Denied { words }`) | `approved: bool` beside an optional text; `reason`, `feedback`, `message` for the words | An approval cannot carry words, and the type says so. What a person says on declining is as often the change they want as the reason they refuse, so it is named for what it is — their words — everywhere: the answer, the frame, the transcript, the part. |
-| `ToolResultEntry::asked` / part `asked` | the host's registry saying which tools ask; reading it off `mutating` | Whether the user was asked is a fact of the call, not of its tool: a refused argument never reaches a card, and a host tool may ask from inside a read. Recorded, it survives a tool renamed or no longer gated. |
-| `output_unknown` | one `interrupted` with the summary telling which | "It may have happened" and "it did not" call for opposite things of the user; the difference was structural in the record and lost on the wire. |
+| `Interaction` | `ParkedInteraction` beside a frame's own fields and a part's `asked` (0.6); `Card` | One shape wherever a card is spoken of: the frame, the part, the record, the journal. Its answer joins it, and is the very body that was posted. |
+| `Verdict` (`Approved`, `Denied { reason }`) | `approved: bool` beside an optional text; `words` (0.6), `feedback`, `message` for the reason | An approval cannot carry a reason, and the type says so. `reason` is the word of the AI SDK, assistant-ui and the Responses API for the same field of the same answer; `message` names a chat request's text and an error's here. |
+| question and option `id`s | answering by a question's text and an option's label (0.6) | What is read may be translated, repeated or mended; what is answered may not. An option's label is its id until it is given one, so the short form stays short. |
+| `interactions` on the record and the part | the host's registry saying which tools ask; `asked` and `words` (0.6) | What the user was asked, and what they answered, is a fact of the call, not of its tool: a refused input never reaches a card, and a tool may ask from inside a read. Recorded whole, it survives a tool renamed or no longer gated. |
+| `output_unknown` / `not_executed` | one `interrupted` with the summary telling which (0.4); `interrupted` for the second (0.6) | "It may have happened" and "it did not" call for opposite things of the user. A call that never ran was not interrupted; a round can be, and keeps the word. |
 | `Frame` | `AssistantEvent`, `StreamEvent` | PROTOCOL.md calls them frames; the enum is that contract's Rust form. |
-| `turn_start` / `finish` / `abort` vs `error` / `retry` | `session` / `done` (heddle) | AI SDK alignment where semantics match; a runtime termination is machine-readable (`abort`), a failure display-ready (`error`); `retry` makes a provider hiccup visible instead of a silent pause. |
-| `tool_input_*` / `tool_output_*` states | `tool_call` / `tool_result` (heddle) | The AI SDK part states, adopted with its state machine; `input_streaming` and `interrupted` complete it. |
+| `turn_start` / `finish` / `abort` vs `error` / `retry` | `session` / `done` | AI SDK alignment where semantics match; a runtime termination is machine-readable (`abort`), a failure display-ready (`error`); `retry` makes a provider hiccup visible instead of a silent pause. |
+| `tool_input_*` / `tool_output_*` states | `tool_call` / `tool_result` | The AI SDK part states, adopted with its state machine; `input_streaming`, `output_unknown` and `not_executed` complete it. |
 | `interaction_request` / `interaction_resolved` | AI SDK approval states alone | Question cards have no tool-state equivalent, and both kinds share the REST answer path and the relay. |
 | `data` frame with `data_type` | AI SDK `data-*` tags | A closed `type` vocabulary keeps both sides a plain tagged union. |
 | `UiMessage` / `parts` | `DisplayMessage` / `segments` | Names the shape after its consumer; `parts` follows the AI SDK anatomy. |
-| `Lexicon` | `Strings`, `I18n` | The fixed vocabulary a deployment speaks, server-side (errors, titles, memo notes). |
+| `TurnErrorCode`, `NoticeCode` | a `Lexicon` of a server's phrases (0.3 to 0.6), chosen per request | The server answers codes, each a closed set, and whoever draws says them once, in the reader's language. Words chosen on the server were the view's words kept in the wrong place, and an untitled session had to be given a title. |
 | `Assistant` + `AssistantBuilder` | `Drawboy`, `Engine` | The one object a host builds and mounts; `Engine` would overclaim (the engine is `run_turn`). |
 | `chat_router` / `admin_router` | one `router()` (v1) | Two audiences, two authorization boundaries — the split makes the boundary the host's explicit decision. |
 | `createAssistantClient` / `createAdminClient` | one client with admin methods (v1) | The admin client talks to the operator mount; a chat client never holds operator capability. |
@@ -377,6 +414,7 @@ heddle**.
 | `Conversation` (the virtualized transcript) | `Conversation` (scroll container) + `MessageList` (content) | Virtualization makes the scroll container and the list one concern: the virtualizer needs the scroll element, owns the follow-to-bottom, and measures every message — split across two components, both followed the tail and fought over it. |
 | `AssistantDevtools` / `subscribeFrames` / `readSession` | `DevtoolsPanel`, `FrameInspector`; an `onFrame` adapter option | The devtools are one more compound over the same client: the frame log is a subscription (attached by whatever mounts it, no host wiring), and the parity check reads the server's record past the session cache, as reconciliation does. |
 | `handedBack` / `takeHandedBack` | `cancel()` resolving to the withdrawn queue; an `onHandBack` adapter callback | Messages come back to the user from four places (a stop's withdrawn queue, a direct or a queued send rolled back, a view left with a queue); one state field the composer drains covers all four, at once and in order — a promise covered one, late. |
+| `ProviderConfig` (`id`, `kind`, `label`) | one configuration a kind, its kind its id (0.6); a minted id; the label as the id | What an operator set up is not what it speaks: two servers of one's own speak one protocol. The id is the operator's, readable in a choice's id and in a log; the label may change, and the kind never does — another kind is another provider. |
 | `ModelChoice` / choice id `provider/model` | `model` alone; minted choice ids; operator slugs (`fast`, `deep`) | What a user picks among, named by its provider and model id: unambiguous across providers, stable while the model is offered, and derivable from a transcript entry's `Origin` — so a conversation's last model is read from its record, not stored beside it. Slugs would survive a model upgrade, at the price of one more thing to configure and no way back from the record. |
 | offered models (`OfferedModel`, `ProviderService::offer`, `PUT /config/offered`) | per-user model settings; a flag on each provider config; the model list in the `Host` trait | The operator's runtime list, beside the default the active provider already names: configuration is runtime state here, and one ordered list, whole-replaced, is what a settings form edits. Each entry rides a provider configuration, so keys stay per endpoint. |
 | `ModelPicker` / `selectModel` / `currentModel` | keeping `ModelChip` (the operator's switcher trigger); a per-send model option only | The composer's model control is the user's now; the operator's switcher (the deployment default) hangs off it. The pick is view state in the client (`model`), and `currentModel` resolves it against what the status offers, falling back to the default — one rule for the chip, the composer's image input, the gauge, and every send. |
@@ -390,7 +428,7 @@ heddle**.
 | `useViewState` | plain `useState`; `usePersistentState`, `useRetainedState` | It is `useState` for a *view* choice (an opened card, an expanded block), kept per place in the transcript so a message remounted by the virtualizer reads it back; "persistent" would promise storage beyond the transcript. |
 | `--drawboy-*` CSS custom properties | `--dwb-*` | Matches nodeloom's full-name convention. |
 | `<AssistantPanel>` / `<AssistantDrawer>` | `<Drawboy>`, `<ChatPanel>` | Formed compositions: the panel fills its box; the drawer docks it as a non-modal side panel. |
-| table names `drawboy_*` | heddle's `assistant_*` | The library must not squat generic names in a host's schema. NOTIFY channels `drawboy_answer` / `drawboy_cancel`. |
+| table names `drawboy_*` | `assistant_*` | The library must not squat generic names in a host's schema. NOTIFY channels `drawboy_answer` / `drawboy_cancel`. |
 
 ## 9. Decision log
 
@@ -445,7 +483,7 @@ the server must present verbatim on every request, so encrypting it at rest woul
 secret the same server holds anyway: it protects the key only from someone who has the database
 and not the server, and that copy of the database is the deployment's to protect (access,
 backups, disk encryption). What drawboy does guarantee: no API returns the key (reads carry
-`has_api_key`), no `Debug` prints it (`AssistantConfig` redacts it), a request never carries it
+`has_api_key`), no `Debug` prints it (`ModelConfig` redacts it), a request never carries it
 anywhere but the endpoint it was entered for, and an operator replaces or clears it but never
 reads it back.
 
@@ -469,11 +507,24 @@ configuration names both, the key is optional (sent only when there is one), the
 the server's own (uncurated), and the window is the one the server reports serving
 (`max_model_len`, `context_length`) — Replace semantics, as for Ollama. What a configuration still
 lacks before it can run (`Missing`: its key, its endpoint, its model) is one rule in the core that
-the host's activation check, the env bootstrap, the connection test, and the admin config
+the host's activation check, the seeding of a store, the connection test, and the admin config
 (`ProviderConfig.missing`) all read.
 
-**Env adoption, not env override.** An env-configured provider is adopted into the store the first
-time any provider operation runs, and never overwrites a stored row.
+**A seed, not an override.** The model a managed store is seeded with (`Models::seeded_by`) is adopted
+the first time any provider operation runs, only while nothing was ever saved, and never overwrites a
+stored row.
+
+**A turn's own hook runs under its lease.** `prepare` could have been asked before the session is
+claimed, which would leave nothing to undo; but a host that reads the conversation's own state to
+decide would then decide on a state another turn may be changing. So it is asked with the session
+held. What that costs is undone in one place: a release removes a session in which nothing was ever
+recorded, and the conformance suite holds every store to it. A replica that dies while a first message
+is being prepared leaves its empty session behind, unlocked once the lease lapses; the same id takes
+it up again.
+
+**The relay is listened to from the first turn on**, not from `build`: a card and a cancel concern a
+turn that runs here, everything recorded before is collected as the listener connects, and an assistant
+is built without a runtime around it.
 
 **The transcript is virtualized** (TanStack Virtual, end-anchored). A long conversation mounts
 only the messages near the viewport. The virtualizer follows the tail while the reader is within
@@ -561,7 +612,7 @@ chat-completions dialect exactly.
 
 **pnpm catalog not used.** Siblings pin versions per package; drawboy matches.
 
-**Rust side mirrors heddle.** Resolver 3, edition 2024, toolchain pinned (`rust-toolchain.toml`),
+**The Rust workspace.** Resolver 3, edition 2024, toolchain pinned (`rust-toolchain.toml`),
 workspace dependencies with member opt-in, sqlx (never an ORM).
 
 **License MIT.**
@@ -570,26 +621,37 @@ workspace dependencies with member opt-in, sqlx (never an ORM).
 verification bench (every protocol state behind one dropdown, real-provider and Postgres modes).
 Scenario selection rides `context.scenario`, so the director stays stateless.
 
-**A denial may carry the user's words, and the turn goes on.** Declining used to end the exchange:
+**A denial may carry a reason, and the turn goes on.** Declining used to end the exchange:
 the model was told not to retry, and the user had to say in a new message what they wanted instead —
-about a call no longer in front of them. The answer to an approval now takes words beside `approved:
-false`. They travel as the answer does (its size limit, the relay), are recorded with the denied call
-(`ToolResultEntry::words`) before anything follows it, and reach the model inside the call's result:
+about a call no longer in front of them. The answer to an approval takes a `reason` beside `approved:
+false`. It travels as the answer does (its size limit, the relay), is recorded in the card's answer
+(`ToolResultEntry::interactions`) before anything follows it, and reaches the model inside the call's result:
 a user message is what opens a turn in the replay — its place decides which rounds go back with their
 signed reasoning, and a round's results go back as one message after their calls — so one of its own
 in the middle would move both. The result says whose words they are and what to do with them,
 is never clipped to the tool-output budget, and folds as the user's own prose rather than as a tool's
 output. There is no conditional approval: a changed call is a new call on a new card, so what ran is
-always what was shown. Without words a denial is as final as it was. In the client, a message of words
+always what was shown. Without a reason a denial is as final as it was. In the client, a message of words
 alone sent while an approval waits *is* that answer (`answersApproval`) — one rule in `send`, whoever
 calls it — and comes back to the draft when it does not go through.
+
+**An answer is judged against its card, wherever it lands.** The turn journals the whole card, so any
+replica can say whether an answer is of its kind, has one entry a question, in order, and chooses what
+that question offers — once where one choice is asked for. A wrong one is refused (`422`) and the card
+waits on. What `ToolContext::ask` answers was judged already, so no tool checks it again.
+
+**What a view is given is clipped as data.** An output larger than 16 KiB is cut by shortening its
+lists and texts, then by leaving members out, and `clipped` stands beside it: a face that reads
+`output.rows` reads a shorter list, never a sentence written into it. The bound is the view's alone;
+what the model reads is capped apart, with its own markers. A tool that would rather choose what its
+reader sees gives a `display`, which is recorded, so a reload shows the same — nothing included.
 
 **The transcript tells what was done, not how it was called.** A run of calls that ask nothing of the
 user is one line in words — what it is doing, then what it did and what came of it — with the
 reasoning between them inside it; a call that asked stands in its own place, its card there while it
 waits and one line of what came of it after. The words are the host's by tool (`ToolFace`), then the
 locale's for the kit's own tools, then the label. Arguments and answers as JSON are developer's
-material: `ToolJson` draws them where a host asks (`detail`, `toolDetail`), and the default approval
+material: `ToolJson` draws them where a host asks (`detail`), and the default approval
 card names its arguments instead. The grouping is a pure function of the parts (`transcript-blocks`),
 so a restored conversation groups as it streamed.
 
@@ -625,12 +687,16 @@ unknown, since asking twice may do twice.
 - No admin panels in `@coldsmirk/drawboy-react` (provider, offered-model, and memory settings are
   the host's surface); the `ModelSwitcher` (the deployment's default) is an operator affordance,
   shown only with an `AdminClient`. Users pick among the offered models with the `ModelPicker`.
-- heddle itself is untouched; its migration onto drawboy is a later phase.
+- **A card does not outlive its page, or a deploy.** A turn waits on its card, holding its lease, its
+  stream and its replica: when the client leaves or the server stops, the turn ends and the call is
+  recorded as not executed. Most of the field ends the run at the card and resumes it from the record,
+  which lets an approval be given tomorrow. drawboy keeps the turn whole instead: what was asked, what
+  was answered and what ran are one run under one lease, and nothing runs that nobody is watching. The
+  journal holds the whole card now, which is what the other way would need; it would be a decision of
+  its own.
 
 ## 11. Known gaps / next steps
 
-- **heddle migration**: replace `crates/assistant` + `api/assistant.rs` + the console assistant with
-  drawboy (heddle supplies its zh-CN `Lexicon`, prompt, tools, and adopts the Postgres adapters).
 - **Real-provider coverage**: the evals and the playground have run against DeepSeek — switching
   one conversation between two DeepSeek models included; Anthropic (thinking signatures), OpenAI
   Responses (reasoning and `fc_` item replay), Ollama, and switching a conversation between

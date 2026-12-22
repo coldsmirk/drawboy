@@ -2,7 +2,7 @@
 
 ## Project overview
 
-drawboy is an embeddable AI-assistant framework extracted from heddle's production assistant.
+drawboy is an embeddable AI-assistant framework: any application mounts it.
 One repo, two workspaces:
 
 - **Rust** (Cargo workspace at the root): `crates/drawboy` (the core — the turn engine that owns
@@ -25,8 +25,8 @@ fixtures under `protocol/fixtures/` are its executable form: the Rust tests reco
 runs (`frames.json`, `turns/*.json`, `rest/*.json`) and the TS tests replay them; regenerate
 deliberately with `UPDATE_PROTOCOL_FIXTURES=1 cargo test` and review the diff. `docs/DESIGN.md`
 records the architecture, the port contracts, the invariants, and the naming ledger —
-significant names get a ledger entry (choice + rejected alternatives + rationale), and heddle
-names survive wherever the general concept is unchanged.
+significant names get a ledger entry (choice + rejected alternatives + rationale). A breaking release
+has its page for hosts, `docs/MIGRATING-<version>.md`.
 
 ## Commands
 

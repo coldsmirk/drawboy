@@ -1,9 +1,7 @@
 # drawboy
 
-The weaver's assistant, extracted: an embeddable AI-assistant framework — the production
-assistant core of the heddle integration platform,
-generalized so any host can mount it. The host owns the domain (tools, prompt, storage,
-authentication); drawboy owns the conversation (the multi-provider tool loop, the
+The weaver's assistant: an embeddable AI-assistant framework any application can mount. The host owns
+the domain (tools, prompt, storage, authentication); drawboy owns the conversation (the multi-provider tool loop, the
 record-before-execute audit invariant, fenced turn leases, approval and question cards, context
 compaction, durable memory, the SSE protocol, and a Mantine chat UI).
 
@@ -34,8 +32,8 @@ pnpm install
 pnpm --filter drawboy-minimal-host-app dev       # UI on http://localhost:5330
 ```
 
-Try: 「现在有哪些笔记？」 (a read tool), 「保存一条笔记：买牛奶」 (an approval card — deny it
-too), 「帮我决定笔记的整理方式」 (a question card).
+Try: “What notes are there?” (a read tool), “Save a note: Buy milk” (an approval card — deny it
+too), “Help me decide how to sort my notes” (a question card).
 
 ## Installing
 
@@ -64,16 +62,19 @@ pnpm add @coldsmirk/drawboy-core @coldsmirk/drawboy-react
 let pool = drawboy_postgres::connect(&database_url).await?;
 drawboy_postgres::migrate(&pool).await?;                // versioned; safe on every replica
 
-let assistant = Assistant::builder(MyHost)              // impl drawboy_host::Host
-    .sessions(PostgresSessionStore::new(pool.clone()))
-    .providers(PostgresProviderStore::new(pool.clone()))
-    .memories(PostgresMemoryStore::new(pool.clone()))
-    .relay(PostgresRelay::new(pool.clone()))            // LocalRelay for a single replica
-    .usage(PostgresUsage::new(pool))
-    .build();
+let assistant = Assistant::builder(
+    MyHost { quotas },                                  // below
+    PostgresSessionStore::new(pool.clone()),
+    // An operator manages the models; or name one here: ModelConfig::new(kind, key, model).
+    Models::managed(PostgresProviderStore::new(pool.clone())),
+)
+.memory(PostgresMemoryStore::new(pool.clone()))         // left out: it keeps no memory
+.relay(PostgresRelay::new(pool.clone()))                // left out: a single replica
+.usage(PostgresUsage::new(pool))
+.build();
 
 // Your user middleware puts a drawboy_host::Principal on each chat request — and, where your
-// hooks need more of what it established (the sign-in, the language), a
+// host needs more of what it established (the sign-in, the tenant), a
 // drawboy_host::HostContext beside it; your operator check guards the admin router.
 let app = Router::new()
     .nest("/assistant", drawboy_axum::chat_router(assistant.clone()).layer(user_auth))
@@ -89,9 +90,26 @@ axum::serve(listener, app)
     .await?;
 ```
 
+The host decides what each turn runs with — or that it may not run:
+
+```rust
+#[async_trait]
+impl Host for MyHost {
+    async fn prepare(&self, turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
+        if self.quotas.left(turn.principal()).await? == 0 {     // an error of yours: 503, and logged
+            return Err(HostRefusal::too_many_requests("quota_spent", "Today's quota is used up."));
+        }
+        // RenameFile declares that it changes something, so each call of it asks the user first.
+        let tools = ToolSet::new().tool(ListFiles).tool(RenameFile);
+        Ok(TurnSetup::new("You help people keep their files in order.").tools(tools))
+    }
+}
+```
+
 Whoever reads a conversation reads all of it: every tool's arguments and answers and the model's
 reasoning reach their browser, whatever the page draws. So the person a turn acts for must be
-trusted with everything its tools read.
+trusted with everything its tools read. A tool may give its view something else than the model reads
+(`ToolOutput::display`): that keeps one answer from the reader, not the rest.
 
 ```tsx
 const client = createAssistantClient({ transport: (path, init) => fetch(`/assistant${path}`, …) });
@@ -102,9 +120,17 @@ const client = createAssistantClient({ transport: (path, init) => fetch(`/assist
 ```
 
 The active provider's model is the default; operators may offer users more beside it
-(`PUT /assistant/admin/config/offered`, or `assistant.providers().offer(…)` from host code), and
+(`PUT /assistant/admin/config/offered`, or `ProviderService::offer` from host code), and
 the panel's model control becomes a menu users pick from — prompts, tools, and keys stay the
 deployment's.
+
+## What is not here
+
+The providers are a chosen set: no Gemini, Azure or Bedrock, and no transport of a host's own. Images
+are the only files a message carries. No MCP server is a tool by itself: a host makes tools of one. The
+calls of a round run one at a time. An input is approved as it was shown, never edited: a changed call
+is a new call. A card asks for an approval or asks questions, never a form of the host's. And a card
+does not outlive its page: a turn waits on it, and ends when the client leaves.
 
 ## Commands
 

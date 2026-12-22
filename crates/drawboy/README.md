@@ -28,6 +28,7 @@ drawboy = "0.6.1"
 
 ## Features
 
+- `reqwest` (on by default) — `SharedHttpClient::reqwest`, for a host that brings no HTTP client.
 - `mock-provider` (off by default) — exposes `drawboy::mock`, an in-process OpenAI-compatible mock
   provider over `axum` for offline development and end-to-end tests.
 
