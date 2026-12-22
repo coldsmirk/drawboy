@@ -1,5 +1,4 @@
-// The enlarged mermaid preview: a headerless, full-bleed pan/zoom canvas (purser's proven
-// canvas restyled on drawboy tokens). Opens fitted to the container; the left mouse button
+// The enlarged mermaid preview: a headerless, full-bleed pan/zoom canvas. Opens fitted to the container; the left mouse button
 // pans, and the floating bottom-left toolbar zooms around the canvas center or fits it back.
 // The close affordance floats top-right — a Modal header would only push the canvas down.
 

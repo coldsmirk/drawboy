@@ -1,5 +1,5 @@
 //! Provider registry: every static fact and quirk of each supported LLM vendor lives in one
-//! declarative table (purser's proven pattern, adapted to env-driven server config).
+//! declarative table.
 //!
 //! Architectural rule: **adding a provider touches this table and one arm of
 //! [`crate::Transport::connect`]** (each provider is one of rig's wires).

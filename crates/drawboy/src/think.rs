@@ -1,5 +1,4 @@
-//! Separates inline `<think>…</think>` reasoning from the text stream (ported from purser's
-//! proven implementation).
+//! Separates inline `<think>…</think>` reasoning from the text stream.
 //!
 //! Background: under chat completions some models **do not use** the standard
 //! `reasoning_content` field and instead inline the reasoning directly in `content` as
