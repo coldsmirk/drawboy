@@ -36,6 +36,7 @@ pub const ENTRY_FORMAT: u16 = 2;
 /// One persisted transcript entry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Entry {
     User(UserEntry),
     Assistant(AssistantEntry),
@@ -53,6 +54,7 @@ pub struct UserEntry {
 /// One part of a user message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum UserContent {
     Text {
         text: String,
@@ -181,6 +183,7 @@ pub struct WireOrigin {
 /// One piece of a round's output.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum AssistantContent {
     Reasoning(ReasoningBlock),
     Text {
@@ -252,6 +255,7 @@ pub struct ProviderCall {
 /// How a round ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RoundEnd {
     /// The model finished its reply.
     Stop,
@@ -269,6 +273,7 @@ pub enum RoundEnd {
 /// same cause the live stream did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cause", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum InterruptReason {
     /// The client's stream went away mid-turn.
     ClientGone,
@@ -380,7 +385,8 @@ impl ToolResultEntry {
     }
 }
 
-/// How a tool call turned out.
+/// How a tool call turned out. A closed set: whoever reads one must say what each means, and a sixth
+/// is a change every reader has to answer for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolOutcome {

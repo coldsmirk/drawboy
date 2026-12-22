@@ -73,7 +73,8 @@ impl From<StoreError> for ApiError {
                 "storage_unavailable",
                 "storage is temporarily unavailable",
             ),
-            StoreError::Permanent(_) => Self::new(
+            // Only a transient failure is worth asking again.
+            _ => Self::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "storage_error",
                 "storage refused the request",

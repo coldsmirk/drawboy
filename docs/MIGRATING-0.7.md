@@ -138,9 +138,15 @@ The sets that may gain a member are `#[non_exhaustive]` now, so that one can be 
 - what a turn sends and shows: `Frame`, `FinishReason`, `AbortReason`, `TurnErrorCode`, `CommitFailure`,
   `FailureClass`, `CompactionMode`, `NoticeCode`, `UiMessage`, `UserPart`, `AssistantPart`, `ToolState`,
   `Interaction`;
+- what a conversation is kept as: `Entry`, `UserContent`, `AssistantContent`, `RoundEnd`,
+  `InterruptReason`;
 - what an operator sets up: `ProviderKind`, `Missing`, `ModelSource`;
 - why something was refused or failed: `HostRefusalKind`, `TurnRefusal`, `CompactError`, `AnswerError`,
-  `SessionError`, `ProviderError`, `MemoryError`, `ManagementError`, `InteractionError`, `ToolSetError`.
+  `SessionError`, `ProviderError`, `MemoryError`, `ManagementError`, `InteractionError`, `ToolSetError`,
+  `StoreError`.
+
+`ToolOutcome`, and what a store answers with (`ClaimOutcome`, `LeaseStatus`, `PutOutcome`, …), stay closed:
+whoever reads one decides by each member.
 
 The last arm does what is right of a member nobody has named yet, and never panics:
 

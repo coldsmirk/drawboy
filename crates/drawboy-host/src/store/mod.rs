@@ -2,6 +2,11 @@
 //! `in-memory` feature ships honest single-process ones). Ports describe capabilities, not
 //! tables: each method's docs state the invariant an implementation must keep, and the
 //! conformance suite (feature `conformance`) checks them against any implementation.
+//!
+//! What a store answers with ([`ClaimOutcome`], [`LeaseStatus`], [`CompleteOutcome`], [`PutOutcome`],
+//! [`InsertOutcome`], …) and what it is asked ([`KeyUpdate`]) are closed sets, on purpose: the runtime
+//! decides by each of them, so one more is a change to the port, which every store and every reader
+//! has to answer for. Why a store failed ([`StoreError`]) may grow.
 
 mod memories;
 mod providers;
@@ -26,6 +31,7 @@ pub use usage::{NoUsage, UsageRecord, UsageRecorder};
 
 /// A storage failure, classified by what retrying can do about it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum StoreError {
     /// The store could not serve the request right now (unreachable, timed out, overloaded, a
     /// serialization conflict): the same request may succeed later.
