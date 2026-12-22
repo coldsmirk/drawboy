@@ -11,9 +11,10 @@
 
 use serde_json::{Value, json};
 
-use crate::config::ReasoningEffort;
 use url::Url;
 
+use crate::api_key::ApiKey;
+use crate::config::ReasoningEffort;
 use crate::http_client::SharedHttpClient;
 use crate::management::{ManagementError, ManagementRequest, fetch_json};
 use crate::model::{ModelFacts, ThinkingControl};
@@ -28,7 +29,7 @@ pub async fn probe_model(
     http: &SharedHttpClient,
     kind: ProviderKind,
     base_url: Option<&str>,
-    api_key: &str,
+    api_key: &ApiKey,
     model: &str,
 ) -> Result<ModelFacts, ManagementError> {
     let base = kind.api_base(base_url);
@@ -41,7 +42,7 @@ pub async fn probe_model(
                 .map_err(|()| ManagementError::Unreachable(format!("{base}: not a base URL")))?
                 .extend(["v1", "models", model.trim()]);
             let request = ManagementRequest::get(url)
-                .header("x-api-key", api_key)
+                .header("x-api-key", api_key.expose())
                 .header("anthropic-version", ANTHROPIC_VERSION);
             Ok(parse_anthropic_model(&fetch_json(http, request).await?))
         }
@@ -69,7 +70,7 @@ pub async fn probe_model(
 pub async fn list_ollama_models(
     http: &SharedHttpClient,
     base_url: Option<&str>,
-    api_key: &str,
+    api_key: &ApiKey,
 ) -> Result<Vec<String>, ManagementError> {
     let base = ProviderKind::Ollama.api_base(base_url);
     let request = ManagementRequest::get(format!("{base}/api/tags")).optional_bearer(api_key);
@@ -362,16 +363,17 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         let http = SharedHttpClient::reqwest();
-        let facts = probe_model(&http, ProviderKind::Ollama, Some(&base), "secret", "qwen3")
+        let key = ApiKey::from("secret");
+        let facts = probe_model(&http, ProviderKind::Ollama, Some(&base), &key, "qwen3")
             .await
             .unwrap();
         assert_eq!(facts.vision, Some(true));
-        let models = list_ollama_models(&http, Some(&base), "secret")
-            .await
-            .unwrap();
+        let models = list_ollama_models(&http, Some(&base), &key).await.unwrap();
         assert_eq!(models, ["qwen3"]);
         // A daemon without a key gets no header at all.
-        list_ollama_models(&http, Some(&base), "").await.unwrap();
+        list_ollama_models(&http, Some(&base), &ApiKey::default())
+            .await
+            .unwrap();
         assert_eq!(
             *seen.lock().unwrap(),
             ["Bearer secret", "Bearer secret", ""]
@@ -384,7 +386,7 @@ mod tests {
             &SharedHttpClient::reqwest(),
             ProviderKind::Deepseek,
             None,
-            "key",
+            &ApiKey::from("key"),
             "deepseek-v4-pro",
         )
         .await

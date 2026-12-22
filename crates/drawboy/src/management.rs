@@ -9,6 +9,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use serde_json::Value;
 
+use crate::api_key::ApiKey;
 use crate::http_client::{HttpError, SharedHttpClient, read_body};
 
 /// The budget of one management request.
@@ -64,11 +65,12 @@ impl ManagementRequest {
         }
     }
 
-    pub(crate) fn bearer(self, api_key: &str) -> Self {
+    pub(crate) fn bearer(self, api_key: &ApiKey) -> Self {
         Self {
-            head: self
-                .head
-                .header(http::header::AUTHORIZATION, format!("Bearer {api_key}")),
+            head: self.head.header(
+                http::header::AUTHORIZATION,
+                format!("Bearer {}", api_key.expose()),
+            ),
             ..self
         }
     }
@@ -76,10 +78,11 @@ impl ManagementRequest {
     /// A server that may sit behind authentication (a remote Ollama daemon, a proxy, a gateway,
     /// a self-hosted model server) takes the key as a bearer token when there is one — on its
     /// management routes as on chat.
-    pub(crate) fn optional_bearer(self, api_key: &str) -> Self {
-        match api_key.trim() {
-            "" => self,
-            key => self.bearer(key),
+    pub(crate) fn optional_bearer(self, api_key: &ApiKey) -> Self {
+        if api_key.is_empty() {
+            self
+        } else {
+            self.bearer(api_key)
         }
     }
 }

@@ -295,14 +295,8 @@ impl ProviderService {
                 return Err(ProviderError::Invalid(format!("'{id}' is offered twice")));
             }
             let base_url = Some(provider.base_url.trim()).filter(|url| !url.is_empty());
-            let facts = match probe_model(
-                &self.http,
-                kind,
-                base_url,
-                provider.api_key.expose(),
-                &model,
-            )
-            .await
+            let facts = match probe_model(&self.http, kind, base_url, &provider.api_key, &model)
+                .await
             {
                 Ok(facts) => facts,
                 Err(error) => {
@@ -398,9 +392,7 @@ impl ProviderService {
         let (api_key, key) = key_to_save(&draft, stored.as_ref())?;
         let model = draft.model();
         let mut probe_errors = Vec::new();
-        let facts = match probe_model(&self.http, kind, draft.base_url(), key.expose(), &model)
-            .await
-        {
+        let facts = match probe_model(&self.http, kind, draft.base_url(), &key, &model).await {
             Ok(facts) => facts,
             Err(error) => {
                 tracing::warn!(provider = id, %error, "the model probe failed; saving without facts");
@@ -458,14 +450,8 @@ impl ProviderService {
             if entry.provider != id || entry.model == model {
                 continue;
             }
-            let probed = probe_model(
-                &self.http,
-                draft.kind,
-                draft.base_url(),
-                key.expose(),
-                &entry.model,
-            )
-            .await;
+            let probed =
+                probe_model(&self.http, draft.kind, draft.base_url(), key, &entry.model).await;
             let facts = probed.unwrap_or_else(|error| {
                 let id = choice_id(id, &entry.model);
                 tracing::warn!(model = %id, %error, "the model probe failed; offering it without facts");
@@ -564,15 +550,9 @@ impl ProviderService {
         refresh_model_catalog(&self.http).await;
         let key = self.draft_key(stored, draft).await?;
         let model = draft.model();
-        let facts = probe_model(
-            &self.http,
-            draft.kind,
-            draft.base_url(),
-            key.expose(),
-            &model,
-        )
-        .await
-        .unwrap_or_default();
+        let facts = probe_model(&self.http, draft.kind, draft.base_url(), &key, &model)
+            .await
+            .unwrap_or_default();
         let settings = ModelSettings {
             vision: draft.vision,
             facts,
@@ -596,7 +576,7 @@ impl ProviderService {
             .await
             .map_err(|error| ManagementError::Unreachable(error.to_string()))?;
         refresh_model_catalog(&self.http).await;
-        list_chat_models(&self.http, draft.kind, draft.base_url(), key.expose()).await
+        list_chat_models(&self.http, draft.kind, draft.base_url(), &key).await
     }
 
     /// The stored state — adopting the seed first while nothing was ever saved. Every operation
@@ -618,7 +598,7 @@ impl ProviderService {
                 &self.http,
                 seed.kind(),
                 seed.base_url(),
-                seed.api_key().expose(),
+                seed.api_key(),
                 seed.model(),
             )
             .await

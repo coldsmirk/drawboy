@@ -28,6 +28,7 @@ use std::sync::LazyLock;
 use serde_json::Value;
 use url::Url;
 
+use crate::api_key::ApiKey;
 use crate::catalog::{CatalogModel, catalog_lookup, catalog_models};
 use crate::http_client::SharedHttpClient;
 use crate::management::{ManagementError, ManagementRequest, fetch_json};
@@ -81,7 +82,7 @@ pub async fn list_chat_models(
     http: &SharedHttpClient,
     kind: ProviderKind,
     base_url: Option<&str>,
-    api_key: &str,
+    api_key: &ApiKey,
 ) -> Result<ModelListing, ManagementError> {
     let profile = kind.profile();
     if profile.requires_endpoint {
@@ -158,7 +159,7 @@ pub async fn list_chat_models(
 async fn fetch_openai_compat(
     http: &SharedHttpClient,
     base: &str,
-    api_key: &str,
+    api_key: &ApiKey,
 ) -> Result<Vec<String>, ManagementError> {
     let route = |url: String| async move {
         fetch_json(http, ManagementRequest::get(url).bearer(api_key))
@@ -179,7 +180,7 @@ async fn fetch_openai_compat(
 async fn fetch_anthropic(
     http: &SharedHttpClient,
     base: &str,
-    api_key: &str,
+    api_key: &ApiKey,
 ) -> Result<Vec<String>, ManagementError> {
     let mut ids = Vec::new();
     let mut after_id: Option<String> = None;
@@ -191,7 +192,7 @@ async fn fetch_anthropic(
         let url = Url::parse_with_params(&format!("{base}/v1/models"), &query)
             .map_err(|error| ManagementError::Unreachable(format!("{base}: {error}")))?;
         let request = ManagementRequest::get(url)
-            .header("x-api-key", api_key)
+            .header("x-api-key", api_key.expose())
             .header("anthropic-version", "2023-06-01");
         let value = fetch_json(http, request).await?;
         ids.extend(parse_ids(&value));
@@ -557,9 +558,14 @@ mod tests {
     async fn keyless_listing_serves_the_catalog() {
         // No API key: the picker still has data — models.dev, curated the same way. This is
         // also the degrade path when the native endpoint is unreachable.
-        let listing = list_chat_models(&SharedHttpClient::reqwest(), ProviderKind::Zai, None, "")
-            .await
-            .expect("catalog");
+        let listing = list_chat_models(
+            &SharedHttpClient::reqwest(),
+            ProviderKind::Zai,
+            None,
+            &ApiKey::default(),
+        )
+        .await
+        .expect("catalog");
         assert_eq!(listing.source, "catalog");
         let ids: Vec<&str> = listing
             .models
