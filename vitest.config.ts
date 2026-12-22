@@ -10,6 +10,11 @@ export default defineConfig({
     // (fast, no build step) and share a single React instance.
     alias: {
       "@coldsmirk/drawboy-core": fromHere("./packages/core/src/index.ts"),
+      // A key matches its subpaths too, so a longer one stands before the shorter it extends.
+      "@coldsmirk/drawboy-react/mantine/html": fromHere("./packages/react/src/mantine/html.tsx"),
+      "@coldsmirk/drawboy-react/mantine/mermaid": fromHere("./packages/react/src/mantine/mermaid.tsx"),
+      "@coldsmirk/drawboy-react/mantine": fromHere("./packages/react/src/mantine/index.ts"),
+      "@coldsmirk/drawboy-react/math": fromHere("./packages/react/src/math.ts"),
       "@coldsmirk/drawboy-react": fromHere("./packages/react/src/index.ts")
     }
   },

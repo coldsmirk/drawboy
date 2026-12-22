@@ -7,10 +7,11 @@ import type { Transport } from "@coldsmirk/drawboy-core";
 import type { FenceRenderer, MarkdownOptions, ToolFace, ToolPartView, ToolRenderer } from "@coldsmirk/drawboy-react";
 
 import { createAdminClient, createAssistantClient } from "@coldsmirk/drawboy-core";
-import { AssistantDevtools, AssistantPanel, AssistantProvider, locales, ToolJson } from "@coldsmirk/drawboy-react";
-import { html } from "@coldsmirk/drawboy-react/html";
+import { AssistantProvider, locales } from "@coldsmirk/drawboy-react";
+import { AssistantDevtools, AssistantPanel, ToolJson } from "@coldsmirk/drawboy-react/mantine";
+import { html } from "@coldsmirk/drawboy-react/mantine/html";
+import { mermaid } from "@coldsmirk/drawboy-react/mantine/mermaid";
 import { math } from "@coldsmirk/drawboy-react/math";
-import { mermaid } from "@coldsmirk/drawboy-react/mermaid";
 import {
   ActionIcon,
   Group,

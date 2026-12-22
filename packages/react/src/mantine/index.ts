@@ -1,0 +1,33 @@
+// The kit: the assistant drawn with Mantine, over the provider and hooks of the main entry.
+
+export { Actions } from "./actions";
+export type { AssistantDrawerProps, AssistantPanelProps } from "./assistant-panel";
+export { AssistantDrawer, AssistantPanel } from "./assistant-panel";
+export { CallLine } from "./call-line";
+export type { CodeBlockProps } from "./code-block";
+export { CodeBlock, JsonBlock, SummaryBlock } from "./code-block";
+export { CompactionMarker } from "./compaction-marker";
+export type { ComposerProps } from "./composer";
+export { Composer } from "./composer";
+export { ContextGauge } from "./context-gauge";
+export type { ConversationProps } from "./conversation";
+export { Conversation } from "./conversation";
+export { AssistantDevtools } from "./devtools";
+export { ImageThumb } from "./image-thumb";
+export type { CardProps } from "./interaction-cards";
+export { ApprovalCard, QuestionCard } from "./interaction-cards";
+export type { MarkdownProps } from "./markdown";
+export { Markdown } from "./markdown";
+export type { MessagePartProps, MessageProps } from "./message";
+export { Message, MessagePart } from "./message";
+export type { ModelPickerProps } from "./model-picker";
+export { ModelPicker } from "./model-picker";
+export type { ModelSwitcherProps } from "./model-switcher";
+export { ModelSwitcher } from "./model-switcher";
+export { NoticeBanner } from "./notice-banner";
+export { Reasoning } from "./reasoning";
+export { SessionMenu } from "./session-menu";
+export { Sources } from "./sources";
+export { Suggestions } from "./suggestions";
+export { ToolArguments, ToolJson } from "./tool-detail";
+export { UserWords } from "./user-words";

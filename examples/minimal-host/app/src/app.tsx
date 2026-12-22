@@ -6,7 +6,8 @@
 import type { Transport } from "@coldsmirk/drawboy-core";
 
 import { createAdminClient, createAssistantClient } from "@coldsmirk/drawboy-core";
-import { AssistantPanel, AssistantProvider, locales } from "@coldsmirk/drawboy-react";
+import { AssistantProvider, locales } from "@coldsmirk/drawboy-react";
+import { AssistantPanel } from "@coldsmirk/drawboy-react/mantine";
 
 // A transport owns its mount's base URL (the Vite proxy forwards /assistant to the Rust host)
 // and would own auth headers in a real deployment.

@@ -1,0 +1,288 @@
+import type { QueuedMessage } from "@coldsmirk/drawboy-core";
+
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+
+import "@testing-library/jest-dom/vitest";
+
+import { describe, expect, it, vi } from "vitest";
+
+import { useFocusComposer } from "../composer-focus";
+import { Composer } from "./composer";
+import { fakeClient, FLASH, PRO, renderWithAssistant, STATUS, waitingApproval } from "./testing";
+
+function input(): HTMLTextAreaElement {
+  return screen.getByRole("textbox");
+}
+
+function gif(name: string): File {
+  return new File(["GIF89a"], name, { type: "image/gif" });
+}
+
+function type(text: string): void {
+  fireEvent.change(input(), { target: { value: text } });
+}
+
+// A host's own way to the box.
+function Ask() {
+  const focusComposer = useFocusComposer();
+
+  return <button type="button" onClick={focusComposer}>Ask</button>;
+}
+
+describe("Composer", () => {
+  it("sends on Enter and clears the draft", () => {
+    const client = fakeClient();
+
+    renderWithAssistant(<Composer />, client);
+    type("hello");
+    fireEvent.keyDown(input(), { key: "Enter" });
+
+    expect(client.sent).toEqual(["hello"]);
+    expect(input()).toHaveValue("");
+  });
+
+  it("never sends an IME confirmation", () => {
+    const client = fakeClient();
+
+    renderWithAssistant(<Composer />, client);
+    type("你好");
+    fireEvent.keyDown(input(), { key: "Enter", isComposing: true });
+
+    expect(client.sent).toEqual([]);
+  });
+
+  it("offers stop while a reply runs, and queues what is sent meanwhile", () => {
+    const client = fakeClient({ status: "streaming" });
+
+    renderWithAssistant(<Composer />, client);
+
+    expect(screen.getByRole("button", { name: "Stop generating" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send when this reply ends" })).not.toBeInTheDocument();
+
+    type("next");
+    fireEvent.click(screen.getByRole("button", { name: "Send when this reply ends" }));
+
+    expect(client.sent).toEqual(["next"]);
+  });
+
+  it("hands queued messages back to the input when stopped", async () => {
+    const queued: QueuedMessage[] = [
+      {
+        id: "q1",
+        text: "first",
+        options: {}
+      },
+      {
+        id: "q2",
+        text: "second",
+        options: {}
+      }
+    ];
+    const client = fakeClient({ status: "streaming", queue: queued });
+
+    renderWithAssistant(<Composer />, client);
+
+    expect(screen.getByText("first")).toBeInTheDocument();
+    type("typed meanwhile");
+    fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+
+    await waitFor(() => expect(input()).toHaveValue("first\nsecond\ntyped meanwhile"));
+  });
+
+  it("puts a send the client handed back ahead of what was typed since", async () => {
+    const client = fakeClient();
+
+    renderWithAssistant(<Composer />, client);
+    type("typed meanwhile");
+    act(() => client.setState({
+      handedBack: [
+        {
+          id: "m1",
+          text: "never landed",
+          options: {}
+        }
+      ]
+    }));
+
+    await waitFor(() => expect(input()).toHaveValue("never landed\ntyped meanwhile"));
+    expect(client.getState().handedBack).toEqual([]);
+  });
+
+  it("removes a queued message", () => {
+    const client = fakeClient({
+      status: "streaming",
+      queue: [
+        {
+          id: "q1",
+          text: "later",
+          options: {}
+        }
+      ]
+    });
+
+    renderWithAssistant(<Composer />, client);
+    fireEvent.click(screen.getByRole("button", { name: "Remove queued message" }));
+
+    expect(client.getState().queue).toEqual([]);
+  });
+
+  it("holds a message to the server's length limit", async () => {
+    const client = fakeClient({}, { ...STATUS, limits: { ...STATUS.limits, max_message_chars: 5 } });
+
+    renderWithAssistant(<Composer />, client);
+    type("too long");
+
+    expect(await screen.findByText(/The message is 8 characters long; the limit is 5/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(client.sent).toEqual([]);
+  });
+
+  it("holds overlapping image intakes to the server's count limit together", async () => {
+    const client = fakeClient({}, {
+      ...STATUS,
+      models: [{ ...PRO, vision: true }],
+      limits: { ...STATUS.limits, max_attachments: 2 }
+    });
+
+    renderWithAssistant(<Composer />, client);
+    await screen.findByRole("button", { name: "Attach image" });
+
+    const zone = document.querySelector(".drawboy-composer-zone") as HTMLElement;
+
+    // Two drops before either finishes encoding: each must count the other's images.
+    fireEvent.drop(zone, { dataTransfer: { files: [gif("a.gif"), gif("b.gif")], types: ["Files"] } });
+    fireEvent.drop(zone, { dataTransfer: { files: [gif("c.gif"), gif("d.gif")], types: ["Files"] } });
+
+    expect(await screen.findByText("At most 2 images per message.")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Remove image" })).toHaveLength(2);
+  });
+
+  it("says so when the model does not accept a pasted image", async () => {
+    const client = fakeClient();
+
+    renderWithAssistant(<Composer />, client);
+    await vi.waitFor(() => expect(client.getState().assistant).not.toBeNull());
+
+    const image = new File(["x"], "shot.png", { type: "image/png" });
+
+    fireEvent.paste(input(), {
+      clipboardData: {
+        files: [image],
+        getData: () => ""
+      }
+    });
+
+    expect(await screen.findByText("The current model does not accept images.")).toBeInTheDocument();
+  });
+
+  it("holds images the model picked after them cannot read", async () => {
+    const client = fakeClient({}, { ...STATUS, models: [PRO, FLASH] });
+
+    renderWithAssistant(<Composer />, client);
+    await vi.waitFor(() => expect(client.getState().assistant).not.toBeNull());
+    act(() => client.selectModel(FLASH.id));
+
+    const zone = document.querySelector(".drawboy-composer-zone") as HTMLElement;
+
+    fireEvent.drop(zone, { dataTransfer: { files: [gif("a.gif")], types: ["Files"] } });
+    expect(await screen.findByRole("button", { name: "Remove image" })).toBeInTheDocument();
+
+    // Back to a model that reads no images: the image stays, the send waits.
+    act(() => client.selectModel(null));
+    expect(await screen.findByText("The current model does not accept images.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove image" }));
+    type("fine");
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(client.sent).toEqual(["fine"]);
+  });
+
+  it("says what the host has it say, and sends with the host's context", () => {
+    const client = fakeClient();
+
+    renderWithAssistant(<Composer placeholder="Ask about leave" />, client, { getContext: () => "the leave page" });
+    expect(input()).toHaveAttribute("placeholder", "Ask about leave");
+    type("hello");
+    fireEvent.keyDown(input(), { key: "Enter" });
+
+    expect(client.contexts).toEqual(["the leave page"]);
+  });
+
+  it("says that words answer an approval that waits, and sends them as that", () => {
+    const client = fakeClient(waitingApproval({ title: "milk" }));
+
+    renderWithAssistant(<Composer placeholder="Ask about leave" />, client);
+    expect(input()).toHaveAttribute("placeholder", "To change it, say what you want instead");
+    type("Call it Shopping");
+    fireEvent.click(screen.getByRole("button", { name: "Decline, and say this instead" }));
+
+    expect(client.sent).toEqual(["Call it Shopping"]);
+    expect(input()).toHaveValue("");
+  });
+
+  it("holds the words of a denial to the server's limit on an answer", async () => {
+    const client = fakeClient(waitingApproval({}), { ...STATUS, limits: { ...STATUS.limits, max_answer_bytes: 60 } });
+
+    renderWithAssistant(<Composer />, client);
+    type("改成三天，".repeat(5));
+
+    expect(await screen.findByText(/Too long to answer the confirmation with \(\d+ of 60 bytes\)/)).toBeInTheDocument();
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(client.sent).toEqual([]);
+  });
+
+  it("gives the cursor to a host that asks, once it stands where it does not yet", () => {
+    const { rerender } = renderWithAssistant(<Ask />, fakeClient());
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    rerender(
+      <>
+        <Ask />
+        <Composer />
+      </>
+    );
+    expect(input()).toHaveFocus();
+
+    act(() => screen.getByRole("button", { name: "Ask" }).focus());
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(input()).toHaveFocus();
+  });
+
+  it("says nothing of an answer where an image goes with the words, which none carries", async () => {
+    const client = fakeClient({
+      ...waitingApproval({ title: "milk" }),
+      assistant: {
+        ...STATUS,
+        models: [FLASH],
+        default_model: FLASH.id
+      },
+      handedBack: [
+        {
+          id: "m1",
+          text: "",
+          options: { attachments: [{ media_type: "image/png", data: "iVBORw0KGgo=" }] }
+        }
+      ]
+    }, {
+      ...STATUS,
+      models: [FLASH],
+      default_model: FLASH.id
+    });
+    const { container } = renderWithAssistant(<Composer placeholder="Ask about leave" />, client);
+
+    await vi.waitFor(() => expect(input()).toHaveAttribute("placeholder", "Ask about leave"));
+    expect(container.querySelector(".drawboy-chip-image")).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo=");
+  });
+
+  it("takes words a host puts in the box, unsent", async () => {
+    const client = fakeClient();
+
+    client.fillDraft("Add a field to the branch");
+    renderWithAssistant(<Composer />, client);
+
+    await waitFor(() => expect(input()).toHaveValue("Add a field to the branch"));
+    expect(client.sent).toEqual([]);
+  });
+});

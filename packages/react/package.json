@@ -1,7 +1,7 @@
 {
   "name": "@coldsmirk/drawboy-react",
   "version": "0.6.1",
-  "description": "Mantine 9 chat UI for the drawboy assistant protocol: compound components (conversation, composer, tool cards, interaction cards) and a formed panel/drawer over @coldsmirk/drawboy-core.",
+  "description": "React bindings for the drawboy assistant protocol over @coldsmirk/drawboy-core: the provider and its hooks, and under /mantine a Mantine 9 chat UI with compound components and a formed panel/drawer.",
   "keywords": [
     "drawboy",
     "assistant",
@@ -31,10 +31,24 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./html": {
-      "source": "./src/html.tsx",
-      "types": "./dist/html.d.ts",
-      "default": "./dist/html.js"
+    "./mantine": {
+      "source": "./src/mantine/index.ts",
+      "types": "./dist/mantine/index.d.ts",
+      "default": "./dist/mantine/index.js"
+    },
+    "./mantine/html": {
+      "source": "./src/mantine/html.tsx",
+      "types": "./dist/mantine/html.d.ts",
+      "default": "./dist/mantine/html.js"
+    },
+    "./mantine/mermaid": {
+      "source": "./src/mantine/mermaid.tsx",
+      "types": "./dist/mantine/mermaid.d.ts",
+      "default": "./dist/mantine/mermaid.js"
+    },
+    "./mantine/styles.css": {
+      "source": "./src/mantine/styles.css",
+      "default": "./dist/mantine/styles.css"
     },
     "./math": {
       "source": "./src/math.ts",
@@ -45,16 +59,7 @@
       "source": "./src/math.css",
       "default": "./dist/math.css"
     },
-    "./mermaid": {
-      "source": "./src/mermaid.tsx",
-      "types": "./dist/mermaid.d.ts",
-      "default": "./dist/mermaid.js"
-    },
-    "./package.json": "./package.json",
-    "./styles.css": {
-      "source": "./src/styles.css",
-      "default": "./dist/styles.css"
-    }
+    "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
   "files": [
@@ -96,6 +101,17 @@
     "react": ">=19",
     "react-dom": ">=19"
   },
+  "peerDependenciesMeta": {
+    "@mantine/code-highlight": {
+      "optional": true
+    },
+    "@mantine/core": {
+      "optional": true
+    },
+    "@mantine/hooks": {
+      "optional": true
+    }
+  },
   "engines": {
     "node": ">=24"
   },
@@ -106,21 +122,25 @@
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
       },
-      "./html": {
-        "types": "./dist/html.d.ts",
-        "default": "./dist/html.js"
+      "./mantine": {
+        "types": "./dist/mantine/index.d.ts",
+        "default": "./dist/mantine/index.js"
       },
+      "./mantine/html": {
+        "types": "./dist/mantine/html.d.ts",
+        "default": "./dist/mantine/html.js"
+      },
+      "./mantine/mermaid": {
+        "types": "./dist/mantine/mermaid.d.ts",
+        "default": "./dist/mantine/mermaid.js"
+      },
+      "./mantine/styles.css": "./dist/mantine/styles.css",
       "./math": {
         "types": "./dist/math.d.ts",
         "default": "./dist/math.js"
       },
       "./math.css": "./dist/math.css",
-      "./mermaid": {
-        "types": "./dist/mermaid.d.ts",
-        "default": "./dist/mermaid.js"
-      },
-      "./package.json": "./package.json",
-      "./styles.css": "./dist/styles.css"
+      "./package.json": "./package.json"
     }
   }
 }

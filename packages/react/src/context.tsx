@@ -177,8 +177,8 @@ export interface FenceProps {
 
 /**
  * A per-language renderer for fenced code in assistant prose. A fence no renderer takes is a code
- * block; `@coldsmirk/drawboy-react/mermaid` and `@coldsmirk/drawboy-react/html` give the renderers
- * a host opts into for diagrams and sandboxed previews.
+ * block; `@coldsmirk/drawboy-react/mantine/mermaid` and `@coldsmirk/drawboy-react/mantine/html` give
+ * the renderers a host opts into for diagrams and sandboxed previews.
  */
 export type FenceRenderer = (fence: FenceProps) => ReactNode;
 

@@ -1,7 +1,8 @@
 /*
- * The stylesheet of @coldsmirk/drawboy-react's math, imported beside `styles.css` by a host that
- * opts into math (`markdown={{ math }}`): KaTeX's own stylesheet, whose version is the renderer's
- * and whose fonts load only when a formula renders, and the panel's rules for display formulas.
+ * The stylesheet of @coldsmirk/drawboy-react's math, imported beside `mantine/styles.css` by a host
+ * that opts into math (`markdown={{ math }}`): KaTeX's own stylesheet, whose version is the
+ * renderer's and whose fonts load only when a formula renders, and the panel's rules for display
+ * formulas.
  */
 
 @import url("katex/dist/katex.min.css");
