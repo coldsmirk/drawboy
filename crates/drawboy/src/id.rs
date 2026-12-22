@@ -18,7 +18,9 @@ impl fmt::Display for InvalidId {
 
 impl std::error::Error for InvalidId {}
 
-/// Check `id`, named `field` where it is wrong.
+/// Check `id`, named `field` where it is wrong. The rule of every id drawboy is given, public for
+/// `drawboy-host` alone.
+#[doc(hidden)]
 pub fn check_id(field: &str, id: &str) -> Result<(), InvalidId> {
     if id.is_empty() || id.chars().count() > MAX_ID_CHARS || id.chars().any(char::is_control) {
         return Err(InvalidId(format!(

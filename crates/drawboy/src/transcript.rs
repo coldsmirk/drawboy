@@ -360,8 +360,9 @@ impl ToolResultEntry {
         }
     }
 
-    /// The input `call`, whose result this is, ran with: what its card asked approval of, where it
-    /// had one — its tool may have made the model's input ready first — else what the model wrote.
+    /// The input `call`, whose result this is, ran with, as far as it is recorded: what its card
+    /// asked approval of, where it had one, which its tool may have made ready first. Of a call that
+    /// ran without a card it is what the model wrote: what its tool made of that is not recorded.
     pub fn input_run<'a>(&'a self, call: &'a ToolCallBlock) -> &'a Value {
         self.interactions
             .iter()
