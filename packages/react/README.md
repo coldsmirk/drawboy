@@ -64,7 +64,8 @@ const TOOLS: Record<string, ToolFace> = {
 The phrases are strings, or functions given `{ call, waiting }`; a function is rendered as a component,
 so it may use hooks, and `null` says nothing. `call.state` tells how the call stands, and narrows
 `call.output` and `call.error`. The kit never shows an `error` by itself: it was written for the model.
-What a host draws and throws gives way to what the kit would have drawn.
+What a host draws and throws gives way to what the kit would have drawn. A long output is cut for the view
+(`call.clipped`), a list to its first items: what a line counts, have the tool give in its display.
 
 > Declare components outside what renders the provider. One made anew on every render is mounted anew,
 > and what the user typed into it is gone.

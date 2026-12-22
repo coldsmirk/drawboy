@@ -327,6 +327,12 @@ server's `Response` on needs nothing. **One that makes a `Response` of its own i
 | a question's answer by its text and its options' labels | by ids: `{ question_id, selected: [option ids], text? }` |
 | `SessionSummary.title: string` | `string \| null` for a conversation whose first message gave it none |
 
+A list that was cut no longer tells its length. 0.6 ended one with `…[+41 of 43 items]`; now the view holds
+its head, whole items and nothing else, beside `clipped: true`. A line that counted them from there and
+said "43 found" would say "12 found". What a line counts, its tool gives in a `display`:
+`ToolOutput::new(json!({ "rows": rows })).with_display(json!({ "total": total, "rows": rows }))`, whose
+short members stay whole however long the list beside them.
+
 A part is narrowed by its `state`: `call.state === "output_available" ? call.output : …`.
 
 ### The faces of tools
