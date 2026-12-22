@@ -3,6 +3,9 @@
   // preset deliberately leaves to the project live here.
   "extends": "@coldsmirk/tsconfig/react",
   "compilerOptions": {
+    // What Node 24 has, the oldest that `engines` names and the one CI runs: a method newer than it
+    // would pass here, on a newer Node, and fail there.
+    "lib": ["ES2025", "DOM", "DOM.Iterable"],
     // Workspace imports resolve to package TypeScript sources (the `source` export condition), so
     // typecheck and tests run against source with no build step.
     "customConditions": ["source"],

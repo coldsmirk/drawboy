@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileToImageAttachment } from "./image";
 
 function base64(text: string): string {
-  return new TextEncoder().encode(text).toBase64();
+  // eslint-disable-next-line unicorn/prefer-uint8array-base64 -- Node 24, which CI runs, has no toBase64
+  return btoa(text);
 }
 
 const WEBP = "RIFF....WEBPVP8 ";

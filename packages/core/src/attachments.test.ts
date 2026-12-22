@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { attachmentBytes, attachmentDataUrl, attachmentFromDataUrl, attachmentType } from "./attachments";
 
 function encoded(bytes: Iterable<number>): string {
-  return Uint8Array.from(bytes).toBase64();
+  // eslint-disable-next-line unicorn/prefer-uint8array-base64 -- Node 24, which CI runs, has no toBase64
+  return btoa(String.fromCodePoint(...bytes));
 }
 
 function ascii(text: string): number[] {
