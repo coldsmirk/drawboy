@@ -48,6 +48,7 @@ mod usage;
 /// The attribute tool and journal implementations take (hosts need no dependency of their own).
 pub use async_trait::async_trait;
 pub use catalog::refresh_model_catalog;
+pub use clip::MAX_DISPLAY_BYTES;
 pub use compaction::{
     CompactionPolicy, FOLD_FORMAT, FoldError, FoldRecord, LedgerEntry, StoredFold,
     SummaryDirectives,

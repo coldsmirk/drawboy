@@ -704,7 +704,7 @@ mod tests {
 
     #[test]
     fn a_result_records_its_cards_and_what_its_view_is_given() {
-        let denied = Interaction::approval("i1", json!({"title": "Hello"})).answered(
+        let denied = Interaction::approval("i1", json!({"title": "Hello"})).with_answer(
             crate::InteractionAnswer::Approval(Verdict::Denied {
                 reason: Some("三天".into()),
             }),

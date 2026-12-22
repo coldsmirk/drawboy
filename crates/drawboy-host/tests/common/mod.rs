@@ -64,7 +64,7 @@ impl Host for NotesHost {
         if let Some(memory) = turn.memory_tools() {
             tools = tools.tool(memory.remember());
         }
-        Ok(TurnSetup::new("You take notes.").tools(tools))
+        Ok(TurnSetup::new("You take notes.").with_tools(tools))
     }
 }
 
@@ -88,7 +88,7 @@ impl Deployment {
         Assistant::builder(
             NotesHost(self.saves.clone()),
             self.sessions.clone(),
-            Models::managed(self.providers.clone()).seeded_by(config.clone()),
+            Models::managed(self.providers.clone()).with_seed(config.clone()),
         )
         .memory(self.memories.clone())
         .relay(self.relay.clone())

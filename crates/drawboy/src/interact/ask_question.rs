@@ -156,10 +156,8 @@ impl AskedQuestion {
     /// The question as its card holds it, in the place `index`: a card names what it asks by
     /// position, since the model gives no ids and reads none.
     fn on_card(self, index: usize) -> Question {
-        let mut question = Question::new(format!("q{}", index + 1), self.question);
-        if self.multi_select {
-            question = question.multi_select();
-        }
+        let mut question = Question::new(format!("q{}", index + 1), self.question)
+            .with_multi_select(self.multi_select);
         for (index, asked) in self.options.into_iter().enumerate() {
             let mut option = QuestionOption::new(asked.label).with_id(format!("o{}", index + 1));
             if let Some(description) = asked.description {
@@ -228,7 +226,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["o1", "o2"]
         );
-        let answer = Answer::new("q2").selecting("o2").with_text("the new one");
+        let answer = Answer::new("q2")
+            .with_selected(["o2"])
+            .with_text("the new one");
         assert_eq!(
             as_read(&question, &answer),
             json!({"question": "Which?", "selected": ["erp"], "text": "the new one"})

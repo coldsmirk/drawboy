@@ -110,7 +110,7 @@ fn assistant(
     Assistant::builder(
         Plain,
         InMemorySessionStore::new(),
-        Models::managed(providers).seeded_by(env),
+        Models::managed(providers).with_seed(env),
     )
     .memory(InMemoryMemoryStore::new())
     .build()

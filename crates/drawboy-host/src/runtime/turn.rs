@@ -571,8 +571,8 @@ impl TurnTask {
                 user: self.message.user.clone(),
                 tools: turn.setup.tools,
                 active_groups: start.meta.active_groups.clone(),
-                policy: turn.setup.policy,
-                directives: turn.setup.directives,
+                policy: turn.setup.turn_policy,
+                directives: turn.setup.summary_directives,
             },
             TurnChannels {
                 frames: frames.clone(),
@@ -608,12 +608,10 @@ impl TurnTask {
         // An unreadable transcript refuses the turn — it is never overwritten.
         let history = history(start).map_err(TurnRefusal::Unreadable)?;
         let context = TurnContext {
-            principal: self.principal.clone(),
-            host_context: self.message.host_context.clone(),
-            session_id: start.meta.id.clone(),
             client_context: self.message.context.clone(),
-            message: Some(self.message.user.clone()),
-            memory_tools: None,
+            ..TurnContext::new(self.principal.clone(), start.meta.id.clone())
+                .with_host_context(self.message.host_context.clone())
+                .with_message(self.message.user.clone())
         };
         let (context, setup) = prepared_by_host(&self.inner, context)
             .await

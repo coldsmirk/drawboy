@@ -77,7 +77,7 @@ impl Interaction {
     }
 
     /// The card with the answer it got. An answer of the other kind leaves the card as it is.
-    pub fn answered(mut self, given: InteractionAnswer) -> Self {
+    pub fn with_answer(mut self, given: InteractionAnswer) -> Self {
         match (&mut self, given) {
             (Interaction::Approval { answer, .. }, InteractionAnswer::Approval(verdict)) => {
                 *answer = Some(verdict);
@@ -119,9 +119,9 @@ impl Question {
         self
     }
 
-    /// Let the user choose several options.
-    pub fn multi_select(mut self) -> Self {
-        self.multi_select = true;
+    /// Whether the user may choose several options: one alone, until this says otherwise.
+    pub fn with_multi_select(mut self, multi_select: bool) -> Self {
+        self.multi_select = multi_select;
         self
     }
 
@@ -367,9 +367,9 @@ impl Answer {
         }
     }
 
-    /// The answer choosing the option `option_id` as well.
-    pub fn selecting(mut self, option_id: impl Into<String>) -> Self {
-        self.selected.push(option_id.into());
+    /// The answer choosing the options of the ids `selected`.
+    pub fn with_selected(mut self, selected: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.selected = selected.into_iter().map(Into::into).collect();
         self
     }
 
@@ -451,7 +451,7 @@ mod tests {
                     {"question_id": "why", "selected": [], "text": "it is the new one"},
                 ]}),
                 answers(vec![
-                    Answer::new("app").selecting("erp"),
+                    Answer::new("app").with_selected(["erp"]),
                     Answer::new("why").with_text("it is the new one"),
                 ]),
             ),
@@ -493,7 +493,7 @@ mod tests {
                 Question::new("days", "Which days?")
                     .option(QuestionOption::new("Monday"))
                     .option(QuestionOption::new("Friday"))
-                    .multi_select(),
+                    .with_multi_select(true),
             ],
         )
     }
@@ -502,13 +502,13 @@ mod tests {
     fn a_question_card_takes_an_answer_to_each_of_its_questions() {
         for given in [
             vec![
-                Answer::new("app").selecting("erp"),
-                Answer::new("days").selecting("Friday").selecting("Monday"),
+                Answer::new("app").with_selected(["erp"]),
+                Answer::new("days").with_selected(["Friday", "Monday"]),
             ],
             vec![
                 Answer::new("app").with_text("neither"),
                 Answer::new("days")
-                    .selecting("Monday")
+                    .with_selected(["Monday"])
                     .with_text("the first one"),
             ],
         ] {
@@ -518,18 +518,21 @@ mod tests {
 
     #[test]
     fn an_answer_that_is_not_the_cards_is_refused() {
-        let days = || Answer::new("days").selecting("Monday");
+        let days = || Answer::new("days").with_selected(["Monday"]);
         let refused = [
             vec![],
-            vec![Answer::new("app").selecting("erp")],
+            vec![Answer::new("app").with_selected(["erp"])],
             // In another order.
-            vec![days(), Answer::new("app").selecting("erp")],
+            vec![days(), Answer::new("app").with_selected(["erp"])],
             // The label where the option has an id of its own.
-            vec![Answer::new("app").selecting("ERP"), days()],
-            vec![Answer::new("app").selecting("erp").selecting("crm"), days()],
-            vec![Answer::new("app").selecting("erp").selecting("erp"), days()],
+            vec![Answer::new("app").with_selected(["ERP"]), days()],
+            vec![Answer::new("app").with_selected(["erp", "crm"]), days()],
+            vec![Answer::new("app").with_selected(["erp", "erp"]), days()],
             vec![Answer::new("app"), days()],
-            vec![Answer::new("app").selecting("erp").with_text(" "), days()],
+            vec![
+                Answer::new("app").with_selected(["erp"]).with_text(" "),
+                days(),
+            ],
         ];
         for given in refused {
             assert!(
@@ -552,13 +555,14 @@ mod tests {
             serde_json::to_value(&waiting).unwrap(),
             json!({"kind": "approval", "id": "i1", "input": {"title": "Hello"}})
         );
-        let answered = waiting.answered(denied(Some("no")));
+        let answered = waiting.with_answer(denied(Some("no")));
         assert_eq!(
             serde_json::to_value(&answered).unwrap(),
             json!({"kind": "approval", "id": "i1", "input": {"title": "Hello"},
                    "answer": {"approved": false, "reason": "no"}})
         );
-        let questions = card().answered(answers(vec![Answer::new("app").selecting("erp")]));
+        let questions =
+            card().with_answer(answers(vec![Answer::new("app").with_selected(["erp"])]));
         for interaction in [answered, questions] {
             let value = serde_json::to_value(&interaction).unwrap();
             assert_eq!(

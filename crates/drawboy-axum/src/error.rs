@@ -138,7 +138,7 @@ impl From<HostRefusal> for ApiError {
             status,
             code: refusal.code().to_owned().into(),
             message: refusal.message().to_owned(),
-            retry_after: refusal.retry_delay(),
+            retry_after: refusal.retry_after(),
         }
     }
 }

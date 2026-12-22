@@ -8,17 +8,23 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
-/// Byte budget of what a view is given of one output or error.
-const VIEW_BUDGET: usize = 16 * 1024;
+/// The most a view is given of one call, in bytes of JSON: its display, or the output or the error
+/// where the tool gives none. A longer one is cut and said to be (PROTOCOL.md §3.4 `clipped`), so a
+/// display that must reach the view whole is written to fit. Nothing the model reads is ever cut by
+/// it.
+pub const MAX_DISPLAY_BYTES: usize = 16 * 1024;
 
 /// `value` as a view is given it, and whether anything was cut: lists and texts are shortened from
-/// their end, then members left out, until the whole fits [`VIEW_BUDGET`] serialized.
+/// their end, then members left out, until the whole fits [`MAX_DISPLAY_BYTES`] serialized.
 pub(crate) fn clip_for_view(value: &Value) -> (Value, bool) {
-    if json_len(value) <= VIEW_BUDGET {
+    if json_len(value) <= MAX_DISPLAY_BYTES {
         return (value.clone(), false);
     }
     // Only a scalar can fail to fit once cut, and none is this long.
-    (shorten(value, VIEW_BUDGET).unwrap_or(Value::Null), true)
+    (
+        shorten(value, MAX_DISPLAY_BYTES).unwrap_or(Value::Null),
+        true,
+    )
 }
 
 /// `value` within `budget` serialized bytes, or `None` where not even its shortest form fits.
@@ -238,7 +244,7 @@ mod tests {
         let (clipped, cut) = clip_for_view(&json!(text));
         assert!(cut);
         assert!(text.starts_with(clipped.as_str().unwrap()));
-        assert!(json_len(&clipped) > VIEW_BUDGET - 8);
+        assert!(json_len(&clipped) > MAX_DISPLAY_BYTES - 8);
         // A list of one long item shows the head of it.
         let (clipped, _) = clip_for_view(&json!([{"body": text}]));
         assert!(text.starts_with(clipped[0]["body"].as_str().unwrap()));

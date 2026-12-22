@@ -245,7 +245,7 @@ struct NotesHost(Arc<AtomicUsize>);
 impl Host for NotesHost {
     async fn prepare(&self, _turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
         let tools = ToolSet::new().tool(SaveNote(self.0.clone()));
-        Ok(TurnSetup::new("You take notes.").tools(tools))
+        Ok(TurnSetup::new("You take notes.").with_tools(tools))
     }
 }
 
@@ -270,7 +270,7 @@ async fn an_answer_reaches_a_card_parked_on_another_replica() {
         Assistant::builder(
             NotesHost(saves.clone()),
             PostgresSessionStore::new(pool.clone()),
-            Models::managed(PostgresProviderStore::new(pool.clone())).seeded_by(config.clone()),
+            Models::managed(PostgresProviderStore::new(pool.clone())).with_seed(config.clone()),
         )
         .memory(PostgresMemoryStore::new(pool.clone()))
         .usage(PostgresUsage::new(pool.clone()))

@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 use crate::engine::Turn;
 use crate::interact::{CallParks, Interaction, InteractionError, ParkSite, Verdict, ask_approval};
-use crate::tool::{ToolContext, ToolEffect, ToolError, ToolOutput};
-use crate::tool_set::{LOAD_TOOL_GROUP, RegisteredTool, ToolCall};
+use crate::tool::{CallTurn, ToolContext, ToolEffect, ToolError, ToolOutput};
+use crate::tool_set::{Approval, LOAD_TOOL_GROUP, RegisteredTool};
 use crate::transcript::{
     DataPart, Entry, InterruptReason, ToolCallBlock, ToolOutcome, ToolResultEntry,
 };
@@ -151,10 +151,10 @@ enum Clearance {
     Stop(InterruptReason),
 }
 
-/// The call's input as its tool takes it, or what refusing it comes to: the schema's verdict, then
+/// The call's input as its tool takes it, or why it is refused: the schema's verdict, then
 /// the tool's own on what a schema cannot judge — before the user is asked to approve a call that
 /// would be refused anyway.
-fn checked_input(tool: &RegisteredTool, call: &ToolCallBlock) -> Result<Value, Settlement> {
+fn checked_input(tool: &RegisteredTool, call: &ToolCallBlock) -> Result<Value, ToolError> {
     let input = match &call.input {
         Value::Null => json!({}),
         input => input.clone(),
@@ -163,16 +163,13 @@ fn checked_input(tool: &RegisteredTool, call: &ToolCallBlock) -> Result<Value, S
         let input = tool
             .schema
             .check(&call.name, tool.tool.prepare_input(input))
-            .map_err(|error| Settlement::new(ToolOutcome::Failed, json!({ "error": error })))?;
-        match tool.tool.check_input(&input) {
-            Ok(()) => Ok(input),
-            // The call never ran.
-            Err(refusal) => Err(Settlement::erred(refusal, false)),
-        }
+            .map_err(ToolError::failed)?;
+        tool.tool.check_input(&input)?;
+        Ok(input)
     }));
     judged.unwrap_or_else(|_| {
         tracing::error!(tool = %tool.name, "a tool panicked over its input");
-        Err(Settlement::failed(CRASHED))
+        Err(ToolError::failed(CRASHED))
     })
 }
 
@@ -233,7 +230,9 @@ impl Turn {
         let mutating = effect == ToolEffect::Mutating;
         let input = match checked_input(tool, call) {
             Ok(input) => input,
-            Err(refused) => {
+            // The call never ran: whatever its tool says, nothing changed.
+            Err(refusal) => {
+                let refused = Settlement::erred(refusal, false);
                 return self
                     .settle_call(call, mutating, refused, Vec::new(), Vec::new())
                     .await;
@@ -261,16 +260,15 @@ impl Turn {
             }
         }
 
-        let context = ToolContext::new(
-            call.call_id.clone(),
-            call.name.clone(),
-            self.session_id.clone(),
-            self.frames.clone(),
-            self.broker.clone(),
-            self.journal.clone(),
-            self.cancel.clone(),
-            parks.clone(),
-        );
+        let turn = CallTurn {
+            name: call.name.clone(),
+            frames: self.frames.clone(),
+            broker: self.broker.clone(),
+            journal: self.journal.clone(),
+            cancel: self.cancel.clone(),
+            parks: parks.clone(),
+        };
+        let context = ToolContext::of_turn(call.call_id.clone(), self.session_id.clone(), turn);
         let execution = {
             let tool = self.lookup(&call.name).expect("resolved above");
             self.execute(tool, input, &context, &parks, mutating).await
@@ -281,7 +279,7 @@ impl Turn {
             mutating,
             settled,
             parks.interactions(),
-            context.take_data(),
+            context.data(),
         )
         .await
     }
@@ -318,12 +316,7 @@ impl Turn {
         effect: ToolEffect,
         parks: &CallParks,
     ) -> Clearance {
-        let asks = self.tools.asks(ToolCall {
-            name: &call.name,
-            input,
-            effect,
-        });
-        if asks {
+        if self.tools.approval_for(&call.name, input) == Some(Approval::Required) {
             match self.approval(call, input, parks).await {
                 Clearance::Run => {}
                 other => return other,

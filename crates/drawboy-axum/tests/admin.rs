@@ -188,7 +188,7 @@ async fn a_trial_uses_the_key_of_the_provider_it_names() {
     let assistant = Assistant::builder(
         Plain,
         InMemorySessionStore::new(),
-        Models::managed(InMemoryProviderStore::new()).seeded_by(config),
+        Models::managed(InMemoryProviderStore::new()).with_seed(config),
     )
     .build();
     let admin = Admin::serve(assistant).await;

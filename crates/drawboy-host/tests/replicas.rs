@@ -135,7 +135,7 @@ async fn an_answer_whose_collection_failed_is_collected_on_the_next_pass() {
         Assistant::builder(
             NotesHost(deployment.saves.clone()),
             deployment.sessions.clone(),
-            Models::managed(deployment.providers.clone()).seeded_by(config.clone()),
+            Models::managed(deployment.providers.clone()).with_seed(config.clone()),
         )
         .memory(deployment.memories.clone())
         .relay(relay.clone())
@@ -203,7 +203,7 @@ async fn a_cancel_whose_broadcast_is_lost_arrives_with_the_renewal() {
         Assistant::builder(
             NotesHost(deployment.saves.clone()),
             deployment.sessions.clone(),
-            Models::managed(deployment.providers.clone()).seeded_by(config.clone()),
+            Models::managed(deployment.providers.clone()).with_seed(config.clone()),
         )
         .memory(deployment.memories.clone())
         .lease(lease)

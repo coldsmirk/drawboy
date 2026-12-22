@@ -257,19 +257,39 @@ impl ToolSet {
         self.fault.clone().map_or(Ok(()), Err)
     }
 
-    /// Whether `call` asks the user first. A policy that panics leaves the user to decide.
-    pub(crate) fn asks(&self, call: ToolCall<'_>) -> bool {
+    /// The tools of the set, its groups' among them; the loader of groups is the engine's own, and
+    /// none of them.
+    pub fn iter(&self) -> impl Iterator<Item = &dyn Tool> {
+        self.registered().map(|tool| &*tool.tool)
+    }
+
+    /// Whether a call of the tool `name` with `input` asks the user first, as the turn judges it;
+    /// `None` where the set has no such tool. The turn asks with the input the call would run with:
+    /// prepared, repaired by its schema, and accepted by its tool.
+    ///
+    /// ```
+    /// # use drawboy::{Approval, AskQuestion, ToolSet};
+    /// # use serde_json::json;
+    /// let tools = ToolSet::new().tool(AskQuestion);
+    /// let asks = tools.approval_for("ask_question", &json!({ "questions": [] }));
+    /// assert_eq!(asks, Some(Approval::NotRequired));
+    /// ```
+    pub fn approval_for(&self, name: &str, input: &Value) -> Option<Approval> {
+        let tool = self.registered().find(|tool| tool.name == name)?;
+        let call = ToolCall {
+            name,
+            input,
+            effect: tool.effect,
+        };
         let Some(policy) = &self.approval else {
-            return Approval::by_effect(&call) == Approval::Required;
+            return Some(Approval::by_effect(&call));
         };
         let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| policy(&call)));
-        judged.unwrap_or_else(|_| {
-            tracing::error!(
-                tool = call.name,
-                "the approval policy panicked; the call asks"
-            );
+        // A policy that panics leaves the user to decide.
+        Some(judged.unwrap_or_else(|_| {
+            tracing::error!(tool = name, "the approval policy panicked; the call asks");
             Approval::Required
-        }) == Approval::Required
+        }))
     }
 
     /// What the model reads of `tool`: its own description and, where one of its calls may ask,
@@ -284,10 +304,13 @@ impl ToolSet {
     }
 
     fn has(&self, name: &str) -> bool {
+        self.registered().any(|tool| tool.name == name)
+    }
+
+    fn registered(&self) -> impl Iterator<Item = &RegisteredTool> {
         self.tools
             .iter()
             .chain(self.groups.iter().flat_map(|group| group.tools.iter()))
-            .any(|tool| tool.name == name)
     }
 
     fn fail(&mut self, fault: ToolSetError) {
@@ -398,31 +421,43 @@ mod tests {
         assert_eq!(ToolSet::new().tool(echo("fine")).check(), Ok(()));
     }
 
-    fn asks(set: &ToolSet, tool: &Echo) -> bool {
-        set.asks(ToolCall {
-            name: tool.name,
-            input: &json!({ "path": "/tmp" }),
-            effect: tool.effect,
-        })
+    #[test]
+    fn a_change_asks_and_a_read_does_not_unless_the_host_says_otherwise() {
+        let set = || ToolSet::new().tool(echo("read")).tool(write("save"));
+        let asks = |set: &ToolSet, name| {
+            set.approval_for(name, &json!({ "path": "/tmp" })) == Some(Approval::Required)
+        };
+        assert!(asks(&set(), "save"));
+        assert!(!asks(&set(), "read"));
+
+        let policy = set()
+            .group(ToolGroup::new("more", "More.").tool(write("delete")))
+            .approval(|call| match call.name() {
+                "save" if call.input()["path"] == "/tmp" => Approval::NotRequired,
+                "read" => Approval::Required,
+                _ => Approval::by_effect(call),
+            });
+        assert!(!asks(&policy, "save"));
+        assert!(asks(&policy, "read"));
+        assert!(asks(&policy, "delete"), "a group's tool is judged as well");
+        assert_eq!(policy.approval_for("missing", &json!({})), None);
+
+        let broken = set().approval(|_| panic!("a host bug"));
+        assert!(asks(&broken, "read"));
     }
 
     #[test]
-    fn a_change_asks_and_a_read_does_not_unless_the_host_says_otherwise() {
-        let by_effect = ToolSet::new();
-        assert!(asks(&by_effect, &write("save")));
-        assert!(!asks(&by_effect, &echo("read")));
-
-        let policy = ToolSet::new().approval(|call| match call.name() {
-            "save" if call.input()["path"] == "/tmp" => Approval::NotRequired,
-            "read" => Approval::Required,
-            _ => Approval::by_effect(call),
-        });
-        assert!(!asks(&policy, &write("save")));
-        assert!(asks(&policy, &echo("read")));
-        assert!(asks(&policy, &write("delete")));
-
-        let broken = ToolSet::new().approval(|_| panic!("a host bug"));
-        assert!(asks(&broken, &echo("read")));
+    fn a_set_gives_its_tools_its_groups_among_them() {
+        let set = ToolSet::new()
+            .tool(echo("read"))
+            .group(ToolGroup::new("more", "More.").tool(write("delete")));
+        let changing: Vec<&str> = set
+            .iter()
+            .filter(|tool| tool.effect() == ToolEffect::Mutating)
+            .map(Tool::name)
+            .collect();
+        assert_eq!(set.iter().count(), 2);
+        assert_eq!(changing, ["delete"]);
     }
 
     #[test]

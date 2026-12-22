@@ -16,11 +16,14 @@
 //!   declaration decides whether an intent is durably recorded before the call runs.
 //! - **What drawboy itself writes for the model is English.**
 
-use std::sync::{Arc, Mutex};
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use serde_json::Value;
 
+#[cfg(doc)]
+use crate::clip::MAX_DISPLAY_BYTES;
 use crate::engine::TurnJournal;
 use crate::frame::Frame;
 use crate::interact::{
@@ -91,10 +94,22 @@ impl ToolOutput {
 
     /// Give the call's view `display` in the place of the value: a count, an address, a shorter
     /// list — or [`Value::Null`], which shows the reader nothing. The model never reads it. It is
-    /// recorded with the call, so a restored conversation shows the same.
-    pub fn display(mut self, display: impl Into<Value>) -> Self {
+    /// recorded with the call, so a restored conversation shows the same. One longer than
+    /// [`MAX_DISPLAY_BYTES`] is cut to it.
+    pub fn with_display(mut self, display: impl Into<Value>) -> Self {
         self.display = Some(display.into());
         self
+    }
+
+    /// What the model reads.
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+
+    /// What the call's view is given in the place of the value; `None` where it is given the value
+    /// itself.
+    pub fn display(&self) -> Option<&Value> {
+        self.display.as_ref()
     }
 
     pub(crate) fn into_parts(self) -> (Value, Option<Value>) {
@@ -111,7 +126,10 @@ impl From<Value> for ToolOutput {
 /// Why a call has no output, as the model reads it: a text, or an object of the host's own whose
 /// `message`, where it has one, is its text.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ToolError {
+pub struct ToolError(Box<Fault>);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Fault {
     error: Value,
     display: Option<Value>,
     unknown: bool,
@@ -120,11 +138,11 @@ pub struct ToolError {
 impl ToolError {
     /// The call failed, and changed nothing.
     pub fn failed(error: impl Into<Value>) -> Self {
-        Self {
+        Self(Box::new(Fault {
             error: error.into(),
             display: None,
             unknown: false,
-        }
+        }))
     }
 
     /// The call may have taken effect, and nobody can say: a remote change that timed out. The
@@ -132,26 +150,50 @@ impl ToolError {
     /// that may have changed something. Of a [`ToolEffect::ReadOnly`] tool, and from
     /// [`Tool::check_input`], it is a failure: nothing changed.
     pub fn unknown(error: impl Into<Value>) -> Self {
-        Self {
-            unknown: true,
-            ..Self::failed(error)
-        }
+        let mut unknown = Self::failed(error);
+        unknown.0.unknown = true;
+        unknown
     }
 
-    /// Give the call's view `display` in the place of the error ([`ToolOutput::display`]).
-    pub fn display(mut self, display: impl Into<Value>) -> Self {
-        self.display = Some(display.into());
+    /// Give the call's view `display` in the place of the error ([`ToolOutput::with_display`]).
+    pub fn with_display(mut self, display: impl Into<Value>) -> Self {
+        self.0.display = Some(display.into());
         self
     }
 
-    pub(crate) fn is_unknown(&self) -> bool {
-        self.unknown
+    /// What the model reads.
+    pub fn error(&self) -> &Value {
+        &self.0.error
+    }
+
+    /// Whether the call may have taken effect ([`Self::unknown`]).
+    pub fn is_unknown(&self) -> bool {
+        self.0.unknown
+    }
+
+    /// What the call's view is given in the place of the error; `None` where it is given the error
+    /// itself.
+    pub fn display(&self) -> Option<&Value> {
+        self.0.display.as_ref()
     }
 
     pub(crate) fn into_parts(self) -> (Value, Option<Value>) {
-        (self.error, self.display)
+        (self.0.error, self.0.display)
     }
 }
+
+/// The error's text: itself, or its `message`; an object without one as JSON.
+impl fmt::Display for ToolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let error = self.error();
+        match error.as_str().or_else(|| error["message"].as_str()) {
+            Some(text) => f.write_str(text),
+            None => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ToolError {}
 
 impl From<&str> for ToolError {
     fn from(error: &str) -> Self {
@@ -216,41 +258,64 @@ tool_behind!(Arc);
 
 /// What one running tool call can reach: its identity, the client's stream (for host data parts),
 /// and the user (for clarifying questions).
+///
+/// A turn gives each call its own. [`Self::detached`] makes one with no turn behind it, for a host
+/// that calls a tool of its own outside a conversation, a test among them:
+///
+/// ```
+/// # use drawboy::{Tool, ToolContext, ToolError, ToolOutput};
+/// # use serde_json::json;
+/// # async fn renames(rename_file: impl Tool) -> Result<(), ToolError> {
+/// let context = ToolContext::detached("call-1");
+/// let output = rename_file.call(json!({ "from": "a.txt", "to": "b.txt" }), &context).await?;
+/// assert_eq!(output.value()["renamed"], true);
+/// assert_eq!(context.data().len(), 1);
+/// # Ok(())
+/// # }
+/// ```
 pub struct ToolContext {
     call_id: String,
-    name: String,
     session_id: String,
-    frames: FrameSink,
-    broker: Arc<InteractionBroker>,
-    journal: Arc<dyn TurnJournal>,
-    cancel: TurnCancel,
-    parks: CallParks,
+    /// `None`: nobody reads the call's stream, and nobody is there to ask.
+    turn: Option<CallTurn>,
     data: Mutex<Vec<DataPart>>,
 }
 
+/// The turn behind a call: its streams, and what the call asks through it.
+pub(crate) struct CallTurn {
+    /// The tool's name.
+    pub(crate) name: String,
+    pub(crate) frames: FrameSink,
+    pub(crate) broker: Arc<InteractionBroker>,
+    pub(crate) journal: Arc<dyn TurnJournal>,
+    pub(crate) cancel: TurnCancel,
+    pub(crate) parks: CallParks,
+}
+
 impl ToolContext {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        call_id: String,
-        name: String,
-        session_id: String,
-        frames: FrameSink,
-        broker: Arc<InteractionBroker>,
-        journal: Arc<dyn TurnJournal>,
-        cancel: TurnCancel,
-        parks: CallParks,
-    ) -> Self {
+    /// A context with no turn behind it. What the call emits is kept for whoever asks
+    /// ([`Self::data`]), a question finds nobody ([`InteractionError::NobodyToAsk`]), and nothing
+    /// cancels it.
+    pub fn detached(call_id: impl Into<String>) -> Self {
         Self {
-            call_id,
-            name,
-            session_id,
-            frames,
-            broker,
-            journal,
-            cancel,
-            parks,
-            data: Mutex::new(Vec::new()),
+            call_id: call_id.into(),
+            session_id: String::new(),
+            turn: None,
+            data: Mutex::default(),
         }
+    }
+
+    pub(crate) fn of_turn(call_id: String, session_id: String, turn: CallTurn) -> Self {
+        Self {
+            turn: Some(turn),
+            ..Self::detached(call_id).with_session_id(session_id)
+        }
+    }
+
+    /// The context as of a call in the session `session_id`, for a tool that reads it.
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = session_id.into();
+        self
     }
 
     /// This call's id — the protocol's `tool_call_id`.
@@ -258,7 +323,7 @@ impl ToolContext {
         &self.call_id
     }
 
-    /// The session the turn belongs to.
+    /// The session the turn belongs to; empty for a detached call that was given none.
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
@@ -266,15 +331,20 @@ impl ToolContext {
     /// Whether the turn must stop: the user cancelled it, the client left, the session went to
     /// another turn, or the server is shutting down.
     pub fn is_cancelled(&self) -> bool {
-        self.cancel.is_cancelled() || self.frames.is_closed()
+        self.turn
+            .as_ref()
+            .is_some_and(|turn| turn.cancel.is_cancelled() || turn.frames.is_closed())
     }
 
     /// Resolves once the turn must stop ([`Self::is_cancelled`]). A call that changes state is
     /// never cut short: it may wait on this beside its work, and end early and cleanly.
     pub async fn cancelled(&self) {
+        let Some(turn) = &self.turn else {
+            return std::future::pending().await;
+        };
         tokio::select! {
-            () = self.cancel.cancelled() => {}
-            () = self.frames.closed() => {}
+            () = turn.cancel.cancelled() => {}
+            () = turn.frames.closed() => {}
         }
     }
 
@@ -286,11 +356,11 @@ impl ToolContext {
             data_type: data_type.into(),
             payload,
         };
-        self.data
-            .lock()
-            .expect("tool data poisoned")
-            .push(part.clone());
-        let _ = self
+        self.emitted().push(part.clone());
+        let Some(turn) = &self.turn else {
+            return;
+        };
+        let _ = turn
             .frames
             .send(Frame::Data {
                 tool_call_id: self.call_id.clone(),
@@ -300,28 +370,98 @@ impl ToolContext {
             .await;
     }
 
+    /// The parts the call emitted so far, in order.
+    pub fn data(&self) -> Vec<DataPart> {
+        self.emitted().clone()
+    }
+
     /// Ask the user questions on a card and wait for the answers: one a question, in the order
     /// asked, each choosing among what its question offers or giving the user's own words. The wait
     /// is not charged against the tool's runtime budget. Asked while another card of the call
     /// waits, the questions wait for that card first.
     pub async fn ask(&self, questions: Vec<Question>) -> Result<Vec<Answer>, InteractionError> {
-        ask(self.park_site(), questions).await
-    }
-
-    fn park_site(&self) -> ParkSite<'_> {
-        ParkSite {
-            broker: &self.broker,
-            journal: &*self.journal,
-            frames: &self.frames,
-            cancel: &self.cancel,
-            parks: &self.parks,
+        let site = self.turn.as_ref().map(|turn| ParkSite {
+            broker: &turn.broker,
+            journal: &*turn.journal,
+            frames: &turn.frames,
+            cancel: &turn.cancel,
+            parks: &turn.parks,
             session_id: &self.session_id,
             tool_call_id: &self.call_id,
-            name: &self.name,
-        }
+            name: &turn.name,
+        });
+        ask(site, questions).await
     }
 
-    pub(crate) fn take_data(&self) -> Vec<DataPart> {
-        std::mem::take(&mut *self.data.lock().expect("tool data poisoned"))
+    fn emitted(&self) -> MutexGuard<'_, Vec<DataPart>> {
+        self.data.lock().expect("tool data poisoned")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_detached_call_keeps_what_it_emits_and_finds_nobody_to_ask() {
+        let context = ToolContext::detached("call-1").with_session_id("session-1");
+        assert_eq!(
+            (context.call_id(), context.session_id()),
+            ("call-1", "session-1")
+        );
+        context.emit_data("notes.saved", json!({ "id": 7 })).await;
+        assert_eq!(
+            context.data(),
+            [DataPart {
+                data_type: "notes.saved".to_owned(),
+                payload: json!({ "id": 7 }),
+            }]
+        );
+
+        let which = || Question::new("which", "Which one?");
+        assert_eq!(
+            context.ask(vec![which()]).await,
+            Err(InteractionError::NobodyToAsk)
+        );
+        // What no card could hold is said first, as it would be in a turn.
+        assert!(matches!(
+            context.ask(vec![which(), which()]).await,
+            Err(InteractionError::InvalidQuestions(_))
+        ));
+
+        assert!(!context.is_cancelled());
+        let waited = tokio::time::timeout(Duration::from_millis(10), context.cancelled()).await;
+        assert!(waited.is_err(), "nothing cancels it");
+    }
+
+    #[test]
+    fn what_a_call_came_to_reads_back() {
+        let output = ToolOutput::new(json!([1, 2])).with_display(2);
+        assert_eq!(
+            (output.value(), output.display()),
+            (&json!([1, 2]), Some(&json!(2)))
+        );
+        let error = ToolError::unknown("it timed out").with_display(Value::Null);
+        assert!(error.is_unknown());
+        assert_eq!(
+            (error.error(), error.display()),
+            (&json!("it timed out"), Some(&Value::Null))
+        );
+        assert!(!ToolError::from("no such file").is_unknown());
+
+        for (error, text) in [
+            (json!("no such file"), "no such file"),
+            (
+                json!({ "code": 7, "message": "it is locked" }),
+                "it is locked",
+            ),
+            (json!({ "code": 7 }), r#"{"code":7}"#),
+        ] {
+            assert_eq!(ToolError::from(error).to_string(), text);
+        }
     }
 }

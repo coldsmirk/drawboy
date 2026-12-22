@@ -65,7 +65,7 @@ async fn a_refusal_reads_in_the_hosts_own_code_and_words() {
 #[tokio::test]
 async fn a_refusal_says_when_to_ask_again_in_whole_seconds() {
     let refusal = HostRefusal::too_many_requests("quota_spent", "Used up.")
-        .retry_after(Duration::from_millis(1_500));
+        .with_retry_after(Duration::from_millis(1_500));
     let (status, retry_after, _) = refused_with(Err(refusal)).await;
     assert_eq!((status, retry_after.as_deref()), (429, Some("2")));
 }
@@ -82,7 +82,7 @@ async fn a_failure_of_the_host_is_told_without_its_cause() {
 #[tokio::test]
 async fn tools_that_cannot_serve_a_turn_are_the_servers_fault() {
     let tools = ToolSet::new().tool(AskQuestion).tool(AskQuestion);
-    let (status, _, error) = refused_with(Ok(TurnSetup::new("").tools(tools))).await;
+    let (status, _, error) = refused_with(Ok(TurnSetup::new("").with_tools(tools))).await;
     assert_eq!(status, 500);
     assert_eq!(error["code"], "invalid_tools");
 }

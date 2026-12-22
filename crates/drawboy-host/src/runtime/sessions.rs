@@ -249,12 +249,9 @@ pub(crate) async fn compact(
         })?;
     let transport = Transport::connect(&config, &inner.http);
     let turn = TurnContext {
-        principal: principal.clone(),
-        host_context: request.host_context,
-        session_id: request.session_id,
         client_context: request.context,
-        message: None,
-        memory_tools: None,
+        ..TurnContext::new(principal.clone(), request.session_id)
+            .with_host_context(request.host_context)
     };
     // Detached from the caller: the claim, the fold, and the commit always run to their end.
     let task = inner
@@ -320,8 +317,8 @@ async fn fold_session(
     };
     let compacted = drawboy::compact(
         &transport,
-        &setup.directives,
-        &setup.policy,
+        &setup.summary_directives,
+        &setup.turn_policy,
         &setup.system_prompt,
         &history,
     )

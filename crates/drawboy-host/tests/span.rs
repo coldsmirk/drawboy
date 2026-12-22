@@ -44,7 +44,7 @@ async fn a_turn_runs_in_the_span_it_was_started_in_though_its_frames_are_read_ou
     let assistant = Assistant::builder(
         host,
         InMemorySessionStore::default(),
-        Models::managed(InMemoryProviderStore::default()).seeded_by(config),
+        Models::managed(InMemoryProviderStore::default()).with_seed(config),
     )
     .memory(InMemoryMemoryStore::default())
     .build();

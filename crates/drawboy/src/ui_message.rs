@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn a_call_carries_its_cards_and_the_input_that_was_approved() {
-        let declined = Interaction::approval("i1", json!({"title": "Hello"})).answered(
+        let declined = Interaction::approval("i1", json!({"title": "Hello"})).with_answer(
             InteractionAnswer::Approval(Verdict::Denied {
                 reason: Some("三天".into()),
             }),

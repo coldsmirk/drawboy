@@ -39,7 +39,7 @@ async fn a_turns_hooks_are_handed_what_the_host_established_of_its_request() {
     let assistant = Assistant::builder(
         TenantHost { seen: seen.clone() },
         InMemorySessionStore::default(),
-        Models::managed(InMemoryProviderStore::default()).seeded_by(config),
+        Models::managed(InMemoryProviderStore::default()).with_seed(config),
     )
     .memory(InMemoryMemoryStore::default())
     .build();

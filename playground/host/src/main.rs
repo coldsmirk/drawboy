@@ -76,9 +76,9 @@ impl Host for PlaygroundHost {
             ..TurnPolicy::default()
         };
         Ok(TurnSetup::new(SYSTEM_PROMPT)
-            .tools(self.tools(turn))
-            .context_document(scenario_document(turn))
-            .turn_policy(policy))
+            .with_tools(self.tools(turn))
+            .with_context_document(scenario_document(turn))
+            .with_turn_policy(policy))
     }
 }
 
@@ -274,14 +274,14 @@ fn assistant(host: PlaygroundHost, config: ModelConfig, backend: Backend) -> Ass
         Backend::InMemory => Assistant::builder(
             host,
             InMemorySessionStore::new(),
-            Models::managed(InMemoryProviderStore::new()).seeded_by(config),
+            Models::managed(InMemoryProviderStore::new()).with_seed(config),
         )
         .memory(InMemoryMemoryStore::new())
         .build(),
         Backend::Postgres(pool) => Assistant::builder(
             host,
             PostgresSessionStore::new(pool.clone()),
-            Models::managed(PostgresProviderStore::new(pool.clone())).seeded_by(config),
+            Models::managed(PostgresProviderStore::new(pool.clone())).with_seed(config),
         )
         .memory(PostgresMemoryStore::new(pool.clone()))
         .usage(PostgresUsage::new(pool.clone()))

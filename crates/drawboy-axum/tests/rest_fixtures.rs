@@ -131,8 +131,8 @@ impl Host for NotesHost {
             ..TurnPolicy::default()
         };
         Ok(TurnSetup::new("You take notes.")
-            .tools(ToolSet::new().tool(SaveNote))
-            .turn_policy(policy))
+            .with_tools(ToolSet::new().tool(SaveNote))
+            .with_turn_policy(policy))
     }
 }
 
@@ -199,7 +199,7 @@ async fn the_rest_surface_is_pinned() {
     let assistant = Assistant::builder(
         NotesHost,
         InMemorySessionStore::new(),
-        Models::managed(InMemoryProviderStore::new()).seeded_by(config),
+        Models::managed(InMemoryProviderStore::new()).with_seed(config),
     )
     .memory(InMemoryMemoryStore::new())
     .build();

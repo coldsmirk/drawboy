@@ -36,11 +36,11 @@ impl Models {
         })
     }
 
-    /// Start managed models from `config` where nothing was ever saved: it is adopted into the
+    /// Start managed models from `seed` where nothing was ever saved: it is adopted into the
     /// store once, and the operator's from then on. Models named in code have no use for one.
-    pub fn seeded_by(mut self, config: impl Into<Option<ModelConfig>>) -> Self {
-        if let Source::Managed { seed, .. } = &mut self.0 {
-            *seed = config.into();
+    pub fn with_seed(mut self, seed: impl Into<Option<ModelConfig>>) -> Self {
+        if let Source::Managed { seed: kept, .. } = &mut self.0 {
+            *kept = seed.into();
         }
         self
     }

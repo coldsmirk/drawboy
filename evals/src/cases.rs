@@ -243,7 +243,7 @@ fn trip_history() -> Vec<Entry> {
             mutating: true,
             interactions: vec![
                 Interaction::approval("h2-card", note)
-                    .answered(InteractionAnswer::Approval(Verdict::Approved)),
+                    .with_answer(InteractionAnswer::Approval(Verdict::Approved)),
             ],
             outcome: ToolOutcome::Succeeded,
             output: json!({ "saved": { "id": 4, "title": "Kyoto trip" } }),

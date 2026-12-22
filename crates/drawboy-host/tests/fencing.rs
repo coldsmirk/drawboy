@@ -44,7 +44,7 @@ async fn a_turn_that_lost_its_lease_stops_and_never_runs_its_tool() {
     let lapsing = Assistant::builder(
         NotesHost(deployment.saves.clone()),
         outage.clone(),
-        Models::managed(deployment.providers.clone()).seeded_by(config.clone()),
+        Models::managed(deployment.providers.clone()).with_seed(config.clone()),
     )
     .memory(deployment.memories.clone())
     .lease(LeaseConfig {
@@ -289,7 +289,7 @@ async fn a_commit_storage_cannot_take_is_replayed_until_it_lands() {
     let assistant = Assistant::builder(
         NotesHost(deployment.saves.clone()),
         flaky.clone(),
-        Models::managed(deployment.providers.clone()).seeded_by(config.clone()),
+        Models::managed(deployment.providers.clone()).with_seed(config.clone()),
     )
     .memory(deployment.memories.clone())
     .lease(LeaseConfig {

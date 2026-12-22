@@ -48,7 +48,8 @@ struct NotesHost(Arc<AtomicUsize>);
 #[async_trait]
 impl Host for NotesHost {
     async fn prepare(&self, _turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
-        Ok(TurnSetup::new("You take notes.").tools(ToolSet::new().tool(SaveNote(self.0.clone()))))
+        Ok(TurnSetup::new("You take notes.")
+            .with_tools(ToolSet::new().tool(SaveNote(self.0.clone()))))
     }
 }
 
@@ -78,7 +79,7 @@ impl Server {
         let assistant = Assistant::builder(
             NotesHost(saves.clone()),
             InMemorySessionStore::new(),
-            Models::managed(InMemoryProviderStore::new()).seeded_by(config),
+            Models::managed(InMemoryProviderStore::new()).with_seed(config),
         )
         .memory(InMemoryMemoryStore::new())
         .build();
@@ -678,7 +679,7 @@ async fn a_shutdown_ends_a_turn_parked_on_a_card_before_the_connections_drain() 
     let assistant = Assistant::builder(
         NotesHost(saves.clone()),
         InMemorySessionStore::new(),
-        Models::managed(InMemoryProviderStore::new()).seeded_by(config),
+        Models::managed(InMemoryProviderStore::new()).with_seed(config),
     )
     .memory(InMemoryMemoryStore::new())
     .build();

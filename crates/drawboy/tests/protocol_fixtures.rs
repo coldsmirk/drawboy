@@ -154,7 +154,11 @@ fn every_frame() -> Vec<Frame> {
             tool_call_id: call("call_3"),
             interaction_id: "interaction_2".into(),
             answer: InteractionAnswer::Question(QuestionAnswer {
-                answers: vec![Answer::new("q1").selecting("o2").with_text("叫 Hello 2")],
+                answers: vec![
+                    Answer::new("q1")
+                        .with_selected(["o2"])
+                        .with_text("叫 Hello 2"),
+                ],
             }),
         },
         Frame::Data {
@@ -436,10 +440,10 @@ async fn every_end_a_tool_gives() {
     let ends: [(&'static str, ToolEffect, End); 8] = [
         ("list_notes", ReadOnly, || {
             let notes: Vec<Value> = (1..=3).map(|id| json!({ "id": id })).collect();
-            Ok(ToolOutput::new(json!({ "notes": notes })).display(json!({ "count": 3 })))
+            Ok(ToolOutput::new(json!({ "notes": notes })).with_display(json!({ "count": 3 })))
         }),
         ("count_visit", Mutating, || {
-            Ok(ToolOutput::new(json!({ "visits": 12 })).display(Value::Null))
+            Ok(ToolOutput::new(json!({ "visits": 12 })).with_display(Value::Null))
         }),
         ("check_links", ReadOnly, || {
             Ok(json!({ "error": "the word a broken link was found by", "broken": 1 }).into())
@@ -454,14 +458,14 @@ async fn every_end_a_tool_gives() {
         ("open_note", ReadOnly, || {
             Err(
                 ToolError::failed(json!({ "message": "locked", "by": "u-17" }))
-                    .display(json!({ "message": "locked" })),
+                    .with_display(json!({ "message": "locked" })),
             )
         }),
         ("publish_note", Mutating, || {
             Err(ToolError::unknown("the site did not answer in time"))
         }),
         ("mail_note", Mutating, || {
-            Err(ToolError::unknown("the mail server hung up").display(Value::Null))
+            Err(ToolError::unknown("the mail server hung up").with_display(Value::Null))
         }),
     ];
     let mut round: Vec<Value> = (0u32..)
@@ -516,7 +520,7 @@ async fn questions_answered_by_an_option_and_by_a_text() {
             tools: ToolSet::new().tool(AskQuestion),
             answers: vec![InteractionAnswer::Question(QuestionAnswer {
                 answers: vec![
-                    Answer::new("q1").selecting("o2"),
+                    Answer::new("q1").with_selected(["o2"]),
                     Answer::new("q2").with_text("周会纪要"),
                 ],
             })],

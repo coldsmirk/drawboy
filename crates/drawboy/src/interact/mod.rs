@@ -200,7 +200,7 @@ impl CallParks {
     fn answered(&self, answer: &InteractionAnswer) {
         let mut state = self.state();
         if let Some(card) = state.interactions.pop() {
-            state.interactions.push(card.answered(answer.clone()));
+            state.interactions.push(card.with_answer(answer.clone()));
         }
     }
 }
@@ -228,6 +228,9 @@ pub enum InteractionError {
     /// The questions cannot stand on a card: an answer could not say which one it answers.
     #[error("the questions cannot be asked: {0}")]
     InvalidQuestions(String),
+    /// The call runs outside a conversation ([`crate::ToolContext::detached`]).
+    #[error("there is nobody to ask: the call runs outside a conversation")]
+    NobodyToAsk,
 }
 
 /// Everything one park needs from its turn and its call.
@@ -256,15 +259,17 @@ pub(crate) async fn ask_approval(
     }
 }
 
-/// Ask the user `questions`, one answer each. No questions need no card.
+/// Ask the user `questions`, one answer each, where the call has a turn to ask them from. No
+/// questions need no card.
 pub(crate) async fn ask(
-    site: ParkSite<'_>,
+    site: Option<ParkSite<'_>>,
     questions: Vec<Question>,
 ) -> Result<Vec<Answer>, InteractionError> {
     if questions.is_empty() {
         return Ok(Vec::new());
     }
     check_questions(&questions).map_err(InteractionError::InvalidQuestions)?;
+    let site = site.ok_or(InteractionError::NobodyToAsk)?;
     match park(site, Interaction::question(mint_id(), questions)).await? {
         InteractionAnswer::Question(given) => Ok(given.answers),
         InteractionAnswer::Approval(_) => {
@@ -471,7 +476,7 @@ mod tests {
         );
         assert!(call.broker.pending().is_empty());
         assert!(!call.parks.parking());
-        assert_eq!(call.parks.interactions(), [card.answered(approved())]);
+        assert_eq!(call.parks.interactions(), [card.with_answer(approved())]);
         assert!(call.parks.parked() >= Duration::from_millis(25));
         // And cleared once answered.
         assert_eq!(call.journal.writes.lock().unwrap().last(), Some(&None));
@@ -480,7 +485,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_shows_its_cards_one_at_a_time() {
         let (call, mut receiver) = call();
-        let asked = |id: &str| ask(call.site(), vec![Question::new(id, "Which?")]);
+        let asked = |id: &str| ask(Some(call.site()), vec![Question::new(id, "Which?")]);
         let answers = async {
             for _ in 0..2 {
                 let card = card(&mut receiver).await;
@@ -507,10 +512,10 @@ mod tests {
     #[tokio::test]
     async fn questions_that_cannot_be_answered_are_never_shown() {
         let (call, mut receiver) = call();
-        assert_eq!(ask(call.site(), vec![]).await, Ok(vec![]));
+        assert_eq!(ask(Some(call.site()), vec![]).await, Ok(vec![]));
         let twice = vec![Question::new("a", "Which?"), Question::new("a", "Why?")];
         assert!(matches!(
-            ask(call.site(), twice).await,
+            ask(Some(call.site()), twice).await,
             Err(InteractionError::InvalidQuestions(_))
         ));
         assert!(receiver.try_recv().is_err(), "no card was announced");

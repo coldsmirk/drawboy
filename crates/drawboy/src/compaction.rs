@@ -745,7 +745,7 @@ mod tests {
     #[test]
     fn what_the_user_said_in_declining_reaches_the_summarizer_whole() {
         let reason = "改成三天，".repeat(400);
-        let card = Interaction::approval("i1", json!({"days": 2})).answered(
+        let card = Interaction::approval("i1", json!({"days": 2})).with_answer(
             InteractionAnswer::Approval(Verdict::Denied {
                 reason: Some(reason.clone()),
             }),

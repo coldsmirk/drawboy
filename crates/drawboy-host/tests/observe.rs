@@ -45,7 +45,7 @@ async fn assistant(host: ObservingHost, script: Vec<ScriptedResponse>) -> Assist
     Assistant::builder(
         host,
         InMemorySessionStore::default(),
-        Models::managed(InMemoryProviderStore::default()).seeded_by(config),
+        Models::managed(InMemoryProviderStore::default()).with_seed(config),
     )
     .memory(InMemoryMemoryStore::default())
     .build()

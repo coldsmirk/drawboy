@@ -56,6 +56,38 @@ pub struct TurnContext {
 }
 
 impl TurnContext {
+    /// A turn of `principal` in the session `session_id`, about which nothing more is known: what a
+    /// host asks its own [`Host::prepare`] with, outside a conversation. It has no memory tools; an
+    /// assistant over the in-memory stores has them.
+    pub fn new(principal: Principal, session_id: impl Into<String>) -> Self {
+        Self {
+            principal,
+            host_context: HostContext::default(),
+            session_id: session_id.into(),
+            client_context: None,
+            message: None,
+            memory_tools: None,
+        }
+    }
+
+    /// What the host established about the request.
+    pub fn with_host_context(mut self, context: HostContext) -> Self {
+        self.host_context = context;
+        self
+    }
+
+    /// What the client sent with its message.
+    pub fn with_client_context(mut self, context: Value) -> Self {
+        self.client_context = Some(context);
+        self
+    }
+
+    /// The message that began the turn.
+    pub fn with_message(mut self, message: UserEntry) -> Self {
+        self.message = Some(message);
+        self
+    }
+
     /// Who the turn acts for.
     pub fn principal(&self) -> &Principal {
         &self.principal
@@ -94,8 +126,8 @@ pub struct TurnSetup {
     pub(crate) system_prompt: String,
     pub(crate) tools: ToolSet,
     pub(crate) context_document: Option<String>,
-    pub(crate) policy: TurnPolicy,
-    pub(crate) directives: SummaryDirectives,
+    pub(crate) turn_policy: TurnPolicy,
+    pub(crate) summary_directives: SummaryDirectives,
 }
 
 impl TurnSetup {
@@ -108,34 +140,54 @@ impl TurnSetup {
             system_prompt: system_prompt.into(),
             tools: ToolSet::new(),
             context_document: None,
-            policy: TurnPolicy::default(),
-            directives: SummaryDirectives::default(),
+            turn_policy: TurnPolicy::default(),
+            summary_directives: SummaryDirectives::default(),
         }
     }
 
     /// The turn's tools.
-    pub fn tools(mut self, tools: ToolSet) -> Self {
+    pub fn with_tools(mut self, tools: ToolSet) -> Self {
         self.tools = tools;
         self
     }
 
     /// What is true right now (the page, the selection). It rides with the turn's message and is
     /// never recorded.
-    pub fn context_document(mut self, document: impl Into<String>) -> Self {
+    pub fn with_context_document(mut self, document: impl Into<String>) -> Self {
         self.context_document = Some(document.into());
         self
     }
 
     /// The turn's limits.
-    pub fn turn_policy(mut self, policy: TurnPolicy) -> Self {
-        self.policy = policy;
+    pub fn with_turn_policy(mut self, policy: TurnPolicy) -> Self {
+        self.turn_policy = policy;
         self
     }
 
     /// How the summarizer writes the memo of a fold in this turn.
-    pub fn summary_directives(mut self, directives: SummaryDirectives) -> Self {
-        self.directives = directives;
+    pub fn with_summary_directives(mut self, directives: SummaryDirectives) -> Self {
+        self.summary_directives = directives;
         self
+    }
+
+    pub fn system_prompt(&self) -> &str {
+        &self.system_prompt
+    }
+
+    pub fn tools(&self) -> &ToolSet {
+        &self.tools
+    }
+
+    pub fn context_document(&self) -> Option<&str> {
+        self.context_document.as_deref()
+    }
+
+    pub fn turn_policy(&self) -> &TurnPolicy {
+        &self.turn_policy
+    }
+
+    pub fn summary_directives(&self) -> &SummaryDirectives {
+        &self.summary_directives
     }
 }
 

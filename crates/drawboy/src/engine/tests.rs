@@ -815,7 +815,7 @@ impl ClientView {
                 let call = self.call(tool_call_id);
                 for card in &mut call.interactions {
                     if card.id() == interaction_id {
-                        *card = card.clone().answered(answer.clone());
+                        *card = card.clone().with_answer(answer.clone());
                     }
                 }
                 if call.state == ToolState::ApprovalRequested {
@@ -1456,7 +1456,7 @@ async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs(
             .expect("an approval card");
         let answered = card
             .clone()
-            .answered(InteractionAnswer::Approval(verdict.clone()));
+            .with_answer(InteractionAnswer::Approval(verdict.clone()));
         assert!(matches!(card, Interaction::Approval { answer: None, .. }));
         let result = run.result("save_note");
         assert_eq!(tool_call_id, result.call_id);
@@ -1771,12 +1771,12 @@ async fn a_view_is_given_the_display_and_the_model_never_reads_it() {
         clipped: false,
     };
     for display in [json!({ "count": 3 }), Value::Null] {
-        let output = ToolOutput::new(json!({ "rows": [1, 2, 3] })).display(display.clone());
+        let output = ToolOutput::new(json!({ "rows": [1, 2, 3] })).with_display(display.clone());
         let (state, read) = shown(Ok(output)).await;
         assert_eq!(state, whole(display.clone()));
         assert_eq!(read, r#"{"rows":[1,2,3]}"#);
 
-        let error = ToolError::unknown("it timed out").display(display.clone());
+        let error = ToolError::unknown("it timed out").with_display(display.clone());
         let (state, read) = shown(Err(error)).await;
         assert_eq!(
             state,
@@ -1924,7 +1924,11 @@ async fn a_question_card_hands_the_answers_back_to_the_model() {
         ],
         vec![text("Using the ERP."), done(120, 5)],
     ]);
-    let answers = vec![Answer::new("q1").selecting("o1").with_text("the new one")];
+    let answers = vec![
+        Answer::new("q1")
+            .with_selected(["o1"])
+            .with_text("the new one"),
+    ];
     let run = Harness::new(model)
         .tools(ToolSet::new().tool(AskQuestion))
         .answer(InteractionAnswer::Question(QuestionAnswer { answers }))
