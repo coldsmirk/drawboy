@@ -54,6 +54,49 @@ impl Tool for ListNotes {
     }
 }
 
+/// Finds notes by a word of their title, taking the moment a real search takes — so what the call is
+/// doing can be read while it runs.
+pub struct FindNotes {
+    pub notes: Notes,
+}
+
+#[async_trait]
+impl Tool for FindNotes {
+    fn name(&self) -> &str {
+        "find_notes"
+    }
+
+    fn description(&self) -> &str {
+        "Find saved notes whose title holds the query."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": { "query": { "type": "string" } },
+            "required": ["query"],
+            "additionalProperties": false,
+        })
+    }
+
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::ReadOnly
+    }
+
+    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let query = input["query"].as_str().unwrap_or_default();
+        let found: Vec<Value> = self
+            .notes
+            .titles()
+            .into_iter()
+            .filter(|title| title.contains(query))
+            .map(|title| json!({ "title": title }))
+            .collect();
+        json!({ "notes": found })
+    }
+}
+
 pub struct NoteStats {
     pub notes: Notes,
 }

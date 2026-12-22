@@ -1,6 +1,6 @@
 // The playground's custom-renderer examples. Each proves one override point on
 // <AssistantProvider>: a per-`data_type` card (`dataRenderers`) for the host's `metrics` data
-// parts, and a per-tool face (`tools.note_stats.render`) replacing the default ToolCard.
+// parts, and a call the host draws whole (`tools.note_stats.render`).
 
 import type { DataRenderer, ToolRenderer } from "@coldsmirk/drawboy-react";
 
@@ -60,9 +60,9 @@ export const metricsRenderer: DataRenderer = ({ payload }) => {
 };
 
 /**
- * `tools.note_stats.render` — a deliberately different face for one tool name (a flat chip row
- * instead of the expandable ToolCard), so the override point is visually unmistakable in the
- * multi-step scenario.
+ * `tools.note_stats.render` — a call drawn whole by the host, in a place of its own (a flat chip row
+ * beside the activity line), so the override point is visually unmistakable in the multi-step
+ * scenario.
  */
 export const noteStatsRenderer: ToolRenderer = part => (
   <Group className="playground-note-stats" gap="xs" wrap="nowrap">

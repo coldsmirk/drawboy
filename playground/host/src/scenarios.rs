@@ -31,6 +31,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use drawboy::mock::{
     finish_chunk, finish_chunk_with_usage, reasoning_chunk, sse, text_chunk, tool_call_chunk,
+    tool_call_parts,
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
@@ -72,6 +73,12 @@ const CATALOG: &[ScenarioMeta] = &[
         hint: "Send anything; each round is its own step.",
     },
     ScenarioMeta {
+        id: "look",
+        label: "A run of calls, in one line",
+        description: "Several reads with the reasoning between them (find_notes twice in one round, then list_notes): one activity line — what it is doing, then what it did.",
+        hint: "Send anything; read the line while it runs, then open it.",
+    },
+    ScenarioMeta {
         id: "approve",
         label: "Approval — approve path",
         description: "An approval-gated write (save_note); approving executes it.",
@@ -82,6 +89,18 @@ const CATALOG: &[ScenarioMeta] = &[
         label: "Approval — deny path",
         description: "An approval-gated write; denying yields output_denied.",
         hint: "Deny the card.",
+    },
+    ScenarioMeta {
+        id: "amend",
+        label: "Approval — declined in words",
+        description: "An approval answered from the composer: the call is declined with the words, the same turn reads them, and asks anew with the title they give.",
+        hint: "While the card waits, type a title in the box and send it; then approve the second card.",
+    },
+    ScenarioMeta {
+        id: "wait",
+        label: "Approval — a card out of view",
+        description: "A long answer, then a card at its call: scrolled away from, the card keeps its place and the way back to it says that it waits.",
+        hint: "Scroll up while the card waits, then press the button that names it.",
     },
     ScenarioMeta {
         id: "fail",
@@ -112,6 +131,12 @@ const CATALOG: &[ScenarioMeta] = &[
         label: "Provider error",
         description: "The provider refuses the request (401); the turn fails with an error part.",
         hint: "Send anything.",
+    },
+    ScenarioMeta {
+        id: "ask_again",
+        label: "Failed turn, asked again",
+        description: "The provider is overloaded past every retry, once; the question asked again from the failure's line is answered.",
+        hint: "Send anything, wait for the failure, then ask again from its line.",
     },
     ScenarioMeta {
         id: "truncated",
@@ -311,8 +336,31 @@ fn slow_stream(chunks: Vec<Value>) -> axum::response::Response {
 /// Requests the `retry` scenario has failed once, by fingerprint — so the retry succeeds.
 static FAILED_ONCE: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
+fn overloaded() -> axum::response::Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({ "error": {
+            "message": "The server is overloaded (the playground's scripted hiccup)",
+            "type": "server_error",
+        } })),
+    )
+        .into_response()
+}
+
+/// Whether the turn just before this one failed: the note drawboy leaves the model of it is the
+/// latest thing said before the user's message.
+fn asked_before(messages: &[Value]) -> bool {
+    messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "assistant")
+        .and_then(|message| message["content"].as_str())
+        .is_some_and(|content| content.contains("the model call failed"))
+}
+
 /// The HTTP failure a scenario scripts instead of a stream: `provider_error` always refuses;
-/// `retry` fails each distinct request once, then lets it through.
+/// `retry` fails each distinct request once, then lets it through; `ask_again` fails a turn past
+/// every retry, and lets the one after it through.
 fn scripted_failure(scenario: &str, messages: &[Value]) -> Option<axum::response::Response> {
     match scenario {
         "provider_error" => Some(
@@ -325,6 +373,7 @@ fn scripted_failure(scenario: &str, messages: &[Value]) -> Option<axum::response
             )
                 .into_response(),
         ),
+        "ask_again" => (!asked_before(messages)).then(overloaded),
         "retry" => {
             let mut hasher = DefaultHasher::new();
             Value::Array(messages.to_vec())
@@ -334,16 +383,7 @@ fn scripted_failure(scenario: &str, messages: &[Value]) -> Option<axum::response
                 .lock()
                 .expect("the retry ledger is never poisoned")
                 .insert(hasher.finish());
-            first_attempt.then(|| {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({ "error": {
-                        "message": "The server is overloaded (the playground's scripted hiccup)",
-                        "type": "server_error",
-                    } })),
-                )
-                    .into_response()
-            })
+            first_attempt.then(overloaded)
         }
         _ => None,
     }
@@ -354,8 +394,11 @@ fn respond(scenario: &str, phase: usize, messages: &[Value], call_id: &str) -> V
     match scenario {
         "reasoning" => reasoning(),
         "read" => read_tool(phase, call_id),
+        "look" => look(phase, call_id),
         "multi_tool" => multi_tool(phase, call_id),
         "approve" | "deny" => approval(phase, messages, call_id),
+        "amend" => amend(phase, messages, call_id),
+        "wait" => wait(phase, messages, call_id),
         "fail" => failure(phase, call_id),
         "abort" => abort(call_id),
         "ask" => ask(phase, call_id),
@@ -364,6 +407,7 @@ fn respond(scenario: &str, phase: usize, messages: &[Value], call_id: &str) -> V
         "compaction" => compaction(),
         "usage" => usage(messages),
         "retry" => retried(),
+        "ask_again" => asked_again(),
         "truncated" => truncated(),
         "markdown" => markdown(),
         // "plain" and anything unknown.
@@ -407,7 +451,7 @@ fn read_tool(phase: usize, call_id: &str) -> Vec<Value> {
             finish_chunk("tool_calls"),
         ];
     }
-    let mut chunks = streamed_text("已读取笔记列表，结果见上方工具卡片。");
+    let mut chunks = streamed_text("已读取笔记列表，结果见上面那一行。");
     chunks.push(finish_chunk_with_usage("stop", 3_500, 60));
     chunks
 }
@@ -429,6 +473,90 @@ fn multi_tool(phase: usize, call_id: &str) -> Vec<Value> {
             chunks
         }
     }
+}
+
+/// A run of reads over two rounds, reasoning between them: two searches at once, then the list.
+fn look(phase: usize, call_id: &str) -> Vec<Value> {
+    match phase {
+        0 => vec![
+            reasoning_chunk("先按两个关键词找。"),
+            tool_call_parts(
+                0,
+                Some(&format!("{call_id}_a")),
+                Some("find_notes"),
+                r#"{"query":"牛奶"}"#,
+            ),
+            tool_call_parts(
+                1,
+                Some(&format!("{call_id}_b")),
+                Some("find_notes"),
+                r#"{"query":"周报"}"#,
+            ),
+            finish_chunk("tool_calls"),
+        ],
+        2 => vec![
+            reasoning_chunk("再看一遍全部笔记，免得漏掉。"),
+            tool_call_chunk("list_notes", call_id, "{}"),
+            finish_chunk("tool_calls"),
+        ],
+        _ => {
+            let mut chunks =
+                streamed_text("查完了：先按关键词找了两次，又看了一遍列表。过程收在上面那一行里。");
+            chunks.push(finish_chunk_with_usage("stop", 5_400, 90));
+            chunks
+        }
+    }
+}
+
+/// The save the `amend` scenario asks for, under the title the user last gave it.
+fn amend(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
+    let save = |title: &str| {
+        vec![
+            tool_call_chunk("save_note", call_id, &json!({ "title": title }).to_string()),
+            finish_chunk("tool_calls"),
+        ]
+    };
+    if phase == 0 {
+        return save("买牛奶");
+    }
+    let result = last_tool_result(messages).unwrap_or_default();
+    if let Some(words) = result["user_said"].as_str() {
+        return save(words);
+    }
+    let reply = match result["saved"]["title"].as_str() {
+        Some(title) => format!("已保存笔记「{title}」。"),
+        None => "好的，没有保存，也没有做任何更改。".to_owned(),
+    };
+    let mut chunks = streamed_text(&reply);
+    chunks.push(finish_chunk_with_usage("stop", 3_700, 60));
+    chunks
+}
+
+/// A long answer, then the approval: enough above the card to scroll it out of view.
+fn wait(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
+    if phase > 0 {
+        return approval(phase, messages, call_id);
+    }
+    let mut chunks: Vec<Value> = (1..=24)
+        .map(|index| {
+            text_chunk(&format!(
+                "{index}. 整理笔记前先核对第 {index} 项，确认标题、日期和归属都没有问题。\n"
+            ))
+        })
+        .collect();
+    chunks.push(tool_call_chunk(
+        "save_note",
+        call_id,
+        r#"{"title":"整理清单"}"#,
+    ));
+    chunks.push(finish_chunk("tool_calls"));
+    chunks
+}
+
+fn asked_again() -> Vec<Value> {
+    let mut chunks = streamed_text("上一次模型服务繁忙，这次重新提问后得到了回答。");
+    chunks.push(finish_chunk_with_usage("stop", 3_200, 45));
+    chunks
 }
 
 fn approval(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
@@ -464,7 +592,7 @@ fn failure(phase: usize, call_id: &str) -> Vec<Value> {
             finish_chunk("tool_calls"),
         ];
     }
-    let mut chunks = streamed_text("同步失败了（工具返回了 error 值），已在卡片上标记为失败。");
+    let mut chunks = streamed_text("同步失败了（工具返回了 error 值），原因见上面那一行。");
     chunks.push(finish_chunk_with_usage("stop", 3_400, 55));
     chunks
 }
@@ -512,7 +640,7 @@ fn ask(phase: usize, call_id: &str) -> Vec<Value> {
             finish_chunk("tool_calls"),
         ];
     }
-    let mut chunks = streamed_text("收到你的选择，已按此设置（答案见上方工具卡片）。");
+    let mut chunks = streamed_text("收到你的选择，已按此设置（展开上面那一行可以看到答案）。");
     chunks.push(finish_chunk_with_usage("stop", 3_800, 70));
     chunks
 }
@@ -586,12 +714,12 @@ fn memory(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
     let result = last_tool_result(messages);
     let reply = match result {
         Some(value) if value.get("saved").is_some() => {
-            "已写入一条持久记忆（id 见上方工具卡片）。从下一轮起它会作为 <operator_memory> 注入；再发送一次将演示 forget_memory。"
+            "已写入一条持久记忆。从下一轮起它会作为 <operator_memory> 注入；再发送一次将演示 forget_memory。"
         }
         Some(value) if value.get("forgotten").is_some() => {
             "已遗忘该条目——软禁用而非删除，操作员可通过管理 API 恢复或清除。再发送一次会重新记住它。"
         }
-        _ => "记忆操作返回了错误，详情见上方工具卡片。",
+        _ => "记忆操作返回了错误。",
     };
     let mut chunks = streamed_text(reply);
     chunks.push(finish_chunk_with_usage("stop", 4_100, 85));

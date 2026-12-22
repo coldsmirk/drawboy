@@ -42,7 +42,9 @@ use drawboy_postgres::{
 use serde_json::{Value, json};
 
 use crate::scenarios::SCENARIO_MARKER;
-use crate::tools::{ListNotes, NoteStats, Notes, SaveNote, Stall, SyncRemote, WebSearch};
+use crate::tools::{
+    FindNotes, ListNotes, NoteStats, Notes, SaveNote, Stall, SyncRemote, WebSearch,
+};
 
 /// The tool-runtime budget: short so the `abort` scenario's hanging tool times out within a few
 /// seconds. Every real tool here returns in well under this; approval/question parks are
@@ -58,7 +60,7 @@ struct PlaygroundHost {
 
 impl Host for PlaygroundHost {
     fn system_prompt(&self) -> &str {
-        "You are the drawboy playground assistant. Tools: list_notes / note_stats (read), \
+        "You are the drawboy playground assistant. Tools: list_notes / find_notes / note_stats (read), \
          save_note / sync_remote (writes that ask first), web_search (emits data parts), \
          stall (demo), ask_question, and remember / forget_memory (durable cross-session \
          memory). Answer in the user's language."
@@ -67,6 +69,9 @@ impl Host for PlaygroundHost {
     fn tools(&self, _turn: &TurnContext, memory: &MemoryTools) -> ToolSet {
         ToolSet::new()
             .tool(ListNotes {
+                notes: self.notes.clone(),
+            })
+            .tool(FindNotes {
                 notes: self.notes.clone(),
             })
             .tool(NoteStats {

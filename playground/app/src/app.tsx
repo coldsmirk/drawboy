@@ -4,10 +4,10 @@
 // recording; the switch only shows them).
 
 import type { Transport } from "@coldsmirk/drawboy-core";
-import type { FenceRenderer, MarkdownOptions, ToolFace } from "@coldsmirk/drawboy-react";
+import type { FenceRenderer, MarkdownOptions, ToolFace, ToolPartView, ToolRenderer } from "@coldsmirk/drawboy-react";
 
 import { createAdminClient, createAssistantClient } from "@coldsmirk/drawboy-core";
-import { AssistantDevtools, AssistantPanel, AssistantProvider, locales } from "@coldsmirk/drawboy-react";
+import { AssistantDevtools, AssistantPanel, AssistantProvider, locales, ToolJson } from "@coldsmirk/drawboy-react";
 import { html } from "@coldsmirk/drawboy-react/html";
 import { math } from "@coldsmirk/drawboy-react/math";
 import { mermaid } from "@coldsmirk/drawboy-react/mermaid";
@@ -29,6 +29,13 @@ import { metricsRenderer, noteStatsRenderer } from "./renderers";
 // The playground shows every renderer the kit offers: diagrams, sandboxed previews and math.
 const FENCE_RENDERERS: Record<string, FenceRenderer> = { mermaid, html };
 const MARKDOWN: MarkdownOptions = { math };
+
+// Every call's arguments and answer as they went over the wire, behind the bench's own switch: the
+// kit draws them only where a host asks.
+const WIRE_DETAIL: ToolRenderer = part => <ToolJson part={part} />;
+
+// The widths a host gives the panel: docked beside its page, and widened over it.
+const WIDTHS = ["400", "760"] as const;
 
 // A transport owns its mount's base URL (the Vite proxy forwards /assistant to the playground
 // host) and would own auth headers in a real deployment. The playground's user is its operator:
@@ -77,28 +84,73 @@ const SAVE_ICON = (
   </svg>
 );
 
-// The host's tool registry, per assistant locale: display names (the en pack proves wire names
-// can be relabelled too, not only translated), one custom icon (save_note; the rest fall back
-// to the generic glyph or the built-ins' own), and one replaced card face (note_stats). The
-// memory tools carry no entry at all — their labels and icons are the kit's locale defaults.
+function queryOf({ input }: ToolPartView): string {
+  const { query } = (input ?? {}) as { query?: unknown };
+
+  return typeof query === "string" ? query : "";
+}
+
+// How many entries the list `field` of a call's answer holds, said by `words`.
+function countOf({ summary }: ToolPartView, field: string, words: (count: number) => string): string | null {
+  const list = (JSON.parse(summary ?? "{}") as Record<string, unknown>)[field];
+
+  return Array.isArray(list) ? words(list.length) : null;
+}
+
+// The host's tool registry, per assistant locale: what a call is doing, did and found in the
+// host's words (list_notes, find_notes), a label alone (the en pack proves wire names can be
+// relabelled too, not only translated), one custom icon (save_note; the rest fall back to the
+// generic glyph or the built-ins' own), why an act failed (sync_remote), and one call the host
+// draws whole (note_stats). ask_question and the memory tools carry no entry at all — their words
+// and icons are the kit's locale defaults.
 const TOOLS: Record<LocaleId, Record<string, ToolFace>> = {
   en: {
-    list_notes: { label: "List notes" },
+    list_notes: {
+      label: "List notes",
+      doing: "Listing the notes",
+      done: "Listed the notes",
+      found: part => countOf(part, "notes", count => `${count} found`)
+    },
+    find_notes: {
+      label: "Search notes",
+      doing: part => `Searching notes for “${queryOf(part)}”`,
+      done: part => `Searched notes for “${queryOf(part)}”`,
+      found: part => countOf(part, "notes", count => `${count} found`),
+      by: "Titles, most recent first"
+    },
     note_stats: { label: "Note stats", render: noteStatsRenderer },
     save_note: { label: "Save note", icon: SAVE_ICON },
-    sync_remote: { label: "Sync to remote" },
-    web_search: { label: "Web search" },
-    stall: { label: "Stall (demo)" },
-    ask_question: { label: "Ask you" }
+    sync_remote: { label: "Sync to remote", why: "The remote refused the connection." },
+    web_search: {
+      label: "Web search",
+      doing: "Searching the web",
+      done: "Searched the web"
+    },
+    stall: { label: "Stall (demo)" }
   },
   zhCN: {
-    list_notes: { label: "查询笔记" },
+    list_notes: {
+      label: "查询笔记",
+      doing: "正在查询笔记",
+      done: "查询了笔记",
+      found: part => countOf(part, "notes", count => `${count} 条`)
+    },
+    find_notes: {
+      label: "查找笔记",
+      doing: part => `正在查找“${queryOf(part)}”`,
+      done: part => `查找了“${queryOf(part)}”`,
+      found: part => countOf(part, "notes", count => `${count} 条`),
+      by: "按标题查找，最近的在前"
+    },
     note_stats: { label: "笔记统计", render: noteStatsRenderer },
     save_note: { label: "保存笔记", icon: SAVE_ICON },
-    sync_remote: { label: "远端同步" },
-    web_search: { label: "网页搜索" },
-    stall: { label: "挂起演示" },
-    ask_question: { label: "向您提问" }
+    sync_remote: { label: "远端同步", why: "远端拒绝了连接。" },
+    web_search: {
+      label: "网页搜索",
+      doing: "正在搜索网页",
+      done: "搜索了网页"
+    },
+    stall: { label: "挂起演示" }
   }
 };
 
@@ -113,6 +165,8 @@ export function App() {
   const [scenarioId, setScenarioId] = useState("plain");
   const [localeId, setLocaleId] = useState<LocaleId>("zhCN");
   const [devtools, setDevtools] = useState(false);
+  const [wire, setWire] = useState(false);
+  const [width, setWidth] = useState<string>("760");
   const { setColorScheme } = useMantineColorScheme();
   const scheme = useComputedColorScheme("light");
 
@@ -144,7 +198,11 @@ export function App() {
       fenceRenderers={FENCE_RENDERERS}
       locale={locales[localeId]}
       markdown={MARKDOWN}
+      toolDetail={wire ? WIRE_DETAIL : undefined}
       tools={TOOLS[localeId]}
+      getContext={() => {
+        return { scenario: scenarioId };
+      }}
     >
       <div className="playground-shell">
         <header className="playground-bar">
@@ -172,6 +230,21 @@ export function App() {
                 label="Devtools"
                 size="xs"
                 onChange={event => setDevtools(event.currentTarget.checked)}
+              />
+
+              <Switch
+                checked={wire}
+                label="Wire JSON"
+                size="xs"
+                onChange={event => setWire(event.currentTarget.checked)}
+              />
+
+              <SegmentedControl
+                aria-label="Panel width"
+                data={[...WIDTHS]}
+                size="xs"
+                value={width}
+                onChange={setWidth}
               />
 
               <SegmentedControl
@@ -203,13 +276,10 @@ export function App() {
         </header>
 
         <main className="playground-main">
-          <div className="playground-panel">
+          <div className="playground-panel" data-width={width}>
             <AssistantPanel
               admin={admin}
               suggestions={SUGGESTIONS[localeId]}
-              getContext={() => {
-                return { scenario: scenarioId };
-              }}
             />
           </div>
 

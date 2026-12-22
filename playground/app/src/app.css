@@ -25,7 +25,12 @@ body {
 
 .playground-panel {
   width: min(760px, 100%);
+  min-width: 0;
   border-inline: 1px solid var(--mantine-color-default-border);
+}
+
+.playground-panel[data-width="400"] {
+  width: 400px;
 }
 
 .playground-devtools {
