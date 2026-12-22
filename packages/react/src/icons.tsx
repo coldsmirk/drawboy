@@ -8,6 +8,9 @@ interface IconProps {
   className?: string;
 }
 
+// An icon keeps its size beside words of any length: in a flex line it is the words that give way.
+const KEEPS_ITS_SIZE = { flexShrink: 0 };
+
 function createIcon(name: string, paths: string[]) {
   function Icon({ size = 16, className }: IconProps): ReactElement {
     return (
@@ -21,6 +24,7 @@ function createIcon(name: string, paths: string[]) {
         strokeLinecap="round"
         strokeLinejoin="round"
         strokeWidth={2}
+        style={KEEPS_ITS_SIZE}
         viewBox="0 0 24 24"
         width={size}
       >

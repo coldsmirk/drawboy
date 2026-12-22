@@ -72,7 +72,7 @@ export function TurnLine({ part }: { part: TurnLinePart }) {
   // message remounts (the live tail announces it once, as it arrives).
   return (
     <div className={clsx("drawboy-turn-line", failed && "drawboy-edged")} data-code={part.code} role="note">
-      {failed ? <IconAlert className="drawboy-shrink0 drawboy-tone-waiting" size={16} /> : null}
+      {failed ? <IconAlert className="drawboy-tone-waiting" size={16} /> : null}
       <span className="drawboy-turn-words">{turnEndWords(part, locale)}</span>
       {failed && canAsk && part.code !== COMMIT_PENDING ? <AskAgain /> : null}
     </div>

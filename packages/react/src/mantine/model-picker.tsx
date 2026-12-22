@@ -41,7 +41,7 @@ export function ModelPicker({ onSwitchDefault }: ModelPickerProps) {
 
   const face = (
     <>
-      <IconCpu className="drawboy-shrink0" size={13} />
+      <IconCpu size={13} />
 
       <Text c="dimmed" className={labelClass(current)} size="xs">
         {current.label}
@@ -68,7 +68,7 @@ export function ModelPicker({ onSwitchDefault }: ModelPickerProps) {
       <Menu.Target>
         <UnstyledButton aria-label={locale.modelPickerLabel(current.label)} className="drawboy-model-chip">
           {face}
-          <IconChevronDown className="drawboy-shrink0 drawboy-tone-muted" size={12} />
+          <IconChevronDown className="drawboy-tone-muted" size={12} />
         </UnstyledButton>
       </Menu.Target>
 

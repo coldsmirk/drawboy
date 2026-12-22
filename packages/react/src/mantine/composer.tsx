@@ -116,7 +116,7 @@ function Queue({ className }: { className: string | undefined }) {
         <Stack className={clsx("drawboy-queue", className)} gap={2}>
           {queue.map(message => (
             <Group key={message.id} className="drawboy-queued" gap={6} wrap="nowrap">
-              <IconClock className="drawboy-shrink0 drawboy-tone-muted" size={13} />
+              <IconClock className="drawboy-tone-muted" size={13} />
 
               <Text c="dimmed" className="drawboy-queued-text" size="xs">
                 {message.text === "" ? locale.queuedLabel : message.text}

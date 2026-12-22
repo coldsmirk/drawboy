@@ -21,7 +21,7 @@ export function ErrorBanner() {
 
   return (
     <div className="drawboy-error drawboy-edged" data-code={error.code} role="status">
-      <IconAlert className="drawboy-shrink0 drawboy-tone-waiting" size={16} />
+      <IconAlert className="drawboy-tone-waiting" size={16} />
 
       <span className="drawboy-turn-words">
         {text}

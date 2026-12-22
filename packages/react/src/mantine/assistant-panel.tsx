@@ -108,7 +108,7 @@ export function AssistantPanel({
     <div className={clsx("drawboy-panel", classNames?.root)} onFocus={keepEscape}>
       <Group className={clsx("drawboy-panel-header", classNames?.header)} gap="xs" justify="space-between" wrap="nowrap">
         <Group className={clsx("drawboy-panel-title", classNames?.title)} gap="xs" wrap="nowrap">
-          <IconSparkles className="drawboy-brand drawboy-shrink0" size={18} />
+          <IconSparkles className="drawboy-brand" size={18} />
 
           <Text className="drawboy-nowrap" fw={600}>
             {locale.assistantTitle}

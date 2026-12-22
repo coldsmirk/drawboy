@@ -146,7 +146,7 @@ export function ModelSwitcher({
                         disabled={switching || gap !== null}
                         onClick={() => pick(provider.id)}
                       >
-                        <IconCpu className="drawboy-shrink0 drawboy-tone-muted" size={16} />
+                        <IconCpu className="drawboy-tone-muted" size={16} />
 
                         <div className="drawboy-provider-name">
                           <Text fw={500} size="sm">

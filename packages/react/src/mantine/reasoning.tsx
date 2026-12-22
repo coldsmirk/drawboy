@@ -45,7 +45,7 @@ export function Reasoning({ text, live }: { text: string; live: boolean }) {
             size={12}
           />
 
-          <IconBrain className="drawboy-shrink0" size={13} />
+          <IconBrain size={13} />
 
           {live
             ? <Working>{locale.thinking}</Working>

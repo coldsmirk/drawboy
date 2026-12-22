@@ -488,7 +488,6 @@
 }
 
 .drawboy-call-line > .drawboy-chevron {
-  flex-shrink: 0;
   margin-top: 4px;
 }
 
