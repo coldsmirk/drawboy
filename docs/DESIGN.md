@@ -262,7 +262,7 @@ Assembly — what a turn runs with is `prepare`'s; what the process stands on is
 
 ```rust
 let assistant = Assistant::builder(host, sessions, Models::managed(providers))   // or one ModelConfig
-    .memory(memories).memory_scopes(scopes)
+    .scoped_memory(memories, scopes)      // or .memory(memories), every entry of it global
     .relay(relay).usage(recorder).limits(limits).lease(lease)
     .build();
 let app = Router::new()
@@ -381,8 +381,9 @@ setter takes the name its reading needs, and one half of a pair then has to be c
 | `HostContext` | facts carried in the client context; a field per fact on `Principal`; a type parameter of the `Host` | What the host's middleware established of a request beside who it acts for — trusted, opaque to drawboy, read back by type. The client context is untrusted, so a host must never take such a fact from it; `Principal` is an identity stores compare, and a fact of one request is no part of it; a type parameter would infect every handler (the reason ports are `dyn`). |
 | `Host::prepare` / `TurnSetup` | a hook for each of the prompt, the tools, the context document, the policy, the directives (0.6); `configure`, `begin`; a `before_turn` guard beside them | One decision, made once, where the host may wait and may say no: seven synchronous hooks could do neither, and each guessed what the others had read. It prepares a turn that has not begun, which `begin` would claim; what it gives is the turn's setup. |
 | `HostRefusal` (`invalid`, `forbidden`, `conflict`, `too_many_requests`) | an HTTP status the host picks; one free `reason` string; a refusal enum of drawboy's own | The kinds say what a refusal is about, for any adapter, HTTP or not; the code and the words are the host's, since only it knows what it refused. Any error converts, so a hook reads its database with `?` — and is told to nobody but the log. |
-| `Models` / `Models::managed(store)` / `with_seed` | `env_bootstrap` (0.6); a `ProviderStore` every host must bring; `Models::dynamic` | A host that names its model in code needs no store and no settings page, and one with an operator says who manages it. The seed is what a store starts from, wherever it was read — the environment was one place among others. Opaque, so several models named in code can come without a break. |
+| `Models` / `Models::managed(store)` / `ManagedModels::with_seed` | `env_bootstrap` (0.6); a `ProviderStore` every host must bring; `Models::dynamic`; `Models::with_seed`, which models named in code would drop | A host that names its model in code needs no store and no settings page, and one with an operator says who manages it. The seed is what a store starts from, wherever it was read — the environment was one place among others. Opaque, so several models named in code can come without a break. |
 | `ModelConfig` | `AssistantConfig` (0.6), `ProviderConfig` | It configures a model at a provider, never the assistant. `ProviderConfig` is the operator's stored provider. |
+| `AssistantBuilder::memory` / `scoped_memory` | `memory_scopes(scopes)` beside `memory(store)`; `Memory::in(store).with_scopes(…)` | Scopes are of a store: given alone they would be dropped without a word, so they are given with it, and no order of calls says anything wrong. |
 | `MemoryScopes` | two hooks of the `Host` (0.6), `memory_scope_key` and `validate_scope_key` | Naming a scope and judging a name are one concern, a host without scopes has none of it, and each may wait. |
 | `MemoryScope::Global` | `Platform` (0.6), `Shared`, `Everyone` | What every conversation reads, whatever the host is; "platform" was the word of one host. |
 | `ToolOutput` / `ToolError` | `Value` for both, told apart by an `error` member; `ToolResult`; `ToolOutcome` returned by the tool | What a call came to stands in the type, so a value may hold a member named `error`, and an error may be of the host's own shape. `ToolOutcome` is the record's word, and says more than a tool can (denied, not executed). |
@@ -545,7 +546,7 @@ lacks before it can run (`Missing`: its key, its endpoint, its model) is one rul
 the host's activation check, the seeding of a store, the connection test, and the admin config
 (`ProviderConfig.missing`) all read.
 
-**A seed, not an override.** The model a managed store is seeded with (`Models::with_seed`) is adopted
+**A seed, not an override.** The model a managed store is seeded with (`ManagedModels::with_seed`) is adopted
 the first time any provider operation runs, only while nothing was ever saved, and never overwrites a
 stored row.
 

@@ -59,8 +59,7 @@ async fn assistant(responses: Vec<ScriptedResponse>) -> (MockProvider, Assistant
         InMemorySessionStore::new(),
         config,
     )
-    .memory(InMemoryMemoryStore::new())
-    .memory_scopes(Folders)
+    .scoped_memory(InMemoryMemoryStore::new(), Folders)
     .build();
     (provider, assistant)
 }

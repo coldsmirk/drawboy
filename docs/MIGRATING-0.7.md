@@ -62,7 +62,7 @@ impl Host for MyHost {
 | `Host::context_document` | `TurnSetup::with_context_document(text)` |
 | `Host::turn_policy` | `TurnSetup::with_turn_policy(policy)` |
 | `Host::summary_directives` | `TurnSetup::with_summary_directives(directives)` |
-| `Host::memory_scope_key`, `Host::validate_scope_key` | `MemoryScopes::scope_of`, `MemoryScopes::check_scope`, which answer a `HostRefusal`, given to `AssistantBuilder::memory_scopes` |
+| `Host::memory_scope_key`, `Host::validate_scope_key` | `MemoryScopes::scope_of`, `MemoryScopes::check_scope`, which answer a `HostRefusal`, given with the store: `AssistantBuilder::scoped_memory(store, scopes)` |
 | `Host::lexicon`, `Lexicon`, `FailureMessages` | nothing: the server answers codes, and the page says them. Phrases of your own go to the page's locale |
 | a quota or a permission checked in the middleware, or not at all | a `HostRefusal` from `prepare`: `invalid`, `forbidden`, `conflict`, `too_many_requests`, with your code and your words, and `.with_retry_after(…)`; where you failed to decide and have no error to convert with `?`, `unavailable("…")` |
 
@@ -120,7 +120,7 @@ Assistant::builder(
 | --- | --- |
 | `.sessions(store)` | the second argument of `builder` |
 | `.providers(store)`, `.env_bootstrap(config)` | the third: `Models::managed(store)`, `.with_seed(config)` |
-| `.memories(store)`, which every host had to give | `.memory(store)`; without it the assistant keeps no memory |
+| `.memories(store)`, which every host had to give | `.memory(store)`, or `.scoped_memory(store, scopes)` where the host keeps memory by scopes of its own; without either the assistant keeps none |
 | `.http_client(client)` | `Assistant::builder_with_http_client(host, sessions, models, client)` |
 | `AssistantConfig::resolve(kind, key, model, base_url, settings)` and its fields | `ModelConfig::new(kind, key, model).with_base_url(url).with_settings(settings)`; read it by its getters (`config.model()`). `.with_provider(id, label)` names the provider, and answers an `InvalidId` where the id is empty or holds a `/` |
 | an API key as a `String` | `ApiKey`, made from a text by `.into()` and read by `.expose()`; its `Debug` never prints it |

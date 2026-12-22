@@ -208,7 +208,7 @@ async fn a_trial_uses_the_key_of_the_provider_it_names() {
 async fn the_routes_are_those_of_what_the_assistant_has() {
     let (_provider, config) = start_mock(Vec::new()).await;
     let bare = |models: Models| Assistant::builder(Plain, InMemorySessionStore::new(), models);
-    let managed = || Models::managed(InMemoryProviderStore::new());
+    let managed = || Models::from(Models::managed(InMemoryProviderStore::new()));
     let named = || Models::from(config.clone());
     let cases = [
         (

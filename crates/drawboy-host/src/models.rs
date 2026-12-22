@@ -20,38 +20,48 @@ pub struct Models(Source);
 
 enum Source {
     Named(Option<ModelConfig>),
-    Managed {
-        store: Arc<dyn ProviderStore>,
-        seed: Option<ModelConfig>,
-    },
+    Managed(ManagedModels),
 }
 
 impl Models {
     /// The providers and models an operator manages, kept in `store` and edited through
     /// [`ProviderService`].
-    pub fn managed(store: impl ProviderStore + 'static) -> Self {
-        Self(Source::Managed {
+    pub fn managed(store: impl ProviderStore + 'static) -> ManagedModels {
+        ManagedModels {
             store: Arc::new(store),
             seed: None,
-        })
-    }
-
-    /// Start managed models from `seed` where nothing was ever saved: it is adopted into the
-    /// store once, and the operator's from then on. Models named in code have no use for one.
-    pub fn with_seed(mut self, seed: impl Into<Option<ModelConfig>>) -> Self {
-        if let Source::Managed { seed: kept, .. } = &mut self.0 {
-            *kept = seed.into();
         }
-        self
     }
 
     pub(crate) fn into_source(self, http: &SharedHttpClient) -> ModelSource {
         match self.0 {
             Source::Named(config) => ModelSource::Named(Catalog::of(config)),
-            Source::Managed { store, seed } => {
+            Source::Managed(ManagedModels { store, seed }) => {
                 ModelSource::Managed(ProviderService::new(store, seed, http.clone()))
             }
         }
+    }
+}
+
+/// The models an operator manages ([`Models::managed`]): what [`crate::Assistant::builder`] takes as
+/// it takes any [`Models`].
+pub struct ManagedModels {
+    store: Arc<dyn ProviderStore>,
+    seed: Option<ModelConfig>,
+}
+
+impl ManagedModels {
+    /// Start from `seed` where nothing was ever saved: it is adopted into the store once, and the
+    /// operator's from then on.
+    pub fn with_seed(mut self, seed: impl Into<Option<ModelConfig>>) -> Self {
+        self.seed = seed.into();
+        self
+    }
+}
+
+impl From<ManagedModels> for Models {
+    fn from(managed: ManagedModels) -> Self {
+        Self(Source::Managed(managed))
     }
 }
 

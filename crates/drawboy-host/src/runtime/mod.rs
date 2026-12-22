@@ -180,7 +180,6 @@ impl Assistant {
             sessions: Arc::new(sessions),
             models: models.into(),
             memory: None,
-            scopes: None,
             relay: Arc::new(LocalRelay),
             usage: Arc::new(NoUsage),
             limits: Limits::default(),
@@ -339,8 +338,7 @@ pub struct AssistantBuilder {
     host: Arc<dyn Host>,
     sessions: Arc<dyn SessionStore>,
     models: Models,
-    memory: Option<Arc<dyn MemoryStore>>,
-    scopes: Option<Arc<dyn MemoryScopes>>,
+    memory: Option<MemoryService>,
     relay: Arc<dyn Relay>,
     usage: Arc<dyn UsageRecorder>,
     limits: Limits,
@@ -349,17 +347,20 @@ pub struct AssistantBuilder {
 }
 
 impl AssistantBuilder {
-    /// Keep durable memory in `store`: what every later conversation reads. Without one the
-    /// assistant keeps none.
+    /// Keep durable memory in `store`, every entry of it global: what every later conversation
+    /// reads. Without memory of either kind ([`Self::scoped_memory`]) the assistant keeps none.
     pub fn memory(mut self, store: impl MemoryStore + 'static) -> Self {
-        self.memory = Some(Arc::new(store));
+        self.memory = Some(MemoryService::new(Arc::new(store), None));
         self
     }
 
-    /// Keep memory by the host's `scopes` beside the global one. Without them every entry is
-    /// global.
-    pub fn memory_scopes(mut self, scopes: impl MemoryScopes) -> Self {
-        self.scopes = Some(Arc::new(scopes));
+    /// Keep durable memory in `store`, by the host's `scopes` beside the global one.
+    pub fn scoped_memory(
+        mut self,
+        store: impl MemoryStore + 'static,
+        scopes: impl MemoryScopes,
+    ) -> Self {
+        self.memory = Some(MemoryService::new(Arc::new(store), Some(Arc::new(scopes))));
         self
     }
 
@@ -387,15 +388,12 @@ impl AssistantBuilder {
 
     /// Assemble the assistant.
     pub fn build(self) -> Assistant {
-        let memory = self
-            .memory
-            .map(|store| MemoryService::new(store, self.scopes));
         Assistant {
             inner: Arc::new(Inner {
                 host: self.host,
                 sessions: self.sessions,
                 models: self.models.into_source(&self.http),
-                memory,
+                memory: self.memory,
                 relay: self.relay,
                 usage: self.usage,
                 broker: Arc::new(InteractionBroker::new()),

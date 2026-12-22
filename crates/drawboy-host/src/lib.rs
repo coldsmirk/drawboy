@@ -40,7 +40,7 @@ pub use host::{Host, HostContext, TurnContext, TurnSetup};
 pub use memory::{
     ForgetMemory, MemoryDraft, MemoryError, MemoryScopes, MemoryService, MemoryTools, Remember,
 };
-pub use models::Models;
+pub use models::{ManagedModels, Models};
 pub use principal::Principal;
 pub use providers::{
     ConnectionTest, ModelChoice, OfferDraft, OfferedView, ProviderDraft, ProviderError,
