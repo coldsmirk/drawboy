@@ -63,7 +63,35 @@ impl FailureClass {
         )
     }
 
-    /// The machine-readable code (PROTOCOL.md §3.1 `error.code`).
+    /// What happened, in English: for logs and for whoever diagnoses. A view speaks by the code.
+    pub fn message(self) -> &'static str {
+        match self {
+            FailureClass::ContextOverflow => {
+                "the conversation no longer fits the model's context window"
+            }
+            FailureClass::RateLimited => "the model provider is rate-limiting requests",
+            FailureClass::Overloaded => "the model provider is overloaded",
+            FailureClass::ServerError => "the model provider had an internal error",
+            FailureClass::Timeout => "the model provider stopped responding",
+            FailureClass::Network => "the connection to the model provider failed",
+            FailureClass::Authentication => {
+                "the model provider rejected the configured credentials"
+            }
+            FailureClass::PermissionDenied => {
+                "the configured credentials have no access to this model"
+            }
+            FailureClass::QuotaExceeded => "the model provider account is out of quota or credit",
+            FailureClass::InvalidRequest => "the model provider rejected the request",
+            FailureClass::ContentFiltered => {
+                "the model provider's content filter blocked this reply"
+            }
+            FailureClass::EmptyResponse => "the model returned no content",
+            FailureClass::Truncated => "the connection cut the model's reply off",
+            FailureClass::Other => "the model call failed",
+        }
+    }
+
+    /// The machine-readable code (PROTOCOL.md §3.2 `error.code`).
     pub fn code(self) -> &'static str {
         match self {
             FailureClass::ContextOverflow => "context_overflow",

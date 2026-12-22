@@ -15,8 +15,8 @@
 use std::time::Duration;
 
 use drawboy::{
-    CompactionMode, FoldRecord, InteractionAnswer, InteractionKind, MemoryKind, MemoryScope,
-    MemorySettings, ModelFacts, ModelSettings, Occupancy, ParkedInteraction, StoredEntry,
+    CompactionMode, FoldRecord, Interaction, InteractionAnswer, MemoryKind, MemoryScope,
+    MemorySettings, ModelFacts, ModelSettings, Occupancy, Question, QuestionOption, StoredEntry,
     UsageSource, Verdict,
 };
 use uuid::Uuid;
@@ -76,7 +76,7 @@ fn new_session(id: &str, token: Uuid, lease: Duration) -> NewSession {
     NewSession {
         id: id.to_owned(),
         owner: owner(),
-        title: format!("title of {id}"),
+        title: Some(format!("title of {id}")),
         token,
         lease,
         message_id: format!("{id}-m1"),
@@ -450,10 +450,14 @@ async fn cancels_reach_the_running_turn(store: &impl SessionStore) {
 }
 
 async fn parked_cards_are_fenced_and_cleared(store: &impl SessionStore) {
-    let card = ParkedInteraction {
-        id: "card-1".to_owned(),
-        kind: InteractionKind::Approval,
-    };
+    let card = Interaction::question(
+        "card-1",
+        vec![
+            Question::new("days", "改成几天？")
+                .option(QuestionOption::new("三天").with_description("until \"Friday\""))
+                .multi_select(),
+        ],
+    );
     let parked = |store: &'static str| format!("park: {store}");
     let token = Uuid::new_v4();
     store
@@ -583,6 +587,18 @@ async fn lists_page_and_search_per_owner(store: &impl SessionStore) {
     assert_eq!(hits[0].memo.as_deref(), Some("Renamed the Quarterly note"));
     let hits = store.search(&owner(), "TITLE OF S2", 10).await.unwrap();
     assert_eq!(hits.len(), 1, "search: the title is searched");
+
+    let untitled = NewSession {
+        title: None,
+        ..new_session("untitled", Uuid::new_v4(), LEASE)
+    };
+    store.create(&untitled).await.unwrap().unwrap();
+    let listed = store.list(&owner(), None, 1).await.unwrap();
+    assert_eq!(
+        (listed[0].id.as_str(), listed[0].title.as_deref()),
+        ("untitled", None),
+        "list: a session may have no title"
+    );
     assert!(
         store
             .search(&stranger(), "title", 10)
@@ -1045,9 +1061,9 @@ where
     let answer = RelayedAnswer {
         session_id: "s1".to_owned(),
         interaction_id: "i1".to_owned(),
-        // The words of a denial cross the relay as they were said.
+        // The reason of a denial crosses the relay as it was said.
         answer: InteractionAnswer::Approval(Verdict::Denied {
-            words: Some("改成三天，\n\"then\" ask again".to_owned()),
+            reason: Some("改成三天，\n\"then\" ask again".to_owned()),
         }),
     };
     relay.publish_answer(&answer).await.unwrap();

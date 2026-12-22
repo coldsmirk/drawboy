@@ -11,9 +11,9 @@ use drawboy::mock::{
     tool_call_parts,
 };
 use drawboy::{
-    AbortReason, AssistantConfig, FinishReason, Frame, InteractionAnswer, MemoryKind, MemoryScope,
-    ModelSettings, ProviderKind, RequestPurpose, StoredEntry, Tool, ToolContext, ToolEffect,
-    ToolSet, UiMessage, Verdict,
+    AbortReason, AssistantConfig, CommitFailure, FinishReason, Frame, InteractionAnswer,
+    MemoryKind, MemoryScope, ModelSettings, ProviderKind, RequestPurpose, StoredEntry, Tool,
+    ToolContext, ToolEffect, ToolError, ToolOutput, ToolSet, TurnErrorCode, UiMessage, Verdict,
 };
 use drawboy_host::in_memory::{
     InMemoryMemoryStore, InMemoryProviderStore, InMemoryRelay, InMemorySessionStore, InMemoryUsage,
@@ -24,7 +24,7 @@ use drawboy_host::store::{
 };
 use drawboy_host::{
     AnswerError, AnswerOutcome, Assistant, CancelOutcome, ChatRequest, CompactError, DeleteOutcome,
-    Host, HostContext, LeaseConfig, MemoryDraft, MemoryTools, OfferDraft, Principal, ProviderDraft,
+    Host, LeaseConfig, MemoryDraft, MemoryTools, OfferDraft, Principal, ProviderDraft,
     ProviderError, RelaySink, SessionError, TurnContext, TurnRefusal, TurnStream,
 };
 use futures::StreamExt;
@@ -52,9 +52,9 @@ impl Tool for SaveNote {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
+    async fn call(&self, input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        json!({ "saved": true, "title": input["title"] })
+        Ok(json!({ "saved": true, "title": input["title"] }).into())
     }
 }
 
@@ -202,7 +202,7 @@ async fn until_card(assistant: &Assistant, request: ChatRequest) -> Parked {
     loop {
         let frame = stream.next().await.expect("the turn parks on a card");
         let card = match &frame {
-            Frame::InteractionRequest { id, .. } => Some(id.clone()),
+            Frame::InteractionRequest { interaction, .. } => Some(interaction.id().to_owned()),
             _ => None,
         };
         frames.push(frame);
@@ -242,11 +242,8 @@ async fn a_turn_streams_commits_and_reads_back() {
     assert_eq!(finish_of(&frames), FinishReason::Stop);
     let session_id = session_of(&frames);
 
-    let view = assistant
-        .session(&alice(), &HostContext::default(), &session_id, 0)
-        .await
-        .unwrap();
-    assert_eq!(view.title, "Remember the milk");
+    let view = assistant.session(&alice(), &session_id, 0).await.unwrap();
+    assert_eq!(view.title.as_deref(), Some("Remember the milk"));
     assert_eq!(view.length, 2);
     assert!(!view.turn_active);
     assert!(view.last_message_id.is_some());
@@ -275,16 +272,11 @@ async fn a_later_turn_reads_back_from_its_position() {
         second.first(),
         Some(Frame::TurnStart { position: 2, .. })
     ));
-    let turn = assistant
-        .session(&alice(), &HostContext::default(), &session_id, 2)
-        .await
-        .unwrap();
+    let turn = assistant.session(&alice(), &session_id, 2).await.unwrap();
     assert_eq!(turn.since, 2);
     assert_eq!(turn.messages.len(), 2);
     assert!(matches!(
-        assistant
-            .session(&alice(), &HostContext::default(), &session_id, 1)
-            .await,
+        assistant.session(&alice(), &session_id, 1).await,
         Err(SessionError::NotATurnBoundary)
     ));
 }
@@ -301,7 +293,7 @@ async fn a_client_minted_session_id_is_honored_and_reconcilable() {
     let frames = converse(&assistant, request).await;
     assert_eq!(session_of(&frames), "client-session-1");
     let view = assistant
-        .session(&alice(), &HostContext::default(), "client-session-1", 0)
+        .session(&alice(), "client-session-1", 0)
         .await
         .unwrap();
     assert_eq!(view.last_message_id.as_deref(), Some("client-message-1"));
@@ -314,9 +306,7 @@ async fn sessions_are_private_to_their_owner() {
     let session_id = session_of(&converse(&assistant, say("secret")).await);
     let bob = Principal::new("bob");
     assert!(matches!(
-        assistant
-            .session(&bob, &HostContext::default(), &session_id, 0)
-            .await,
+        assistant.session(&bob, &session_id, 0).await,
         Err(SessionError::NotFound)
     ));
     assert!(matches!(
@@ -401,10 +391,10 @@ async fn every_replica_checks_an_answer_against_the_journaled_card() {
                     &alice(),
                     &parked.session_id,
                     &parked.card,
-                    InteractionAnswer::Question { answers: vec![] }
+                    InteractionAnswer::Question(drawboy::QuestionAnswer::default())
                 )
                 .await,
-            Err(AnswerError::KindMismatch)
+            Err(AnswerError::Invalid(_))
         ));
         assert!(matches!(
             replica
@@ -534,7 +524,7 @@ async fn a_cancel_on_another_replica_stops_the_turn() {
     assert_eq!(finish_of(&frames), FinishReason::Aborted);
     assert_eq!(deployment.saves(), 0);
     let view = running
-        .session(&alice(), &HostContext::default(), &parked.session_id, 0)
+        .session(&alice(), &parked.session_id, 0)
         .await
         .unwrap();
     assert!(
@@ -669,7 +659,7 @@ async fn a_crashed_turns_checkpoint_stands_for_the_next_turn() {
         .create(&drawboy_host::store::NewSession {
             id: "s1".to_owned(),
             owner: alice(),
-            title: "crashed".to_owned(),
+            title: Some("crashed".to_owned()),
             token,
             lease: Duration::from_millis(100),
             message_id: "m1".to_owned(),
@@ -705,10 +695,10 @@ async fn a_crashed_turns_checkpoint_stands_for_the_next_turn() {
             call_id: "call_1".to_owned(),
             name: "save_note".to_owned(),
             mutating: true,
-            asked: Some(drawboy::InteractionKind::Approval),
+            interactions: Vec::new(),
             outcome: drawboy::ToolOutcome::Unknown,
-            output: json!({ "error": "the turn ended while this call was running" }),
-            words: None,
+            output: json!({ "outcome": "unknown: it may have taken effect" }),
+            display: None,
             data: Vec::new(),
         }),
     ];
@@ -729,11 +719,8 @@ async fn a_crashed_turns_checkpoint_stands_for_the_next_turn() {
     ));
     // The model read the crashed turn's record.
     let request = provider.requests().await.pop().unwrap().to_string();
-    assert!(request.contains("the turn ended while this call was running"));
-    let view = assistant
-        .session(&alice(), &HostContext::default(), "s1", 0)
-        .await
-        .unwrap();
+    assert!(request.contains("it may have taken effect"));
+    let view = assistant.session(&alice(), "s1", 0).await.unwrap();
     assert_eq!(view.length, 5);
     assert_eq!(view.messages.len(), 4);
 }
@@ -800,7 +787,7 @@ impl SessionStore for Flaky {
     async fn park(
         &self,
         lease: &Lease,
-        interaction: Option<&drawboy::ParkedInteraction>,
+        interaction: Option<&drawboy::Interaction>,
     ) -> Result<LeaseStatus, StoreError> {
         self.inner.park(lease, interaction).await
     }
@@ -891,16 +878,13 @@ async fn a_commit_storage_cannot_take_is_replayed_until_it_lands() {
     assert!(
         frames
             .iter()
-            .any(|frame| matches!(frame, Frame::Error { code, .. } if code == "commit_pending"))
+            .any(|frame| matches!(frame, Frame::Error { code, .. } if *code == TurnErrorCode::Commit(CommitFailure::Pending)))
     );
     let session_id = session_of(&frames);
     let mut committed = false;
     for _ in 0..50 {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let view = assistant
-            .session(&alice(), &HostContext::default(), &session_id, 0)
-            .await
-            .unwrap();
+        let view = assistant.session(&alice(), &session_id, 0).await.unwrap();
         if !view.turn_active && view.length == 2 {
             committed = true;
             break;
@@ -921,7 +905,7 @@ async fn shutdown_cancels_running_turns_and_waits_for_their_commits() {
         reason: AbortReason::Shutdown
     }));
     let view = assistant
-        .session(&alice(), &HostContext::default(), &parked.session_id, 0)
+        .session(&alice(), &parked.session_id, 0)
         .await
         .unwrap();
     assert!(!view.turn_active);
@@ -1041,10 +1025,7 @@ async fn a_manual_compaction_folds_and_reads_back_with_its_seam() {
         compaction.memo.as_deref(),
         Some("They wrote four long notes.")
     );
-    let view = assistant
-        .session(&alice(), &HostContext::default(), &session_id, 0)
-        .await
-        .unwrap();
+    let view = assistant.session(&alice(), &session_id, 0).await.unwrap();
     assert!(matches!(
         view.messages.last(),
         Some(UiMessage::Compaction { .. })
@@ -1063,7 +1044,7 @@ async fn an_unreadable_transcript_refuses_the_turn_without_writing() {
         .create(&drawboy_host::store::NewSession {
             id: "s1".to_owned(),
             owner: alice(),
-            title: "future".to_owned(),
+            title: Some("future".to_owned()),
             token,
             lease: Duration::from_secs(60),
             message_id: "m1".to_owned(),
@@ -1123,10 +1104,7 @@ async fn a_panicking_host_hook_releases_the_lease() {
     // The recovery settles the lease behind the refusal.
     let mut released = false;
     for _ in 0..50 {
-        let view = broken
-            .session(&alice(), &HostContext::default(), &session_id, 0)
-            .await
-            .unwrap();
+        let view = broken.session(&alice(), &session_id, 0).await.unwrap();
         if !view.turn_active {
             released = true;
             assert_eq!(view.length, 2, "nothing was written");
@@ -1283,10 +1261,7 @@ async fn a_turn_runs_on_the_model_it_names_and_the_session_remembers_it() {
         UNKNOWN_MODEL,
         "the turn ran on the model it named"
     );
-    let view = assistant
-        .session(&alice(), &HostContext::default(), &session_id, 0)
-        .await
-        .unwrap();
+    let view = assistant.session(&alice(), &session_id, 0).await.unwrap();
     assert_eq!(view.model.as_deref(), Some("deepseek/deepseek-tiny"));
     assert_eq!(
         view.context.window,
@@ -1305,10 +1280,7 @@ async fn a_turn_runs_on_the_model_it_names_and_the_session_remembers_it() {
     // A turn naming no model runs on the default, and the session follows it.
     converse(&assistant, say_in(&session_id, "again")).await;
     assert_eq!(provider.requests().await[1]["model"], "deepseek-v4-pro");
-    let view = assistant
-        .session(&alice(), &HostContext::default(), &session_id, 0)
-        .await
-        .unwrap();
+    let view = assistant.session(&alice(), &session_id, 0).await.unwrap();
     assert_eq!(view.model.as_deref(), Some("deepseek/deepseek-v4-pro"));
     assert_eq!(view.context.window, Some(1_000_000));
 }
@@ -1342,9 +1314,7 @@ async fn a_model_nobody_offers_is_refused_before_the_turn_exists() {
     assert_eq!(provider.calls(), 0, "nothing reached the provider");
     assert!(
         matches!(
-            assistant
-                .session(&alice(), &HostContext::default(), "s1", 0)
-                .await,
+            assistant.session(&alice(), "s1", 0).await,
             Err(SessionError::NotFound)
         ),
         "nothing was recorded"

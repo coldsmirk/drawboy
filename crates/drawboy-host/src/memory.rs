@@ -11,7 +11,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use drawboy::{
     MEMORY_BLOCK_TERMINATOR, MemoryEntry, MemoryKind, MemoryScope, MemorySettings, Tool,
-    ToolContext, ToolEffect, memory_document,
+    ToolContext, ToolEffect, ToolError, ToolOutput, memory_document,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -269,9 +269,12 @@ impl MemoryTools {
     }
 
     /// When the operator switched memory off, the tools say so instead of writing.
-    fn disabled(&self) -> Option<Value> {
-        (!self.policy.enabled)
-            .then(|| json!({ "error": "memory is disabled by the operator; nothing was changed" }))
+    fn check_enabled(&self) -> Result<(), ToolError> {
+        if self.policy.enabled {
+            Ok(())
+        } else {
+            Err("memory is disabled by the operator; nothing was changed".into())
+        }
     }
 }
 
@@ -324,25 +327,25 @@ impl Tool for Remember {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
+    async fn call(&self, input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         let tools = &self.0;
-        if let Some(error) = tools.disabled() {
-            return error;
-        }
+        tools.check_enabled()?;
         // The arguments were validated against the schema.
         let kind = input["kind"].as_str().and_then(MemoryKind::parse);
         let scope = input["scope"].as_str().and_then(MemoryScope::parse);
         let (Some(kind), Some(scope)) = (kind, scope) else {
-            return json!({ "error": "kind and scope must be one of the listed values" });
+            return Err("kind and scope must be one of the listed values".into());
         };
         let scope_key = match scope {
             MemoryScope::Platform => None,
             MemoryScope::Scoped => match &tools.scope_key {
                 Some(key) => Some(key.clone()),
                 None => {
-                    return json!({
-                        "error": "this conversation has no active scope; use the platform scope for entries that apply everywhere",
-                    });
+                    return Err(
+                        "this conversation has no active scope; use the platform scope \
+                                for entries that apply everywhere"
+                            .into(),
+                    );
                 }
             },
         };
@@ -357,7 +360,7 @@ impl Tool for Remember {
             .insert(draft, Some(tools.session_id.clone()), &tools.policy)
             .await
         {
-            Ok(saved) => json!({
+            Ok(saved) => Ok(json!({
                 "saved": {
                     "id": saved.id,
                     "scope": saved.scope,
@@ -365,14 +368,25 @@ impl Tool for Remember {
                     "kind": saved.kind,
                     "content": saved.content,
                 },
-            }),
-            Err(MemoryError::CapExceeded { count, cap }) => json!({
-                "error": format!(
-                    "this scope already holds {count}/{cap} enabled entries; forget a stale one first or ask the operator to raise the cap"
-                ),
-            }),
-            Err(error) => json!({ "error": error.to_string() }),
+            })
+            .into()),
+            Err(MemoryError::CapExceeded { count, cap }) => Err(format!(
+                "this scope already holds {count}/{cap} enabled entries; forget a stale one \
+                 first or ask the operator to raise the cap"
+            )
+            .into()),
+            Err(MemoryError::Store(error)) => Err(write_error(&error)),
+            Err(error) => Err(error.to_string().into()),
         }
+    }
+}
+
+/// A memory write the store did not confirm: one it could not serve may have landed.
+fn write_error(error: &StoreError) -> ToolError {
+    if error.is_transient() {
+        ToolError::unknown(error.to_string())
+    } else {
+        ToolError::failed(error.to_string())
     }
 }
 
@@ -415,34 +429,39 @@ impl Tool for ForgetMemory {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
+    async fn call(&self, input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         let tools = &self.0;
-        if let Some(error) = tools.disabled() {
-            return error;
-        }
+        tools.check_enabled()?;
         let id = input["id"].as_str().unwrap_or_default().trim();
         let store = &tools.service.store;
         let record = match store.get(id).await {
             Ok(Some(record)) => record,
-            Ok(None) => return json!({ "error": "no such memory entry" }),
-            Err(error) => return json!({ "error": error.to_string() }),
+            Ok(None) => return Err(NO_SUCH_ENTRY.into()),
+            Err(error) => return Err(error.to_string().into()),
         };
         // A turn retires only what it can see: platform entries and its own scope's. Another
         // scope's entry answers exactly like a missing one — ids are not probeable across scopes.
         if record.scope == MemoryScope::Scoped && record.scope_key != tools.scope_key {
-            return json!({ "error": "no such memory entry" });
+            return Err(NO_SUCH_ENTRY.into());
         }
         if record.disabled {
             // Forgetting twice confirms; it is not an error.
-            return json!({ "forgotten": { "id": record.id, "content": record.content } });
+            return Ok(forgotten(&record));
         }
         match store
             .update(&record.id, record.kind, &record.content, true)
             .await
         {
-            Ok(Some(saved)) => json!({ "forgotten": { "id": saved.id, "content": saved.content } }),
-            Ok(None) => json!({ "error": "no such memory entry" }),
-            Err(error) => json!({ "error": error.to_string() }),
+            Ok(Some(saved)) => Ok(forgotten(&saved)),
+            Ok(None) => Err(NO_SUCH_ENTRY.into()),
+            Err(error) => Err(write_error(&error)),
         }
     }
+}
+
+/// What the model reads of an entry the turn cannot see, whether or not another scope holds it.
+const NO_SUCH_ENTRY: &str = "no such memory entry";
+
+fn forgotten(record: &MemoryRecord) -> ToolOutput {
+    json!({ "forgotten": { "id": record.id, "content": record.content } }).into()
 }

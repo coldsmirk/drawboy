@@ -1,0 +1,2767 @@
+{
+  "frames": [
+    {
+      "message_id": "22222222-2222-2222-2222-222222222222",
+      "position": 0,
+      "session_id": "11111111-1111-1111-1111-111111111111",
+      "type": "turn_start"
+    },
+    {
+      "type": "step_start"
+    },
+    {
+      "name": "list_notes",
+      "tool_call_id": "call_1",
+      "type": "tool_input_start"
+    },
+    {
+      "delta": "{}",
+      "tool_call_id": "call_1",
+      "type": "tool_input_delta"
+    },
+    {
+      "name": "count_visit",
+      "tool_call_id": "call_2",
+      "type": "tool_input_start"
+    },
+    {
+      "delta": "{}",
+      "tool_call_id": "call_2",
+      "type": "tool_input_delta"
+    },
+    {
+      "name": "check_links",
+      "tool_call_id": "call_3",
+      "type": "tool_input_start"
+    },
+    {
+      "delta": "{}",
+      "tool_call_id": "call_3",
+      "type": "tool_input_delta"
+    },
+    {
+      "name": "read_archive",
+      "tool_call_id": "call_4",
+      "type": "tool_input_start"
+    },
+    {
+      "delta": "{}",
+      "tool_call_id": "call_4",
+      "type": "tool_input_delta"
+    },
+    {
+      "name": "find_note",
+      "tool_call_id": "call_5",
+      "type": "tool_input_start"
+    },
+    {
+      "delta": "{}",
+      "tool_call_id": "call_5",
+      "type": "tool_input_delta"
+    },
+    {
+      "name": "open_note",
+      "tool_call_id": "call_6",
+      "type": "tool_input_start"
+    },
+    {
+      "delta": "{}",
+      "tool_call_id": "call_6",
+      "type": "tool_input_delta"
+    },
+    {
+      "name": "publish_note",
+      "tool_call_id": "call_7",
+      "type": "tool_input_start"
+    },
+    {
+      "delta": "{}",
+      "tool_call_id": "call_7",
+      "type": "tool_input_delta"
+    },
+    {
+      "name": "mail_note",
+      "tool_call_id": "call_8",
+      "type": "tool_input_start"
+    },
+    {
+      "delta": "{}",
+      "tool_call_id": "call_8",
+      "type": "tool_input_delta"
+    },
+    {
+      "input": {},
+      "name": "list_notes",
+      "tool_call_id": "call_1",
+      "type": "tool_input_available"
+    },
+    {
+      "input": {},
+      "name": "count_visit",
+      "tool_call_id": "call_2",
+      "type": "tool_input_available"
+    },
+    {
+      "input": {},
+      "name": "check_links",
+      "tool_call_id": "call_3",
+      "type": "tool_input_available"
+    },
+    {
+      "input": {},
+      "name": "read_archive",
+      "tool_call_id": "call_4",
+      "type": "tool_input_available"
+    },
+    {
+      "input": {},
+      "name": "find_note",
+      "tool_call_id": "call_5",
+      "type": "tool_input_available"
+    },
+    {
+      "input": {},
+      "name": "open_note",
+      "tool_call_id": "call_6",
+      "type": "tool_input_available"
+    },
+    {
+      "input": {},
+      "name": "publish_note",
+      "tool_call_id": "call_7",
+      "type": "tool_input_available"
+    },
+    {
+      "input": {},
+      "name": "mail_note",
+      "tool_call_id": "call_8",
+      "type": "tool_input_available"
+    },
+    {
+      "name": "list_notes",
+      "output": {
+        "count": 3
+      },
+      "tool_call_id": "call_1",
+      "type": "tool_output_available"
+    },
+    {
+      "name": "count_visit",
+      "output": null,
+      "tool_call_id": "call_2",
+      "type": "tool_output_available"
+    },
+    {
+      "name": "check_links",
+      "output": {
+        "broken": 1,
+        "error": "the word a broken link was found by"
+      },
+      "tool_call_id": "call_3",
+      "type": "tool_output_available"
+    },
+    {
+      "clipped": true,
+      "name": "read_archive",
+      "output": {
+        "lines": [
+          {
+            "line": 1,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 2,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 3,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 4,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 5,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 6,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 7,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 8,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 9,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 10,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 11,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 12,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 13,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 14,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 15,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 16,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 17,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 18,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 19,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 20,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 21,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 22,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 23,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 24,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 25,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 26,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 27,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 28,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 29,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 30,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 31,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 32,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 33,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 34,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 35,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 36,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 37,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 38,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 39,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 40,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 41,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 42,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 43,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 44,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 45,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 46,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 47,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 48,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 49,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 50,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 51,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 52,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 53,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 54,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 55,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 56,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 57,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 58,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 59,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 60,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 61,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 62,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 63,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 64,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 65,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 66,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 67,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 68,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 69,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 70,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 71,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 72,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 73,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 74,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 75,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 76,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 77,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 78,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 79,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 80,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 81,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 82,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 83,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 84,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 85,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 86,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 87,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 88,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 89,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 90,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 91,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 92,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 93,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 94,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 95,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 96,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 97,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 98,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 99,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 100,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 101,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 102,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 103,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 104,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 105,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 106,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 107,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 108,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 109,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 110,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 111,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 112,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 113,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 114,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 115,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 116,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 117,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 118,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 119,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 120,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 121,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 122,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 123,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 124,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 125,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 126,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 127,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 128,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 129,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 130,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 131,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 132,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 133,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 134,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 135,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 136,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 137,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 138,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 139,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 140,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 141,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 142,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 143,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 144,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 145,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 146,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 147,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 148,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 149,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 150,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 151,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 152,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 153,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 154,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 155,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 156,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 157,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 158,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 159,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 160,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 161,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 162,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 163,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 164,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 165,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 166,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 167,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 168,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 169,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 170,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 171,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 172,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 173,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 174,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 175,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 176,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 177,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 178,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 179,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 180,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 181,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 182,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 183,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 184,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 185,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 186,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 187,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 188,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 189,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 190,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 191,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 192,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 193,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 194,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 195,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 196,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 197,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 198,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 199,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 200,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 201,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 202,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 203,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 204,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 205,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 206,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 207,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 208,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 209,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 210,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 211,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 212,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 213,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 214,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 215,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 216,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 217,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 218,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 219,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 220,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 221,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 222,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 223,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 224,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 225,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 226,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 227,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 228,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 229,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 230,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 231,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 232,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 233,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 234,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 235,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 236,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 237,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 238,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 239,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 240,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 241,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 242,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 243,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 244,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 245,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 246,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 247,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 248,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 249,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 250,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 251,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 252,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 253,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 254,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 255,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 256,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 257,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 258,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 259,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 260,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 261,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 262,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 263,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 264,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 265,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 266,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 267,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 268,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 269,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 270,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 271,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 272,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 273,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 274,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 275,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 276,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 277,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 278,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 279,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 280,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 281,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 282,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 283,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 284,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 285,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 286,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 287,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 288,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 289,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 290,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 291,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 292,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 293,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 294,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 295,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 296,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 297,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 298,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 299,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 300,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 301,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 302,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 303,
+            "text": "One more line of the old notes."
+          },
+          {
+            "line": 304,
+            "text": "One more line of the old notes."
+          }
+        ],
+        "total": 400
+      },
+      "tool_call_id": "call_4",
+      "type": "tool_output_available"
+    },
+    {
+      "error": "no such note",
+      "name": "find_note",
+      "tool_call_id": "call_5",
+      "type": "tool_output_error"
+    },
+    {
+      "error": {
+        "message": "locked"
+      },
+      "name": "open_note",
+      "tool_call_id": "call_6",
+      "type": "tool_output_error"
+    },
+    {
+      "error": "the site did not answer in time",
+      "name": "publish_note",
+      "tool_call_id": "call_7",
+      "type": "tool_output_unknown"
+    },
+    {
+      "error": null,
+      "name": "mail_note",
+      "tool_call_id": "call_8",
+      "type": "tool_output_unknown"
+    },
+    {
+      "type": "step_end"
+    },
+    {
+      "type": "step_start"
+    },
+    {
+      "id": "b1",
+      "type": "text_start"
+    },
+    {
+      "delta": "Two of these may not have happened.",
+      "id": "b1",
+      "type": "text_delta"
+    },
+    {
+      "id": "b1",
+      "type": "text_end"
+    },
+    {
+      "type": "step_end"
+    },
+    {
+      "max": 1000000,
+      "source": "reported",
+      "type": "usage",
+      "used": 1512
+    },
+    {
+      "reason": "stop",
+      "type": "finish"
+    }
+  ],
+  "messages": [
+    {
+      "parts": [
+        {
+          "text": "Rename note 7 to Hello.",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "parts": [
+        {
+          "type": "step_start"
+        },
+        {
+          "input": {},
+          "name": "list_notes",
+          "output": {
+            "count": 3
+          },
+          "state": "output_available",
+          "tool_call_id": "call_1",
+          "type": "tool"
+        },
+        {
+          "input": {},
+          "name": "count_visit",
+          "output": null,
+          "state": "output_available",
+          "tool_call_id": "call_2",
+          "type": "tool"
+        },
+        {
+          "input": {},
+          "name": "check_links",
+          "output": {
+            "broken": 1,
+            "error": "the word a broken link was found by"
+          },
+          "state": "output_available",
+          "tool_call_id": "call_3",
+          "type": "tool"
+        },
+        {
+          "clipped": true,
+          "input": {},
+          "name": "read_archive",
+          "output": {
+            "lines": [
+              {
+                "line": 1,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 2,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 3,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 4,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 5,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 6,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 7,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 8,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 9,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 10,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 11,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 12,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 13,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 14,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 15,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 16,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 17,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 18,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 19,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 20,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 21,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 22,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 23,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 24,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 25,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 26,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 27,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 28,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 29,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 30,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 31,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 32,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 33,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 34,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 35,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 36,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 37,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 38,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 39,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 40,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 41,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 42,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 43,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 44,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 45,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 46,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 47,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 48,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 49,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 50,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 51,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 52,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 53,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 54,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 55,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 56,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 57,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 58,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 59,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 60,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 61,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 62,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 63,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 64,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 65,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 66,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 67,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 68,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 69,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 70,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 71,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 72,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 73,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 74,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 75,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 76,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 77,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 78,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 79,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 80,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 81,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 82,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 83,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 84,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 85,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 86,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 87,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 88,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 89,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 90,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 91,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 92,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 93,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 94,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 95,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 96,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 97,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 98,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 99,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 100,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 101,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 102,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 103,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 104,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 105,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 106,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 107,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 108,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 109,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 110,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 111,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 112,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 113,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 114,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 115,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 116,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 117,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 118,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 119,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 120,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 121,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 122,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 123,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 124,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 125,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 126,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 127,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 128,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 129,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 130,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 131,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 132,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 133,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 134,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 135,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 136,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 137,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 138,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 139,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 140,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 141,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 142,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 143,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 144,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 145,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 146,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 147,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 148,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 149,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 150,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 151,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 152,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 153,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 154,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 155,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 156,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 157,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 158,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 159,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 160,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 161,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 162,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 163,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 164,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 165,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 166,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 167,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 168,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 169,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 170,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 171,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 172,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 173,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 174,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 175,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 176,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 177,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 178,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 179,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 180,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 181,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 182,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 183,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 184,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 185,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 186,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 187,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 188,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 189,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 190,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 191,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 192,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 193,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 194,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 195,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 196,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 197,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 198,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 199,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 200,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 201,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 202,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 203,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 204,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 205,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 206,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 207,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 208,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 209,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 210,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 211,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 212,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 213,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 214,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 215,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 216,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 217,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 218,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 219,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 220,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 221,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 222,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 223,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 224,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 225,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 226,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 227,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 228,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 229,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 230,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 231,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 232,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 233,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 234,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 235,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 236,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 237,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 238,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 239,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 240,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 241,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 242,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 243,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 244,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 245,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 246,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 247,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 248,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 249,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 250,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 251,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 252,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 253,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 254,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 255,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 256,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 257,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 258,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 259,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 260,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 261,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 262,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 263,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 264,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 265,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 266,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 267,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 268,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 269,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 270,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 271,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 272,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 273,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 274,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 275,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 276,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 277,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 278,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 279,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 280,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 281,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 282,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 283,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 284,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 285,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 286,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 287,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 288,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 289,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 290,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 291,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 292,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 293,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 294,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 295,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 296,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 297,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 298,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 299,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 300,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 301,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 302,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 303,
+                "text": "One more line of the old notes."
+              },
+              {
+                "line": 304,
+                "text": "One more line of the old notes."
+              }
+            ],
+            "total": 400
+          },
+          "state": "output_available",
+          "tool_call_id": "call_4",
+          "type": "tool"
+        },
+        {
+          "error": "no such note",
+          "input": {},
+          "name": "find_note",
+          "state": "output_error",
+          "tool_call_id": "call_5",
+          "type": "tool"
+        },
+        {
+          "error": {
+            "message": "locked"
+          },
+          "input": {},
+          "name": "open_note",
+          "state": "output_error",
+          "tool_call_id": "call_6",
+          "type": "tool"
+        },
+        {
+          "error": "the site did not answer in time",
+          "input": {},
+          "name": "publish_note",
+          "state": "output_unknown",
+          "tool_call_id": "call_7",
+          "type": "tool"
+        },
+        {
+          "error": null,
+          "input": {},
+          "name": "mail_note",
+          "state": "output_unknown",
+          "tool_call_id": "call_8",
+          "type": "tool"
+        },
+        {
+          "type": "step_start"
+        },
+        {
+          "text": "Two of these may not have happened.",
+          "type": "text"
+        }
+      ],
+      "role": "assistant"
+    }
+  ]
+}

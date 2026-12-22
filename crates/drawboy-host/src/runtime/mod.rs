@@ -15,7 +15,7 @@ use drawboy::{
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::host::{Host, HostContext};
+use crate::host::Host;
 use crate::memory::MemoryService;
 use crate::principal::Principal;
 use crate::providers::{ModelChoice, ProviderService};
@@ -155,16 +155,14 @@ impl Assistant {
     }
 
     /// A session as the client renders it: everything, or — `since` being a `turn_start`
-    /// position — one turn back; its words in the lexicon the host chooses by
-    /// `host_context`.
+    /// position — one turn back.
     pub async fn session(
         &self,
         principal: &Principal,
-        host_context: &HostContext,
         session_id: &str,
         since: u32,
     ) -> Result<SessionView, SessionError> {
-        sessions::read(&self.inner, principal, host_context, session_id, since).await
+        sessions::read(&self.inner, principal, session_id, since).await
     }
 
     /// Where the user message `message_id` was recorded in the session — `None` when its

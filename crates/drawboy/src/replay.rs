@@ -35,13 +35,13 @@ use rig::message::{
 };
 use serde_json::{Value, json};
 
+use crate::clip::clip_for_model;
 use crate::compaction::{ESTIMATE_BYTES_PER_TOKEN, FoldRecord, IMAGE_TOKEN_ESTIMATE};
 use crate::provider::ProviderKind;
 use crate::transcript::{
     AssistantContent, AssistantEntry, Entry, ImageType, InterruptReason, Origin, RoundEnd,
     ToolCallBlock, ToolOutcome, UserContent,
 };
-use crate::ui_message::clip_json;
 
 /// How many inline images a request keeps in all (newest first) — beyond the current message's
 /// own, which always go; older ones render as a placeholder. Image bytes dwarf everything else in
@@ -391,7 +391,7 @@ fn rig_image_type(kind: ImageType) -> ImageMediaType {
 /// A tool output as the model reads it: a bare string as its text, anything else as compact
 /// JSON — clipped structurally to `budget` bytes, so it stays valid JSON.
 pub(crate) fn render_output(output: &Value, budget: usize) -> String {
-    let clipped = clip_json(output.clone(), budget);
+    let clipped = clip_for_model(output.clone(), budget);
     match clipped {
         Value::String(text) => text,
         other => serde_json::to_string(&other).expect("json values always serialize"),
@@ -522,10 +522,10 @@ mod tests {
             call_id: "call_d1".into(),
             name: "list_notes".into(),
             mutating: false,
-            asked: None,
+            interactions: vec![],
             outcome: ToolOutcome::Succeeded,
             output: json!({"notes": []}),
-            words: None,
+            display: None,
             data: vec![],
         })
     }
@@ -687,12 +687,11 @@ mod tests {
 
     #[test]
     fn what_the_user_said_in_declining_replays_whole_to_every_provider() {
-        let words = "改成三天，".repeat(400);
+        let reason = "改成三天，".repeat(400);
         let mut declined = result();
         if let Entry::ToolResult(result) = &mut declined {
             result.outcome = ToolOutcome::Denied;
-            result.output = json!({"error": "declined", "user_said": words});
-            result.words = Some(words.clone());
+            result.output = json!({"error": "declined", "reason": reason});
         }
         let tail = vec![
             user("go"),
@@ -701,7 +700,7 @@ mod tests {
         ];
         for kind in ProviderKind::ALL {
             let mut request = input(&tail, 0, 0, kind, "deepseek-v4-pro");
-            // Less than the words take: a tool's own output would be clipped to it.
+            // Less than the reason takes: a tool's own output would be clipped to it.
             request.max_tool_output_bytes = 200;
             let read = replay(&request)
                 .iter()
@@ -717,7 +716,7 @@ mod tests {
                 })
                 .expect("the declined call's result");
             let read: Value = serde_json::from_str(&read).unwrap();
-            assert_eq!(read["user_said"], json!(words), "{kind:?}");
+            assert_eq!(read["reason"], json!(reason), "{kind:?}");
         }
     }
 

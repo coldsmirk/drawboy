@@ -38,85 +38,98 @@
     "type": "reasoning_end"
   },
   {
-    "id": "call_1",
     "name": "get_note",
+    "tool_call_id": "call_1",
     "type": "tool_input_start"
   },
   {
     "delta": "{\"id\":",
-    "id": "call_1",
+    "tool_call_id": "call_1",
     "type": "tool_input_delta"
   },
   {
-    "id": "call_1",
     "input": {
       "id": 7
     },
     "name": "get_note",
+    "tool_call_id": "call_1",
     "type": "tool_input_available"
   },
   {
-    "id": "call_1",
     "name": "get_note",
-    "summary": "{\"id\":7}",
+    "output": {
+      "id": 7
+    },
+    "tool_call_id": "call_1",
     "type": "tool_output_available"
   },
   {
-    "id": "call_1",
+    "clipped": true,
     "name": "get_note",
-    "summary": "{\"error\":\"no such note\"}",
+    "output": {
+      "text": "Once upon a"
+    },
+    "tool_call_id": "call_1",
+    "type": "tool_output_available"
+  },
+  {
+    "error": "no such note",
+    "name": "get_note",
+    "tool_call_id": "call_1",
     "type": "tool_output_error"
   },
   {
-    "id": "call_2",
+    "error": {
+      "message": "the save timed out"
+    },
     "name": "save_note",
-    "summary": "{\"error\":\"The user declined this operation.\"}",
-    "type": "tool_output_denied"
-  },
-  {
-    "id": "call_2",
-    "name": "save_note",
-    "summary": "{\"error\":\"declined\",\"user_said\":\"标题用中文\"}",
-    "type": "tool_output_denied",
-    "words": "标题用中文"
-  },
-  {
-    "id": "call_2",
-    "name": "save_note",
-    "summary": "{\"error\":\"its effect may or may not have happened\"}",
+    "tool_call_id": "call_2",
     "type": "tool_output_unknown"
   },
   {
-    "id": "call_2",
     "name": "save_note",
-    "summary": "{\"error\":\"the turn ended before this call ran\"}",
-    "type": "tool_output_interrupted"
+    "tool_call_id": "call_2",
+    "type": "tool_output_unknown"
   },
   {
-    "id": "interaction_1",
-    "kind": "approval",
     "name": "save_note",
-    "payload": {
-      "id": 7,
-      "title": "Hello"
+    "tool_call_id": "call_2",
+    "type": "tool_output_denied"
+  },
+  {
+    "name": "save_note",
+    "tool_call_id": "call_2",
+    "type": "tool_not_executed"
+  },
+  {
+    "interaction": {
+      "id": "interaction_1",
+      "input": {
+        "id": 7,
+        "title": "Hello"
+      },
+      "kind": "approval"
     },
+    "name": "save_note",
     "tool_call_id": "call_2",
     "type": "interaction_request"
   },
   {
-    "id": "interaction_2",
-    "kind": "question",
-    "name": "ask_question",
-    "payload": {
+    "interaction": {
+      "id": "interaction_2",
+      "kind": "question",
       "questions": [
         {
+          "id": "q1",
           "multi_select": false,
           "options": [
             {
+              "id": "o1",
               "label": "覆盖"
             },
             {
               "description": "保留原件",
+              "id": "o2",
               "label": "新建"
             }
           ],
@@ -124,12 +137,41 @@
         }
       ]
     },
+    "name": "ask_question",
     "tool_call_id": "call_3",
     "type": "interaction_request"
   },
   {
-    "id": "interaction_1",
+    "answer": {
+      "approved": true
+    },
+    "interaction_id": "interaction_1",
     "tool_call_id": "call_2",
+    "type": "interaction_resolved"
+  },
+  {
+    "answer": {
+      "approved": false,
+      "reason": "标题用中文"
+    },
+    "interaction_id": "interaction_1",
+    "tool_call_id": "call_2",
+    "type": "interaction_resolved"
+  },
+  {
+    "answer": {
+      "answers": [
+        {
+          "question_id": "q1",
+          "selected": [
+            "o2"
+          ],
+          "text": "叫 Hello 2"
+        }
+      ]
+    },
+    "interaction_id": "interaction_2",
+    "tool_call_id": "call_3",
     "type": "interaction_resolved"
   },
   {
@@ -181,7 +223,17 @@
   },
   {
     "code": "authentication",
-    "message": "The model provider rejected the credentials.",
+    "message": "the model provider rejected the configured credentials",
+    "type": "error"
+  },
+  {
+    "code": "commit_pending",
+    "message": "the end of this turn is not saved yet: storage is unavailable and the server keeps retrying",
+    "type": "error"
+  },
+  {
+    "code": "commit_failed",
+    "message": "the end of this turn could not be saved: storage refused it; what was recorded before it stands",
     "type": "error"
   },
   {

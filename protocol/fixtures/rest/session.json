@@ -24,13 +24,27 @@
           "type": "step_start"
         },
         {
-          "asked": "approval",
           "input": {
             "title": "Hello"
           },
+          "interactions": [
+            {
+              "answer": {
+                "approved": true
+              },
+              "id": "id_1",
+              "input": {
+                "title": "Hello"
+              },
+              "kind": "approval"
+            }
+          ],
           "name": "save_note",
+          "output": {
+            "saved": true,
+            "title": "Hello"
+          },
           "state": "output_available",
-          "summary": "{\"saved\":true,\"title\":\"Hello\"}",
           "tool_call_id": "call_1",
           "type": "tool"
         },

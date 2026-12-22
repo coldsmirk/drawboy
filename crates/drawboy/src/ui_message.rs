@@ -11,17 +11,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::clip::clip_for_view;
 use crate::compaction::FoldRecord;
-use crate::frame::{CompactionMode, InteractionKind};
-use crate::lexicon::Lexicon;
+use crate::frame::{CompactionMode, Frame, TurnErrorCode};
+use crate::interact::Interaction;
 use crate::transcript::{
-    AssistantContent, Entry, InterruptReason, RoundEnd, ToolOutcome, ToolResultEntry, UserContent,
+    AssistantContent, Entry, InterruptReason, RoundEnd, ToolCallBlock, ToolOutcome,
+    ToolResultEntry, UserContent,
 };
-
-/// Byte budget for a tool output's *display* summary. The model reads the full output; this
-/// bounds only the human-facing copy (the live frame and the restored part both go through
-/// [`clip_summary`]). A larger output is clipped structurally, so it stays valid JSON.
-pub const SUMMARY_BUDGET: usize = 16 * 1024;
 
 /// One display message (PROTOCOL.md §6).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,42 +63,70 @@ pub enum AssistantPart {
     Reasoning {
         text: String,
     },
-    Tool {
-        tool_call_id: String,
-        name: String,
-        input: Value,
-        state: ToolState,
-        /// The kind of the first card the call showed the user (absent for a call that asked
-        /// nothing).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        asked: Option<InteractionKind>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        summary: Option<String>,
-        /// What the user said instead of approving ([`ToolState::OutputDenied`] alone).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        words: Option<String>,
-    },
+    Tool(ToolPart),
     /// A host extension part emitted by the tool call `tool_call_id`.
     Data {
         tool_call_id: String,
         data_type: String,
         payload: Value,
     },
-    /// Why the reply stopped short: an interruption cause (PROTOCOL.md §3.1 abort reasons plus
-    /// `client_gone`), or `length` / `content_filter` / `max_rounds`.
+    /// Why the reply stopped short.
     Notice {
-        code: String,
+        code: NoticeCode,
     },
-    /// The provider request failed (`code` is a failure class; `message` is display-ready).
+    /// The turn failed. The view says it by its `code`; `message` is English, for whoever
+    /// diagnoses.
     Error {
-        code: String,
+        code: TurnErrorCode,
         message: String,
     },
 }
 
-/// The tool part's state machine (PROTOCOL.md §4).
+/// One tool call as a view draws it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolPart {
+    pub tool_call_id: String,
+    pub name: String,
+    /// The model's input — or, once the call has shown an approval, the input that was approved.
+    pub input: Value,
+    /// The cards the call showed the user, in the order it showed them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interactions: Vec<Interaction>,
+    #[serde(flatten)]
+    pub state: ToolState,
+}
+
+/// Why a reply stopped short (PROTOCOL.md §6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum NoticeCode {
+    /// The client's stream went away mid-turn.
+    ClientGone,
+    /// The user cancelled the turn.
+    Cancelled,
+    /// Another turn claimed the session after missed lease renewals.
+    Superseded,
+    /// A tool overran its runtime budget.
+    ToolTimeout,
+    /// A durable checkpoint could not be written; the turn stopped before its next side effect.
+    AuditUnavailable,
+    /// The turn reached its tool-round limit.
+    MaxRounds,
+    /// The server began shutting down.
+    Shutdown,
+    /// The turn failed unexpectedly inside the server.
+    Internal,
+    /// The reply reached the output token limit.
+    Length,
+    /// The provider's content filter stopped the reply.
+    ContentFilter,
+}
+
+/// Where a tool call stands, with what its view shows of its end (PROTOCOL.md §4).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ToolState {
     /// The call's arguments are still streaming (live only).
     InputStreaming,
@@ -111,48 +136,127 @@ pub enum ToolState {
     ApprovalRequested,
     /// The card was approved; executing.
     ApprovalResponded,
-    OutputAvailable,
-    OutputError,
+    /// The tool succeeded.
+    OutputAvailable {
+        output: Value,
+        /// Whether `output` was cut to what a view is given.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clipped: bool,
+    },
+    /// The tool failed, or its input was refused before it ran.
+    OutputError {
+        error: Value,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clipped: bool,
+    },
+    /// The call may have taken effect: its tool says so, with an `error`, or its end was never
+    /// observed, with none.
+    OutputUnknown {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::json::present"
+        )]
+        error: Option<Value>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clipped: bool,
+    },
+    /// The user denied the call: it never ran.
     OutputDenied,
-    /// The call began and its end was never observed: its effect may or may not have happened.
-    OutputUnknown,
     /// The turn ended before the call ran: it changed nothing.
-    Interrupted,
+    NotExecuted,
+}
+
+/// What a view is given of a call's end — its tool's `display`, else the output or the error
+/// itself — cut to size, and whether it was cut. `None` where only drawboy speaks of it: what the
+/// model reads of a call that was denied, never ran, or ended unseen is the model's alone.
+fn shown(result: &ToolResultEntry) -> (Option<Value>, bool) {
+    let own = match result.outcome {
+        ToolOutcome::Succeeded => Some(&result.output),
+        ToolOutcome::Failed | ToolOutcome::Unknown => result.output.get("error"),
+        ToolOutcome::Denied | ToolOutcome::NotExecuted => return (None, false),
+    };
+    match result.display.as_ref().or(own).map(clip_for_view) {
+        Some((value, clipped)) => (Some(value), clipped),
+        None => (None, false),
+    }
 }
 
 impl ToolState {
-    /// The terminal state a recorded outcome settles in.
-    pub fn from_outcome(outcome: ToolOutcome) -> Self {
-        match outcome {
-            ToolOutcome::Succeeded => ToolState::OutputAvailable,
-            ToolOutcome::Failed => ToolState::OutputError,
+    /// The state a recorded result settles its call in.
+    fn settled(result: &ToolResultEntry) -> Self {
+        let (value, clipped) = shown(result);
+        match result.outcome {
+            ToolOutcome::Succeeded => ToolState::OutputAvailable {
+                output: value.unwrap_or_default(),
+                clipped,
+            },
+            ToolOutcome::Failed => ToolState::OutputError {
+                error: value.unwrap_or_default(),
+                clipped,
+            },
+            ToolOutcome::Unknown => ToolState::OutputUnknown {
+                error: value,
+                clipped,
+            },
             ToolOutcome::Denied => ToolState::OutputDenied,
-            ToolOutcome::Unknown => ToolState::OutputUnknown,
-            ToolOutcome::NotExecuted => ToolState::Interrupted,
+            ToolOutcome::NotExecuted => ToolState::NotExecuted,
         }
     }
 }
 
-/// The display parts an interrupted or cut-short round ends with.
-pub(crate) fn round_end_part(end: &RoundEnd, lexicon: &Lexicon) -> Option<AssistantPart> {
-    match end {
-        RoundEnd::Stop | RoundEnd::ToolUse => None,
-        RoundEnd::Length => Some(AssistantPart::Notice {
-            code: "length".into(),
-        }),
-        RoundEnd::ContentFilter => Some(AssistantPart::Notice {
-            code: "content_filter".into(),
-        }),
-        RoundEnd::Interrupted {
-            reason: InterruptReason::ProviderError { class },
-        } => Some(AssistantPart::Error {
-            code: class.code().into(),
-            message: lexicon.failure_message(*class).to_owned(),
-        }),
-        RoundEnd::Interrupted { reason } => Some(AssistantPart::Notice {
-            code: reason.code().into(),
-        }),
+/// The frame that tells a client what became of a call.
+pub(crate) fn settling_frame(result: &ToolResultEntry) -> Frame {
+    let (tool_call_id, name) = (result.call_id.clone(), result.name.clone());
+    let (value, clipped) = shown(result);
+    match result.outcome {
+        ToolOutcome::Succeeded => Frame::ToolOutputAvailable {
+            tool_call_id,
+            name,
+            output: value.unwrap_or_default(),
+            clipped,
+        },
+        ToolOutcome::Failed => Frame::ToolOutputError {
+            tool_call_id,
+            name,
+            error: value.unwrap_or_default(),
+            clipped,
+        },
+        ToolOutcome::Unknown => Frame::ToolOutputUnknown {
+            tool_call_id,
+            name,
+            error: value,
+            clipped,
+        },
+        ToolOutcome::Denied => Frame::ToolOutputDenied { tool_call_id, name },
+        ToolOutcome::NotExecuted => Frame::ToolNotExecuted { tool_call_id, name },
     }
+}
+
+/// The part a round that was cut short ends with.
+fn round_end_part(end: &RoundEnd) -> Option<AssistantPart> {
+    let code = match end {
+        RoundEnd::Stop | RoundEnd::ToolUse => return None,
+        RoundEnd::Length => NoticeCode::Length,
+        RoundEnd::ContentFilter => NoticeCode::ContentFilter,
+        RoundEnd::Interrupted { reason } => match reason {
+            InterruptReason::ProviderError { class } => {
+                return Some(AssistantPart::Error {
+                    code: TurnErrorCode::Provider(*class),
+                    message: class.message().to_owned(),
+                });
+            }
+            InterruptReason::ClientGone => NoticeCode::ClientGone,
+            InterruptReason::Cancelled => NoticeCode::Cancelled,
+            InterruptReason::Superseded => NoticeCode::Superseded,
+            InterruptReason::ToolTimeout => NoticeCode::ToolTimeout,
+            InterruptReason::AuditUnavailable => NoticeCode::AuditUnavailable,
+            InterruptReason::MaxRounds => NoticeCode::MaxRounds,
+            InterruptReason::Shutdown => NoticeCode::Shutdown,
+            InterruptReason::Internal => NoticeCode::Internal,
+        },
+    };
+    Some(AssistantPart::Notice { code })
 }
 
 /// Derive the display view from a session's transcript and its fold records.
@@ -160,7 +264,7 @@ pub(crate) fn round_end_part(end: &RoundEnd, lexicon: &Lexicon) -> Option<Assist
 /// - A user entry is a user message; its images render as `data:` URLs.
 /// - The rounds of one turn merge into one assistant message. A visible round opens with a step
 ///   boundary; its reasoning, text, and tool calls follow in stream order; each tool part
-///   takes its state and summary from the call's recorded result, followed by the data parts the
+///   takes its state and its cards from the call's recorded result, followed by the data parts the
 ///   call emitted. A call with no result yet is still running.
 /// - A round that stopped short ends with its notice or error part.
 /// - Each fold record renders as a compaction seam before the entry at its `at` position.
@@ -172,7 +276,6 @@ pub fn derive_ui_messages(
     entries: &[Entry],
     first_position: u32,
     folds: &[FoldRecord],
-    lexicon: &Lexicon,
 ) -> Vec<UiMessage> {
     let results: std::collections::HashMap<&str, &ToolResultEntry> = entries
         .iter()
@@ -232,18 +335,8 @@ pub fn derive_ui_messages(
                             assistant.push(AssistantPart::Text { text: text.clone() });
                         }
                         AssistantContent::ToolCall(call) => {
-                            let result = results.get(call.call_id.as_str());
-                            assistant.push(AssistantPart::Tool {
-                                tool_call_id: call.call_id.clone(),
-                                name: call.name.clone(),
-                                input: call.input.clone(),
-                                state: result.map_or(ToolState::InputAvailable, |result| {
-                                    ToolState::from_outcome(result.outcome)
-                                }),
-                                asked: result.and_then(|result| asked(result)),
-                                summary: result.map(|result| clip_summary(&result.output)),
-                                words: result.and_then(|result| result.words.clone()),
-                            });
+                            let result = results.get(call.call_id.as_str()).copied();
+                            assistant.push(AssistantPart::Tool(tool_part(call, result)));
                             for part in result.map(|result| result.data.as_slice()).unwrap_or(&[]) {
                                 assistant.push(AssistantPart::Data {
                                     tool_call_id: call.call_id.clone(),
@@ -254,7 +347,7 @@ pub fn derive_ui_messages(
                         }
                     }
                 }
-                if let Some(part) = round_end_part(&round.end, lexicon) {
+                if let Some(part) = round_end_part(&round.end) {
                     assistant.push(part);
                 }
             }
@@ -268,12 +361,20 @@ pub fn derive_ui_messages(
     messages
 }
 
-/// What the call asked of the user. A denial answers an approval card by itself, so one recorded
-/// before the kind was kept still says so.
-fn asked(result: &ToolResultEntry) -> Option<InteractionKind> {
-    result
-        .asked
-        .or_else(|| (result.outcome == ToolOutcome::Denied).then_some(InteractionKind::Approval))
+/// A call as its recorded result left it; one without a result yet is still running.
+fn tool_part(call: &ToolCallBlock, result: Option<&ToolResultEntry>) -> ToolPart {
+    let interactions = result.map_or_else(Vec::new, |result| result.interactions.clone());
+    let approved = interactions.iter().rev().find_map(|card| match card {
+        Interaction::Approval { input, .. } => Some(input.clone()),
+        _ => None,
+    });
+    ToolPart {
+        tool_call_id: call.call_id.clone(),
+        name: call.name.clone(),
+        input: approved.unwrap_or_else(|| call.input.clone()),
+        interactions,
+        state: result.map_or(ToolState::InputAvailable, ToolState::settled),
+    }
 }
 
 fn seam(fold: &FoldRecord) -> UiMessage {
@@ -283,106 +384,13 @@ fn seam(fold: &FoldRecord) -> UiMessage {
     }
 }
 
-/// The display summary of a tool output: verbatim when it fits [`SUMMARY_BUDGET`], otherwise
-/// clipped structurally — the largest pieces collapse to markers while the shape survives, so it
-/// stays valid JSON. A bare string output is shown as its text.
-pub fn clip_summary(output: &Value) -> String {
-    let text = match output {
-        Value::String(text) => text.clone(),
-        other => serde_json::to_string(other).expect("json values always serialize"),
-    };
-    if text.len() <= SUMMARY_BUDGET {
-        return text;
-    }
-    match output {
-        Value::String(text) => clip_string(text, SUMMARY_BUDGET),
-        other => serde_json::to_string(&clip_json(other.clone(), SUMMARY_BUDGET))
-            .expect("json values always serialize"),
-    }
-}
-
-fn json_len(value: &Value) -> usize {
-    serde_json::to_string(value)
-        .expect("json values always serialize")
-        .len()
-}
-
-/// Structurally clip a JSON value toward `budget` serialized bytes: a string collapses to a head
-/// slice plus a marker; an array keeps as many head elements as fit plus a marker element; an
-/// object keeps its keys, sharing the budget, and drops only trailing keys (with a marker key)
-/// when the keys alone overflow. Adherence is approximate — "valid JSON, shape kept" is the
-/// guarantee.
-pub(crate) fn clip_json(value: Value, budget: usize) -> Value {
-    if json_len(&value) <= budget {
-        return value;
-    }
-    match value {
-        Value::String(text) => Value::String(clip_string(&text, budget)),
-        Value::Array(items) => {
-            let total = items.len();
-            let mut kept: Vec<Value> = Vec::new();
-            let mut used = 2;
-            for item in items {
-                let remaining = budget.saturating_sub(used);
-                let clipped = clip_json(item, remaining.max(64));
-                let cost = json_len(&clipped) + 1;
-                if used + cost > budget && !kept.is_empty() {
-                    break;
-                }
-                used += cost;
-                kept.push(clipped);
-            }
-            let dropped = total - kept.len();
-            if dropped > 0 {
-                kept.push(Value::String(format!("…[+{dropped} of {total} items]")));
-            }
-            Value::Array(kept)
-        }
-        Value::Object(map) => {
-            let share = (budget / map.len().max(1)).max(128);
-            let mut kept = serde_json::Map::new();
-            let mut used = 2;
-            let mut dropped = 0;
-            for (key, child) in map {
-                let remaining = budget.saturating_sub(used);
-                if remaining <= key.len() + 48 && !kept.is_empty() {
-                    dropped += 1;
-                    continue;
-                }
-                let clipped = clip_json(child, share.min(remaining).max(64));
-                used += key.len() + json_len(&clipped) + 4;
-                kept.insert(key, clipped);
-            }
-            if dropped > 0 {
-                kept.insert(
-                    "…".to_owned(),
-                    Value::String(format!("[+{dropped} keys clipped]")),
-                );
-            }
-            Value::Object(kept)
-        }
-        scalar => scalar,
-    }
-}
-
-/// Clip a string to a head slice of at most `budget` bytes (never splitting a code point), marking
-/// the cut with the original character count. Measured in bytes — the unit of the budget — so a
-/// CJK payload is not overshot threefold.
-fn clip_string(text: &str, budget: usize) -> String {
-    let total = text.chars().count();
-    let mut end = budget.saturating_sub(32).min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…[clipped {total} chars]", &text[..end])
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
     use crate::failure::FailureClass;
+    use crate::interact::{InteractionAnswer, Verdict};
     use crate::transcript::{
         AssistantEntry, DataPart, ImageType, Origin, ReasoningBlock, ToolCallBlock, UserEntry,
     };
@@ -418,12 +426,57 @@ mod tests {
             call_id: id.into(),
             name: name.into(),
             mutating: false,
-            asked: None,
+            interactions: vec![],
             outcome,
             output,
-            words: None,
+            display: None,
             data: vec![],
         })
+    }
+
+    /// The part of a call that succeeded with `output`.
+    fn available(id: &str, name: &str, output: Value) -> AssistantPart {
+        AssistantPart::Tool(ToolPart {
+            tool_call_id: id.into(),
+            name: name.into(),
+            input: json!({}),
+            interactions: vec![],
+            state: ToolState::OutputAvailable {
+                output,
+                clipped: false,
+            },
+        })
+    }
+
+    /// The part a call of `save_note` derives as, once `result` is recorded of it.
+    fn part_of(result: ToolResultEntry) -> ToolPart {
+        let entries = [
+            user("save it"),
+            round(vec![tool_call("c1", "save_note")], RoundEnd::ToolUse),
+            Entry::ToolResult(result),
+        ];
+        let messages = derive_ui_messages(&entries, 0, &[]);
+        match &messages[1] {
+            UiMessage::Assistant { parts } => match &parts[1] {
+                AssistantPart::Tool(part) => part.clone(),
+                other => panic!("expected the call, got {other:?}"),
+            },
+            other => panic!("expected an assistant message, got {other:?}"),
+        }
+    }
+
+    /// `save_note`'s recorded end.
+    fn ended(outcome: ToolOutcome, output: Value) -> ToolResultEntry {
+        ToolResultEntry {
+            call_id: "c1".into(),
+            name: "save_note".into(),
+            mutating: true,
+            interactions: vec![],
+            outcome,
+            output,
+            display: None,
+            data: vec![],
+        }
     }
 
     fn user(text: &str) -> Entry {
@@ -458,10 +511,10 @@ mod tests {
                 call_id: "c2".into(),
                 name: "note_stats".into(),
                 mutating: false,
-                asked: None,
+                interactions: vec![],
                 outcome: ToolOutcome::Succeeded,
                 output: json!({"count": 0}),
-                words: None,
+                display: None,
                 data: vec![DataPart {
                     data_type: "metrics".into(),
                     payload: json!({"n": 0}),
@@ -475,7 +528,7 @@ mod tests {
                 RoundEnd::Stop,
             ),
         ];
-        let messages = derive_ui_messages(&entries, 0, &[], &Lexicon::default());
+        let messages = derive_ui_messages(&entries, 0, &[]);
         assert_eq!(messages.len(), 2);
         let UiMessage::Assistant { parts } = &messages[1] else {
             panic!("expected an assistant message");
@@ -487,24 +540,8 @@ mod tests {
                 AssistantPart::Reasoning {
                     text: "look it up".into()
                 },
-                AssistantPart::Tool {
-                    tool_call_id: "c1".into(),
-                    name: "list_notes".into(),
-                    input: json!({}),
-                    state: ToolState::OutputAvailable,
-                    asked: None,
-                    summary: Some("{\"notes\":[]}".into()),
-                    words: None,
-                },
-                AssistantPart::Tool {
-                    tool_call_id: "c2".into(),
-                    name: "note_stats".into(),
-                    input: json!({}),
-                    state: ToolState::OutputAvailable,
-                    asked: None,
-                    summary: Some("{\"count\":0}".into()),
-                    words: None,
-                },
+                available("c1", "list_notes", json!({"notes": []})),
+                available("c2", "note_stats", json!({"count": 0})),
                 AssistantPart::Data {
                     tool_call_id: "c2".into(),
                     data_type: "metrics".into(),
@@ -555,14 +592,14 @@ mod tests {
                 },
             ),
         ];
-        let messages = derive_ui_messages(&entries, 0, &[], &Lexicon::default());
+        let messages = derive_ui_messages(&entries, 0, &[]);
         let UiMessage::Assistant { parts } = &messages[1] else {
             panic!("expected an assistant message");
         };
         let states: Vec<ToolState> = parts
             .iter()
             .filter_map(|part| match part {
-                AssistantPart::Tool { state, .. } => Some(*state),
+                AssistantPart::Tool(call) => Some(call.state.clone()),
                 _ => None,
             })
             .collect();
@@ -570,14 +607,17 @@ mod tests {
             states,
             vec![
                 ToolState::OutputDenied,
-                ToolState::OutputUnknown,
-                ToolState::Interrupted
+                ToolState::OutputUnknown {
+                    error: Some(json!("unknown")),
+                    clipped: false
+                },
+                ToolState::NotExecuted
             ]
         );
         assert_eq!(
             parts.last(),
             Some(&AssistantPart::Notice {
-                code: "tool_timeout".into()
+                code: NoticeCode::ToolTimeout
             })
         );
         // The empty interrupted round opens no step.
@@ -591,47 +631,92 @@ mod tests {
     }
 
     #[test]
-    fn a_call_says_what_it_asked_and_what_the_user_said_in_declining() {
-        let declined = |asked, words: Option<&str>| {
-            Entry::ToolResult(ToolResultEntry {
-                call_id: "c1".into(),
-                name: "save_note".into(),
-                mutating: true,
-                asked,
-                outcome: ToolOutcome::Denied,
-                output: json!({"error": "declined"}),
-                words: words.map(str::to_owned),
-                data: vec![],
+    fn a_call_carries_its_cards_and_the_input_that_was_approved() {
+        let declined = Interaction::approval("i1", json!({"title": "Hello"})).answered(
+            InteractionAnswer::Approval(Verdict::Denied {
+                reason: Some("三天".into()),
+            }),
+        );
+        let part = part_of(ToolResultEntry {
+            interactions: vec![declined.clone()],
+            ..ended(
+                ToolOutcome::Denied,
+                json!({"error": "declined", "reason": "三天"}),
+            )
+        });
+        assert_eq!(part.input, json!({"title": "Hello"}));
+        assert_eq!(part.interactions, [declined]);
+        assert_eq!(part.state, ToolState::OutputDenied);
+        assert_eq!(
+            serde_json::to_value(AssistantPart::Tool(part)).unwrap(),
+            json!({
+                "type": "tool",
+                "tool_call_id": "c1",
+                "name": "save_note",
+                "input": {"title": "Hello"},
+                "interactions": [{
+                    "kind": "approval",
+                    "id": "i1",
+                    "input": {"title": "Hello"},
+                    "answer": {"approved": false, "reason": "三天"},
+                }],
+                "state": "output_denied",
             })
+        );
+    }
+
+    #[test]
+    fn a_view_is_given_what_the_tool_says_in_the_place_of_what_the_model_reads() {
+        let shown = |outcome, output: Value, display| {
+            let part = part_of(ToolResultEntry {
+                display,
+                ..ended(outcome, output)
+            });
+            let value = serde_json::to_value(&part).unwrap();
+            // The part reads back as it was written, a `null` as a `null`.
+            assert_eq!(
+                serde_json::from_value::<ToolPart>(value.clone()).unwrap(),
+                part
+            );
+            let fields = value.as_object().unwrap();
+            ["output", "error"]
+                .iter()
+                .find_map(|field| fields.get(*field).cloned())
         };
-        let part = |result: Entry| {
-            let entries = [
-                user("save it"),
-                round(vec![tool_call("c1", "save_note")], RoundEnd::ToolUse),
-                result,
-            ];
-            let messages = derive_ui_messages(&entries, 0, &[], &Lexicon::default());
-            let UiMessage::Assistant { parts } = &messages[1] else {
-                panic!("expected an assistant message");
-            };
-            match &parts[1] {
-                AssistantPart::Tool { asked, words, .. } => (*asked, words.clone()),
-                other => panic!("expected the call, got {other:?}"),
+        let value = json!({"rows": [1, 2], "error": "a member like any other"});
+        let error = json!({"error": {"message": "no"}});
+        let unknown = json!({"error": "it timed out", "outcome": "unknown"});
+        let unseen = json!({"outcome": "unknown"});
+        for (outcome, output, own) in [
+            (ToolOutcome::Succeeded, value.clone(), Some(value)),
+            (ToolOutcome::Failed, error, Some(json!({"message": "no"}))),
+            (ToolOutcome::Unknown, unknown, Some(json!("it timed out"))),
+            (ToolOutcome::Unknown, unseen, None),
+        ] {
+            assert_eq!(shown(outcome, output.clone(), None), own);
+            for display in [Value::Null, json!(2)] {
+                assert_eq!(
+                    shown(outcome, output.clone(), Some(display.clone())),
+                    Some(display)
+                );
             }
-        };
-        assert_eq!(
-            part(declined(Some(InteractionKind::Approval), Some("三天"))),
-            (Some(InteractionKind::Approval), Some("三天".to_owned()))
-        );
-        // A denial recorded before the kind was kept still answers an approval.
-        assert_eq!(
-            part(declined(None, None)),
-            (Some(InteractionKind::Approval), None)
-        );
-        assert_eq!(
-            part(result("c1", "save_note", ToolOutcome::Succeeded, json!({}))),
-            (None, None)
-        );
+        }
+    }
+
+    #[test]
+    fn what_a_view_is_given_is_cut_to_size_beside_the_word_that_it_was() {
+        let long = json!({"text": "x".repeat(100_000)});
+        for (output, display) in [(long.clone(), None), (json!(1), Some(long))] {
+            let part = part_of(ToolResultEntry {
+                display,
+                ..ended(ToolOutcome::Succeeded, output)
+            });
+            let ToolState::OutputAvailable { output, clipped } = &part.state else {
+                panic!("expected an output");
+            };
+            assert!(clipped);
+            assert!(output.to_string().len() <= 16 * 1024);
+        }
     }
 
     #[test]
@@ -647,16 +732,13 @@ mod tests {
                 },
             ),
         ];
-        let lexicon = Lexicon::default();
-        let messages = derive_ui_messages(&entries, 0, &[], &lexicon);
+        let messages = derive_ui_messages(&entries, 0, &[]);
         assert_eq!(
             messages[1],
             UiMessage::Assistant {
                 parts: vec![AssistantPart::Error {
-                    code: "rate_limited".into(),
-                    message: lexicon
-                        .failure_message(FailureClass::RateLimited)
-                        .to_owned(),
+                    code: TurnErrorCode::Provider(FailureClass::RateLimited),
+                    message: FailureClass::RateLimited.message().to_owned(),
                 }],
             }
         );
@@ -681,7 +763,7 @@ mod tests {
                 ledger: vec![],
             },
         ];
-        let messages = derive_ui_messages(&entries, 0, &folds, &Lexicon::default());
+        let messages = derive_ui_messages(&entries, 0, &folds);
         assert!(matches!(messages[0], UiMessage::User { .. }));
         assert_eq!(
             messages[1],
@@ -712,7 +794,7 @@ mod tests {
             }),
             round(vec![tool_call("c1", "slow")], RoundEnd::ToolUse),
         ];
-        let messages = derive_ui_messages(&entries, 0, &[], &Lexicon::default());
+        let messages = derive_ui_messages(&entries, 0, &[]);
         assert_eq!(
             messages[0],
             UiMessage::User {
@@ -726,11 +808,10 @@ mod tests {
         };
         assert!(matches!(
             parts[1],
-            AssistantPart::Tool {
+            AssistantPart::Tool(ToolPart {
                 state: ToolState::InputAvailable,
-                summary: None,
                 ..
-            }
+            })
         ));
     }
 
@@ -740,7 +821,7 @@ mod tests {
             parts: vec![
                 AssistantPart::StepStart,
                 AssistantPart::Notice {
-                    code: "length".into(),
+                    code: NoticeCode::Length,
                 },
             ],
         })
@@ -757,29 +838,5 @@ mod tests {
             .unwrap(),
             json!({"role": "compaction", "mode": "truncate"})
         );
-    }
-
-    #[test]
-    fn summaries_clip_structurally_and_by_bytes() {
-        let small = json!({"ok": true});
-        assert_eq!(clip_summary(&small), "{\"ok\":true}");
-        let big = json!({ "rows": (0..5000).map(|index| json!({"id": index, "name": "x".repeat(20)})).collect::<Vec<_>>() });
-        let clipped = clip_summary(&big);
-        assert!(clipped.len() <= SUMMARY_BUDGET + 256);
-        let reparsed: Value = serde_json::from_str(&clipped).unwrap();
-        assert!(
-            reparsed["rows"]
-                .as_array()
-                .unwrap()
-                .last()
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .contains("items")
-        );
-        let cjk = Value::String("你".repeat(20_000));
-        let clipped = clip_summary(&cjk);
-        assert!(clipped.len() <= SUMMARY_BUDGET);
-        assert!(clipped.contains("clipped 20000 chars"));
     }
 }

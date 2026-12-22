@@ -18,7 +18,7 @@ use axum::routing::post;
 use axum::{Extension, Router};
 use drawboy::{
     AskQuestion, AssistantConfig, ModelSettings, ProviderKind, Tool, ToolContext, ToolEffect,
-    ToolSet, async_trait,
+    ToolError, ToolOutput, ToolSet, async_trait,
 };
 use drawboy_host::in_memory::{InMemoryMemoryStore, InMemoryProviderStore, InMemorySessionStore};
 use drawboy_host::{Assistant, Host, MemoryTools, Principal, TurnContext};
@@ -53,9 +53,9 @@ impl Tool for ListNotes {
         ToolEffect::ReadOnly
     }
 
-    async fn call(&self, _input: Value, _context: &ToolContext) -> Value {
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         let entries = self.notes.entries.lock().expect("notes lock poisoned");
-        json!({ "notes": entries.iter().map(|title| json!({ "title": title })).collect::<Vec<_>>() })
+        Ok(json!({ "notes": entries.iter().map(|title| json!({ "title": title })).collect::<Vec<_>>() }).into())
     }
 }
 
@@ -87,12 +87,12 @@ impl Tool for SaveNote {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, input: Value, _context: &ToolContext) -> Value {
+    async fn call(&self, input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         // The arguments were validated against the schema.
         let title = input["title"].as_str().unwrap_or_default();
         let mut entries = self.notes.entries.lock().expect("notes lock poisoned");
         entries.push(title.to_owned());
-        json!({ "saved": { "title": title, "count": entries.len() } })
+        Ok(json!({ "saved": { "title": title, "count": entries.len() } }).into())
     }
 }
 

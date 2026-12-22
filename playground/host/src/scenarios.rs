@@ -520,8 +520,8 @@ fn amend(phase: usize, messages: &[Value], call_id: &str) -> Vec<Value> {
         return save("买牛奶");
     }
     let result = last_tool_result(messages).unwrap_or_default();
-    if let Some(words) = result["user_said"].as_str() {
-        return save(words);
+    if let Some(reason) = result["reason"].as_str() {
+        return save(reason);
     }
     let reply = match result["saved"]["title"].as_str() {
         Some(title) => format!("已保存笔记「{title}」。"),

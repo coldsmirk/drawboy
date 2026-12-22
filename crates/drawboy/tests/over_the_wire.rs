@@ -14,7 +14,7 @@ use drawboy::mock::{
 use drawboy::{
     AssistantContent, AssistantEntry, Entry, FailureClass, FinishReason, Frame, History,
     InteractionAnswer, InterruptReason, Origin, RequestPurpose, RoundEnd, TokenUsage, ToolOutcome,
-    TurnEnd, TurnPolicy, UserContent, UserEntry, Verdict,
+    TurnEnd, TurnErrorCode, TurnPolicy, UserContent, UserEntry, Verdict,
 };
 use serde_json::json;
 
@@ -52,14 +52,20 @@ async fn a_tool_turn_round_trips_through_the_deepseek_dialect() {
         .frames
         .iter()
         .find_map(|frame| match frame {
-            Frame::ToolInputAvailable { id, input, .. } => Some((id.clone(), input.clone())),
+            Frame::ToolInputAvailable {
+                tool_call_id,
+                input,
+                ..
+            } => Some((tool_call_id.clone(), input.clone())),
             _ => None,
         })
         .expect("the call completed");
     assert_eq!(available.1, json!({ "id": 7 }));
     for frame in &run.frames {
-        if let Frame::ToolInputStart { id, .. } | Frame::ToolInputDelta { id, .. } = frame {
-            assert_eq!(*id, available.0);
+        if let Frame::ToolInputStart { tool_call_id, .. }
+        | Frame::ToolInputDelta { tool_call_id, .. } = frame
+        {
+            assert_eq!(*tool_call_id, available.0);
         }
     }
 
@@ -182,7 +188,7 @@ async fn an_authentication_failure_is_final() {
     assert!(
         run.frames
             .iter()
-            .any(|frame| matches!(frame, Frame::Error { code, .. } if code == "authentication"))
+            .any(|frame| matches!(frame, Frame::Error { code, .. } if *code == TurnErrorCode::Provider(FailureClass::Authentication)))
     );
 }
 

@@ -46,6 +46,8 @@ impl PostgresRelay {
 #[async_trait]
 impl Relay for PostgresRelay {
     async fn publish_answer(&self, answer: &RelayedAnswer) -> Result<Published, StoreError> {
+        let body = serde_json::to_string(&answer.answer)
+            .map_err(|error| StoreError::Permanent(error.to_string()))?;
         let mut transaction = self.pool.begin().await.map_err(store_error)?;
         sqlx::query(AssertSqlSafe(format!(
             "DELETE FROM drawboy_interaction_answers WHERE created_at < now() - interval '{ANSWER_RETENTION}'"
@@ -61,7 +63,7 @@ impl Relay for PostgresRelay {
         )
         .bind(&answer.interaction_id)
         .bind(&answer.session_id)
-        .bind(answer.answer.to_value().to_string())
+        .bind(body)
         .execute(&mut *transaction)
         .await
         .map_err(store_error)?;
@@ -91,10 +93,7 @@ impl Relay for PostgresRelay {
         Ok(rows
             .into_iter()
             .filter_map(|(session_id, interaction_id, answer)| {
-                let parsed = serde_json::from_str(&answer)
-                    .map_err(|error| error.to_string())
-                    .and_then(|value| InteractionAnswer::parse(&value));
-                match parsed {
+                match serde_json::from_str::<InteractionAnswer>(&answer) {
                     Ok(answer) => Some(RelayedAnswer {
                         session_id,
                         interaction_id,

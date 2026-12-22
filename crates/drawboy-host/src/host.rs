@@ -5,14 +5,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use drawboy::{Frame, FrameObserver, Lexicon, SummaryDirectives, ToolSet, TurnPolicy};
+use drawboy::{Frame, FrameObserver, SummaryDirectives, ToolSet, TurnPolicy};
 use serde_json::Value;
 
 use crate::memory::MemoryTools;
 use crate::principal::Principal;
 
 /// What the host's own middleware established about a request beside its principal — the
-/// sign-in it rode, the language it is answered in: trusted as the principal is, opaque to
+/// sign-in it rode, the person's language: trusted as the principal is, opaque to
 /// drawboy, and handed back to the host's hooks. A request the host said nothing more of carries
 /// the empty context.
 #[derive(Clone, Default)]
@@ -75,7 +75,7 @@ impl TurnContext {
 }
 
 /// A deployment's domain. One implementation per deployment; the directives and the turn policy
-/// are read once when the assistant is built, the lexicon per request, the rest per turn.
+/// are read once when the assistant is built, the rest per turn.
 #[async_trait]
 pub trait Host: Send + Sync + 'static {
     /// The system prompt. Byte-stable across requests — providers cache the request prefix —
@@ -112,14 +112,6 @@ pub trait Host: Send + Sync + 'static {
     /// How the summarizer writes memos.
     fn summary_directives(&self) -> SummaryDirectives {
         SummaryDirectives::default()
-    }
-
-    /// The user-facing strings a request is answered in — a failed turn's message, a commit's
-    /// notice, a blank session's title — chosen per request from what the host established of
-    /// it, so a host answers each person in their own language.
-    fn lexicon(&self, context: &HostContext) -> Lexicon {
-        let _ = context;
-        Lexicon::default()
     }
 
     /// A turn's limits.

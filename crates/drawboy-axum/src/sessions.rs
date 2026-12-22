@@ -66,16 +66,11 @@ pub(crate) async fn list(
 /// `GET /sessions/{id}?since`.
 pub(crate) async fn detail(
     State(assistant): State<Assistant>,
-    Caller {
-        principal,
-        host_context,
-    }: Caller,
+    Caller { principal, .. }: Caller,
     Path(id): Path<String>,
     Params(params): Params<DetailParams>,
 ) -> Result<Json<SessionDetail>, ApiError> {
-    let view = assistant
-        .session(&principal, &host_context, &id, params.since)
-        .await?;
+    let view = assistant.session(&principal, &id, params.since).await?;
     Ok(Json(view.into()))
 }
 
@@ -143,7 +138,7 @@ pub(crate) async fn cancel(
 }
 
 /// `POST /sessions/{id}/interactions/{interaction_id}`: answer a waiting card. The body is
-/// exactly `{"approved": bool}` or `{"answers": [...]}`.
+/// the answer itself, `{"approved": …}` or `{"answers": […]}`.
 pub(crate) async fn answer(
     State(assistant): State<Assistant>,
     Caller { principal, .. }: Caller,

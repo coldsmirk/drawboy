@@ -10,13 +10,13 @@
 //! turns are immutable. The turn's checkpoints are part of the transcript the moment they land —
 //! if its replica dies, the next turn starts after them (each is coherent by construction: every
 //! call it records has a result). A running turn also records the card it waits on, so an
-//! answer is checked against the same record on every replica.
+//! answer is judged against the same card on every replica.
 
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use drawboy::{Occupancy, ParkedInteraction, StoredEntry, StoredFold};
+use drawboy::{Interaction, Occupancy, StoredEntry, StoredFold};
 use uuid::Uuid;
 
 use super::StoreError;
@@ -37,7 +37,8 @@ pub struct NewSession {
     /// Caller-minted, so a create whose response was lost is replayable verbatim.
     pub id: String,
     pub owner: Principal,
-    pub title: String,
+    /// `None` where the first message gave none.
+    pub title: Option<String>,
     pub token: Uuid,
     pub lease: Duration,
     /// The client-minted id of the user message opening the first turn.
@@ -71,7 +72,8 @@ pub struct FoldRow {
 pub struct SessionMeta {
     pub id: String,
     pub owner: Principal,
-    pub title: String,
+    /// `None` where the first message gave none.
+    pub title: Option<String>,
     /// The transcript's entry count — the next turn's first position (a running turn's
     /// checkpointed entries included).
     pub length: u32,
@@ -87,7 +89,7 @@ pub struct SessionMeta {
     /// The most recent user message durably recorded — the send-reconciliation verdict.
     pub last_message_id: Option<String>,
     /// The card the running turn waits on ([`SessionStore::park`]); `None` when no turn runs.
-    pub parked: Option<ParkedInteraction>,
+    pub parked: Option<Interaction>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -159,7 +161,7 @@ pub struct SessionCursor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionSummary {
     pub id: String,
-    pub title: String,
+    pub title: Option<String>,
     pub turn_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -180,7 +182,7 @@ pub struct SessionRead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionSearchHit {
     pub id: String,
-    pub title: String,
+    pub title: Option<String>,
     /// The latest fold's memo, when there is one.
     pub memo: Option<String>,
     pub updated_at: DateTime<Utc>,
@@ -236,14 +238,14 @@ pub trait SessionStore: Send + Sync {
         entries: &[StoredEntry],
     ) -> Result<LeaseStatus, StoreError>;
 
-    /// Record the card the running turn waits on — `None`: it waits on none — without touching
-    /// anything else. The turn writes it before it announces the card, so an answer landing on
-    /// any replica is checked against it ([`SessionMeta::parked`]); a claim, a commit, and a
+    /// Record the card the running turn waits on, whole — `None`: it waits on none — without
+    /// touching anything else. The turn writes it before it announces the card, so an answer
+    /// landing on any replica is judged against it ([`SessionMeta::parked`]); a claim, a commit, and a
     /// release clear it.
     async fn park(
         &self,
         lease: &Lease,
-        interaction: Option<&ParkedInteraction>,
+        interaction: Option<&Interaction>,
     ) -> Result<LeaseStatus, StoreError>;
 
     /// Commit the turn and release the lease in one atomic write: the entries from `base` on

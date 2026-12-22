@@ -123,7 +123,7 @@ pub(crate) struct SessionList {
 #[derive(Serialize)]
 pub(crate) struct SessionSummaryBody {
     id: String,
-    title: String,
+    title: Option<String>,
     turn_active: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -170,7 +170,7 @@ impl From<ContextGauge> for Gauge {
 #[derive(Serialize)]
 pub(crate) struct SessionDetail {
     id: String,
-    title: String,
+    title: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     length: u32,

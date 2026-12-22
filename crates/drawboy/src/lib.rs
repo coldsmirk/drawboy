@@ -13,10 +13,10 @@
 //! on by default, gives one to a host that brings none.
 //!
 //! Deliberately decoupled from any web framework and any database: the host (typically through
-//! `drawboy-axum`) supplies the tools, the system prompt, the [`Lexicon`], the durable
-//! [`TurnJournal`], and adapts the frame stream onto its transport.
+//! `drawboy-axum`) supplies the tools, the system prompt, the durable [`TurnJournal`], and adapts the frame stream onto its transport.
 
 mod catalog;
+mod clip;
 mod compaction;
 mod config;
 mod engine;
@@ -24,7 +24,7 @@ mod failure;
 mod frame;
 mod http_client;
 mod interact;
-mod lexicon;
+mod json;
 mod management;
 mod memory;
 #[cfg(feature = "mock-provider")]
@@ -48,6 +48,7 @@ pub use async_trait::async_trait;
 pub use catalog::refresh_model_catalog;
 pub use compaction::{
     CompactionPolicy, FOLD_FORMAT, FoldError, FoldRecord, LedgerEntry, StoredFold,
+    SummaryDirectives,
 };
 pub use config::{AssistantConfig, ReasoningEffort};
 pub use engine::{
@@ -56,13 +57,14 @@ pub use engine::{
     run_turn,
 };
 pub use failure::{FailureClass, ProviderFailure};
-pub use frame::{AbortReason, CompactionMode, FinishReason, Frame, InteractionKind, UsageSource};
+pub use frame::{
+    AbortReason, CommitFailure, CompactionMode, FinishReason, Frame, TurnErrorCode, UsageSource,
+};
 pub use http_client::{HttpClient, HttpError, HttpErrorKind, ResponseBody, SharedHttpClient};
 pub use interact::{
-    Answer, AskQuestion, InteractionAnswer, InteractionBroker, InteractionError, ParkedInteraction,
-    PendingInteraction, Question, QuestionOption, Resolution, Verdict,
+    Answer, AskQuestion, Interaction, InteractionAnswer, InteractionBroker, InteractionError,
+    PendingInteraction, Question, QuestionAnswer, QuestionOption, Resolution, Verdict,
 };
-pub use lexicon::{FailureMessages, Lexicon, SummaryDirectives};
 pub use management::ManagementError;
 pub use memory::{
     MEMORY_BLOCK_TERMINATOR, MemoryEntry, MemoryKind, MemoryScope, MemorySettings, memory_document,
@@ -77,7 +79,8 @@ pub use provider::{
 };
 pub use sink::{CancelReason, ClientGone, FrameObserver, FrameSink, TurnCancel};
 pub use tool::{
-    DEFAULT_MAX_TOOL_RUNTIME, LOAD_TOOL_GROUP, Tool, ToolContext, ToolEffect, ToolGroup, ToolSet,
+    DEFAULT_MAX_TOOL_RUNTIME, LOAD_TOOL_GROUP, Tool, ToolContext, ToolEffect, ToolError, ToolGroup,
+    ToolOutput, ToolSet,
 };
 pub use transcript::{
     AssistantContent, AssistantEntry, DataPart, ENTRY_FORMAT, Entry, ImageType, InterruptReason,
@@ -87,6 +90,6 @@ pub use transcript::{
 };
 pub use transport::Transport;
 pub use ui_message::{
-    AssistantPart, SUMMARY_BUDGET, ToolState, UiMessage, UserPart, clip_summary, derive_ui_messages,
+    AssistantPart, NoticeCode, ToolPart, ToolState, UiMessage, UserPart, derive_ui_messages,
 };
 pub use usage::{PriceTier, Pricing, Rates, TokenUsage};

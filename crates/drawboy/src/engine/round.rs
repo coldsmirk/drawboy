@@ -148,8 +148,14 @@ impl RoundBuilder {
                     Some((id, _)) => id.clone(),
                     None => self.begin_call(key, String::new(), frames, shaper).await?,
                 };
-                self.send(frames, Frame::ToolInputDelta { id, delta })
-                    .await?;
+                self.send(
+                    frames,
+                    Frame::ToolInputDelta {
+                        tool_call_id: id,
+                        delta,
+                    },
+                )
+                .await?;
             }
             RoundEvent::ToolCall {
                 key,
@@ -180,8 +186,15 @@ impl RoundBuilder {
                     input: input.clone(),
                     provider,
                 });
-                self.send(frames, Frame::ToolInputAvailable { id, name, input })
-                    .await?;
+                self.send(
+                    frames,
+                    Frame::ToolInputAvailable {
+                        tool_call_id: id,
+                        name,
+                        input,
+                    },
+                )
+                .await?;
             }
             RoundEvent::Finished {
                 finish,
@@ -246,7 +259,7 @@ impl RoundBuilder {
         self.send(
             frames,
             Frame::ToolInputStart {
-                id: id.clone(),
+                tool_call_id: id.clone(),
                 name,
             },
         )

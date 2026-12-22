@@ -3,7 +3,7 @@
 //!
 //! A deployment implements the storage ports ([`store`]; `drawboy-postgres` ships them for
 //! Postgres, the `in-memory` feature ships single-process ones) and the [`Host`] trait (system
-//! prompt, per-turn tools, context document, lexicon). This crate owns the rest:
+//! prompt, per-turn tools, context document). This crate owns the rest:
 //!
 //! - **The turn lifecycle** ([`Assistant::start_turn`]): one turn per session across replicas
 //!   under a fenced, heartbeat-renewed lease; record-before-execute checkpoints; a single

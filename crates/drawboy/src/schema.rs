@@ -34,7 +34,7 @@ impl ArgumentSchema {
     }
 
     /// Normalize `input` and validate it. `Ok` is the input the tool will receive; `Err` is the
-    /// model-facing error value naming every violation.
+    /// error the model reads, naming every violation.
     pub(crate) fn check(&self, tool: &str, input: Value) -> Result<Value, Value> {
         let input = normalize(&self.schema, input);
         let violations: Vec<Value> = self
@@ -53,8 +53,8 @@ impl ArgumentSchema {
             Ok(input)
         } else {
             Err(json!({
-                "error": format!(
-                    "the arguments for '{tool}' do not match its input schema; fix them and call it again"
+                "message": format!(
+                    "the input of '{tool}' does not match its schema; correct it and call the tool again"
                 ),
                 "violations": violations,
             }))
@@ -257,7 +257,7 @@ mod tests {
                 json!({ "title": "", "count": "many", "extra": 1 }),
             )
             .unwrap_err();
-        assert!(error["error"].as_str().unwrap().contains("save_note"));
+        assert!(error["message"].as_str().unwrap().contains("save_note"));
         let paths: Vec<&str> = error["violations"]
             .as_array()
             .unwrap()

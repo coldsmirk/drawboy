@@ -22,7 +22,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::failure::FailureClass;
-use crate::frame::InteractionKind;
+use crate::interact::{Interaction, Verdict};
 use crate::usage::TokenUsage;
 
 /// The entry encoding written today. Bump it — keeping a decoder for every earlier value — when an
@@ -317,19 +317,23 @@ pub struct ToolResultEntry {
     /// after the tool is renamed or retired.
     #[serde(default)]
     pub mutating: bool,
-    /// The kind of the first card the call showed the user — an approval, or a question; `None`
-    /// for a call that asked nothing. Recorded so the restored view tells the calls the user
-    /// answered from those they never met, as the live one does.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asked: Option<InteractionKind>,
+    /// The cards the call showed the user, in the order it showed them, each with the answer it
+    /// got: the restored view tells the calls the user answered from those they never met, as the
+    /// live one does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interactions: Vec<Interaction>,
     pub outcome: ToolOutcome,
-    /// What the model reads back: the tool's own value, or drawboy's explanation for a call that
-    /// did not produce one.
+    /// What the model reads back: the tool's own value, or an `error` — the tool's, or drawboy's
+    /// for a call that did not run.
     pub output: Value,
-    /// What the user said instead of approving, verbatim ([`ToolOutcome::Denied`] alone; `output`
-    /// carries it to the model).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub words: Option<String>,
+    /// What a view is given in the place of the output or the error, where the tool gave one. A
+    /// `null` is given too: it shows the reader nothing.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::json::present"
+    )]
+    pub display: Option<Value>,
     /// Host data parts the tool emitted while it ran, in emission order — display only, never
     /// sent to the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -337,18 +341,29 @@ pub struct ToolResultEntry {
 }
 
 impl ToolResultEntry {
-    /// A call's result with nothing asked, said, or emitted beside it.
+    /// A call's result with nothing asked, shown, or emitted beside it.
     pub fn new(call: &ToolCallBlock, mutating: bool, outcome: ToolOutcome, output: Value) -> Self {
         Self {
             call_id: call.call_id.clone(),
             name: call.name.clone(),
             mutating,
-            asked: None,
+            interactions: Vec::new(),
             outcome,
             output,
-            words: None,
+            display: None,
             data: Vec::new(),
         }
+    }
+
+    /// What the user said in declining the call, where they said anything.
+    pub fn denial_reason(&self) -> Option<&str> {
+        self.interactions.iter().rev().find_map(|card| match card {
+            Interaction::Approval {
+                answer: Some(Verdict::Denied { reason }),
+                ..
+            } => reason.as_deref(),
+            _ => None,
+        })
     }
 }
 
@@ -356,14 +371,14 @@ impl ToolResultEntry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolOutcome {
-    /// The tool ran; its output carries no top-level `error` key.
+    /// The tool ran and gave its output.
     Succeeded,
-    /// The tool ran and returned an error value — or its arguments were refused before it could.
+    /// The tool ran and failed — or its input was refused before it could.
     Failed,
     /// The user denied the approval card; the tool never ran.
     Denied,
-    /// The tool began running and its end was never observed: its side effect may or may not have
-    /// happened. The intent checkpoint's verdict, and the verdict of a call cut off mid-execution.
+    /// The call may have taken effect: its end was never observed — the intent checkpoint's verdict,
+    /// and that of a call cut off mid-execution — or its tool says so ([`crate::ToolError::unknown`]).
     Unknown,
     /// The tool never ran — the turn ended first.
     NotExecuted,
@@ -497,19 +512,16 @@ pub fn decode_entries(
 /// The longest session title, in characters.
 const TITLE_CHARS: usize = 30;
 
-/// A session title from a first user message: its first line where it is short enough for a list
-/// — a longer one cut short with an ellipsis, so a list never shows a clipped line as whole — or
-/// the lexicon's default when there is nothing to take (blank, or image-only).
-pub fn derive_title(text: &str, lexicon: &crate::lexicon::Lexicon) -> String {
-    let line = text.lines().next().unwrap_or_default().trim();
-    if line.is_empty() {
-        return lexicon.default_session_title.clone();
-    }
+/// A session title from a first user message: its first line that says something where it is short
+/// enough for a list — a longer one cut short with an ellipsis, so a list never shows a clipped line
+/// as whole. `None` where the message says nothing (blank, or an image alone).
+pub fn derive_title(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     if line.chars().count() <= TITLE_CHARS {
-        return line.to_owned();
+        return Some(line.to_owned());
     }
     let kept: String = line.chars().take(TITLE_CHARS - 1).collect();
-    format!("{}…", kept.trim_end())
+    Some(format!("{}…", kept.trim_end()))
 }
 
 /// Mint a tool call id: `call_` plus 32 hex digits — 37 characters of `[A-Za-z0-9_]`, inside every
@@ -580,10 +592,10 @@ mod tests {
                 call_id: "call_1".into(),
                 name: "list_notes".into(),
                 mutating: false,
-                asked: None,
+                interactions: vec![],
                 outcome: ToolOutcome::Succeeded,
                 output: json!({"notes": []}),
-                words: None,
+                display: None,
                 data: vec![DataPart {
                     data_type: "sources".into(),
                     payload: json!([]),
@@ -691,29 +703,39 @@ mod tests {
     }
 
     #[test]
-    fn a_result_records_what_the_call_asked_and_the_words_it_was_declined_with() {
-        let entry = Entry::ToolResult(ToolResultEntry {
+    fn a_result_records_its_cards_and_what_its_view_is_given() {
+        let denied = Interaction::approval("i1", json!({"title": "Hello"})).answered(
+            crate::InteractionAnswer::Approval(Verdict::Denied {
+                reason: Some("三天".into()),
+            }),
+        );
+        let mut result = ToolResultEntry {
             call_id: "call_1".into(),
             name: "save_note".into(),
             mutating: true,
-            asked: Some(InteractionKind::Approval),
+            interactions: vec![denied],
             outcome: ToolOutcome::Denied,
-            output: json!({"error": "declined", "user_said": "三天"}),
-            words: Some("三天".into()),
+            output: json!({"error": "declined", "reason": "三天"}),
+            display: None,
             data: vec![],
-        });
-        let stored = entry.encode();
-        assert_eq!(Entry::decode(&stored, 0).unwrap(), entry);
-        let value: Value = serde_json::from_str(&stored.body).unwrap();
-        assert_eq!(value["outcome"], "denied");
-        assert_eq!(value["asked"], "approval");
-        assert_eq!(value["words"], "三天");
-        // A result recorded before either was kept reads without them.
-        let Entry::ToolResult(old) = Entry::decode(
+        };
+        assert_eq!(result.denial_reason(), Some("三天"));
+        // *Not given* and `null` are two things, in storage as on the wire.
+        for display in [None, Some(Value::Null), Some(json!(3))] {
+            result.display = display;
+            let entry = Entry::ToolResult(result.clone());
+            assert_eq!(Entry::decode(&entry.encode(), 0).unwrap(), entry);
+        }
+    }
+
+    #[test]
+    fn a_result_recorded_by_an_earlier_version_reads() {
+        let Entry::ToolResult(result) = Entry::decode(
             &StoredEntry {
                 format: 2,
                 body: json!({"kind": "tool_result", "call_id": "call_1", "name": "save_note",
-                             "mutating": true, "outcome": "denied", "output": {}})
+                             "mutating": true, "asked": "approval", "outcome": "denied",
+                             "output": {"error": "declined"}, "words": "三天"})
                 .to_string(),
             },
             0,
@@ -721,7 +743,8 @@ mod tests {
         .unwrap() else {
             panic!("a tool result");
         };
-        assert_eq!((old.asked, old.words), (None, None));
+        assert_eq!(result.outcome, ToolOutcome::Denied);
+        assert_eq!((result.interactions, result.display), (vec![], None));
     }
 
     #[test]
@@ -763,15 +786,17 @@ mod tests {
     }
 
     #[test]
-    fn titles_come_from_the_first_line() {
-        let lexicon = crate::lexicon::Lexicon::default();
-        assert_eq!(derive_title("  整理笔记\n第二行", &lexicon), "整理笔记");
-        let clipped = derive_title(&"很".repeat(40), &lexicon);
+    fn titles_come_from_the_first_line_that_says_something() {
+        assert_eq!(
+            derive_title("  \n 整理笔记\n第二行").as_deref(),
+            Some("整理笔记")
+        );
+        let clipped = derive_title(&"很".repeat(40)).unwrap();
         assert_eq!(clipped.chars().count(), 30);
         assert!(clipped.ends_with('…'));
         // A line that fits keeps every character and no ellipsis.
-        assert_eq!(derive_title(&"很".repeat(30), &lexicon), "很".repeat(30));
-        assert_eq!(derive_title("   ", &lexicon), lexicon.default_session_title);
+        assert_eq!(derive_title(&"很".repeat(30)), Some("很".repeat(30)));
+        assert_eq!(derive_title(" \n  "), None);
     }
 
     #[test]

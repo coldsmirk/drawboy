@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 
 use drawboy::{
     AssistantConfig, AssistantContent, CompactionMode, Entry, FoldRecord, Frame, FrameSink,
-    History, InteractionAnswer, InteractionBroker, InteractionKind, Lexicon, NoJournal,
-    SharedHttpClient, SummaryDirectives, TokenUsage, ToolOutcome, ToolSet, Transport, TurnCancel,
-    TurnChannels, TurnEnd, TurnOutcome, TurnPolicy, TurnRequest, UserContent, UserEntry, Verdict,
-    compact, run_turn,
+    History, Interaction, InteractionAnswer, InteractionBroker, NoJournal, SharedHttpClient,
+    SummaryDirectives, TokenUsage, ToolOutcome, ToolSet, Transport, TurnCancel, TurnChannels,
+    TurnEnd, TurnOutcome, TurnPolicy, TurnRequest, UserContent, UserEntry, Verdict, compact,
+    run_turn,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -47,9 +47,9 @@ impl CardAnswer {
     fn verdict(self) -> Verdict {
         match self {
             CardAnswer::Approve => Verdict::Approved,
-            CardAnswer::Decline => Verdict::Denied { words: None },
-            CardAnswer::Say(words) => Verdict::Denied {
-                words: Some(words.to_owned()),
+            CardAnswer::Decline => Verdict::Denied { reason: None },
+            CardAnswer::Say(reason) => Verdict::Denied {
+                reason: Some(reason.to_owned()),
             },
         }
     }
@@ -349,7 +349,6 @@ impl Evaluator {
             active_groups: Vec::new(),
             policy: TurnPolicy::default(),
             directives: SummaryDirectives::default(),
-            lexicon: Lexicon::default(),
         };
         let channels = TurnChannels {
             frames: FrameSink::new(sender, Duration::from_secs(30)),
@@ -362,8 +361,7 @@ impl Evaluator {
         let mut cards = 0;
         while let Some(frame) = receiver.recv().await {
             if let Frame::InteractionRequest {
-                id,
-                kind: InteractionKind::Approval,
+                interaction: Interaction::Approval { id, .. },
                 ..
             } = &frame
             {

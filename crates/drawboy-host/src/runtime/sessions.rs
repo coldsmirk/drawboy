@@ -10,7 +10,6 @@ use drawboy::{
 use tracing::Instrument as _;
 use uuid::Uuid;
 
-use crate::host::HostContext;
 use crate::principal::Principal;
 use crate::providers::{Unchosen, choice_id};
 use crate::runtime::Inner;
@@ -37,7 +36,8 @@ pub struct ContextGauge {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionView {
     pub id: String,
-    pub title: String,
+    /// `None` where the first message gave none.
+    pub title: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// The transcript's length — where the next turn starts.
@@ -75,7 +75,6 @@ pub enum SessionError {
 pub(crate) async fn read(
     inner: &Arc<Inner>,
     principal: &Principal,
-    host_context: &HostContext,
     session_id: &str,
     since: u32,
 ) -> Result<SessionView, SessionError> {
@@ -121,7 +120,7 @@ pub(crate) async fn read(
     let meta = read.meta;
     Ok(SessionView {
         model,
-        messages: derive_ui_messages(&entries, since, &folds, &inner.host.lexicon(host_context)),
+        messages: derive_ui_messages(&entries, since, &folds),
         context: ContextGauge {
             occupancy: meta.occupancy,
             window,
@@ -367,12 +366,16 @@ pub enum AnswerError {
     /// No card with this id waits (answered already, or its turn ended).
     #[error("no such pending interaction")]
     Stale,
-    #[error("the answer is for the other kind of card")]
-    KindMismatch,
+    /// It is no answer to this card, for the reason given: the card waits on.
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+/// The bytes an answer takes as it travels.
+fn answer_len(answer: &InteractionAnswer) -> usize {
+    serde_json::to_string(answer).map_or(0, |body| body.len())
 }
 
 pub(crate) async fn answer(
@@ -390,7 +393,7 @@ pub(crate) async fn answer(
             "the interaction id is malformed".to_owned(),
         ));
     }
-    if answer.to_value().to_string().len() > inner.limits.max_answer_bytes {
+    if answer_len(&answer) > inner.limits.max_answer_bytes {
         return Err(AnswerError::Invalid(format!(
             "the answer exceeds {} bytes",
             inner.limits.max_answer_bytes
@@ -401,21 +404,19 @@ pub(crate) async fn answer(
         .meta(principal, session_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    // The card the running turn journaled is the verdict on every replica alike — the one the
-    // answer lands on may not be the one holding it.
+    // The card the running turn journaled judges the answer on every replica alike — the one it
+    // lands on may not be the one holding the card.
     let parked = meta
         .parked
-        .filter(|parked| meta.turn_active && parked.id == interaction_id)
+        .filter(|parked| meta.turn_active && parked.id() == interaction_id)
         .ok_or(AnswerError::Stale)?;
-    if parked.kind != answer.kind() {
-        return Err(AnswerError::KindMismatch);
-    }
+    parked.check_answer(&answer).map_err(AnswerError::Invalid)?;
     match inner
         .broker
         .resolve(session_id, interaction_id, answer.clone())
     {
         Resolution::Delivered => Ok(AnswerOutcome::Delivered),
-        Resolution::KindMismatch => Err(AnswerError::KindMismatch),
+        Resolution::Refused(problem) => Err(AnswerError::Invalid(problem)),
         Resolution::NotHere => {
             let relayed = RelayedAnswer {
                 session_id: session_id.to_owned(),

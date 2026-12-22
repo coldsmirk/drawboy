@@ -12,15 +12,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use drawboy::mock::{finish_chunk_with_usage, sse, start_mock, text_chunk, tool_call_parts};
 use drawboy::{
-    Frame, InteractionAnswer, RequestPurpose, TokenUsage, Tool, ToolContext, ToolEffect, ToolSet,
-    Verdict, async_trait,
+    Frame, InteractionAnswer, RequestPurpose, TokenUsage, Tool, ToolContext, ToolEffect, ToolError,
+    ToolOutput, ToolSet, Verdict, async_trait,
 };
 use drawboy_host::store::{
     KeyUpdate, OfferedModel, ProviderStore, ProviderUpdate, StoreError, UsageRecord, UsageRecorder,
 };
 use drawboy_host::{
-    AnswerOutcome, Assistant, ChatRequest, Host, HostContext, MemoryTools, Principal, TurnContext,
-    conformance,
+    AnswerOutcome, Assistant, ChatRequest, Host, MemoryTools, Principal, TurnContext, conformance,
 };
 use drawboy_postgres::{
     PgPool, PostgresMemoryStore, PostgresProviderStore, PostgresRelay, PostgresSessionStore,
@@ -94,7 +93,7 @@ async fn migrations_apply_once_and_refuse_a_changed_history() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(applied, 3);
+    assert_eq!(applied, 4);
     sqlx::query("UPDATE drawboy_schema_migrations SET checksum = 'tampered' WHERE version = 1")
         .execute(&pool)
         .await
@@ -266,9 +265,9 @@ impl Tool for SaveNote {
         ToolEffect::Mutating
     }
 
-    async fn call(&self, _input: Value, _context: &ToolContext) -> Value {
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        json!({ "saved": true })
+        Ok(json!({ "saved": true }).into())
     }
 }
 
@@ -332,12 +331,12 @@ async fn an_answer_reaches_a_card_parked_on_another_replica() {
         if let Frame::TurnStart { session_id: id, .. } = &frame {
             session_id = id.clone();
         }
-        if let Frame::InteractionRequest { id, .. } = &frame {
+        if let Frame::InteractionRequest { interaction, .. } = &frame {
             let outcome = other
                 .answer(
                     &alice,
                     &session_id,
-                    id,
+                    interaction.id(),
                     InteractionAnswer::Approval(Verdict::Approved),
                 )
                 .await
@@ -353,10 +352,7 @@ async fn an_answer_reaches_a_card_parked_on_another_replica() {
         })
     );
     assert_eq!(saves.load(Ordering::SeqCst), 1);
-    let view = other
-        .session(&alice, &HostContext::default(), &session_id, 0)
-        .await
-        .unwrap();
+    let view = other.session(&alice, &session_id, 0).await.unwrap();
     assert!(!view.turn_active);
     assert_eq!(view.length, 4);
     let (recorded,): (i64,) = sqlx::query_as("SELECT count(*) FROM drawboy_usage")
