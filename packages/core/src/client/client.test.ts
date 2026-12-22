@@ -278,6 +278,27 @@ describe("the host", () => {
     expect(found).toEqual([[7, preview], ["output_available", "output_available"]]);
   });
 
+  it("may take over an error the state holds, and leave another to whoever draws it", async () => {
+    const held: unknown[] = [];
+    let code = "quota_spent";
+    const { client } = clientOf(() => refusal(429, code), {
+      onError: error => {
+        held.push(client.getState().error === error);
+
+        if ((error.cause as TransportError).code === "quota_spent") {
+          client.clearError();
+        }
+      }
+    });
+
+    await client.send("hello");
+    expect(client.getState().error).toBeNull();
+    code = "closed";
+    await client.send("hello");
+    expect(client.getState().error).toMatchObject({ code: "send_rejected", cause: { code: "closed" } });
+    expect(held).toEqual([true, true]);
+  });
+
   it("is warned once of a server that speaks another protocol", async () => {
     const { client, codes } = clientOf(() => sse(recordedTurn.frames, { [PROTOCOL_HEADER]: "4" }));
 

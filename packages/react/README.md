@@ -131,7 +131,7 @@ beside a page that stays in use. What the panel draws can be replaced:
 | `suggestions`, `emptyState` | for a conversation not begun |
 | `messageActions` | under each settled reply, in place of its copy button |
 | `placeholder`, `textareaProps` | the composer's box; a key your `onKeyDown` takes is not the composer's |
-| `showErrors` | `false` for a host that tells of errors itself (the client's `onError`) |
+| `showErrors` | `false` for a host that tells of every error itself (the client's `onError`); one that takes over some clears those there, `client.clearError()` |
 | `classNames` | the panel's own parts; `Composer` and `Conversation` take theirs |
 
 It is composed of what is exported beside it, and a surface of your own may be too: `Conversation`,

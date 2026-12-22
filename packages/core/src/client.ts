@@ -36,7 +36,9 @@ export interface AssistantClientAdapters {
    */
   onSessionChanged?: (id: string) => void;
   /**
-   * Every error the state's `error` takes, for a host that tells of them its own way.
+   * Every error the state's `error` takes, which holds it by then. A host that tells of errors its own
+   * way may take one over here, `client.clearError()`, and leave the rest to what draws
+   * `state.error`.
    */
   onError?: (error: AssistantError) => void;
   /**

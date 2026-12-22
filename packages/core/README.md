@@ -80,7 +80,7 @@ to the draft.
 
 | adapter | told of |
 | --- | --- |
-| `onError` | every error `state.error` takes, by its `code`, with its `cause` |
+| `onError` | every error `state.error` takes, by its `code`, with its `cause`. The state holds it by then: `client.clearError()` takes it over, and the rest are left to what draws them |
 | `onUnauthorized` | every `401`; the client raises no error of its own for it |
 | `onSessionChanged` | a stored conversation that changed: a turn of it ended, its context was folded, it was deleted |
 | `onToolResult` | every call that ends, once: where a host refreshes what the call touched |
