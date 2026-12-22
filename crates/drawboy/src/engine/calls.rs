@@ -62,6 +62,70 @@ enum Execution {
     Stopped(InterruptReason),
 }
 
+impl Execution {
+    /// How the call settled: its outcome, what the model reads of it, and why the turn stops after
+    /// it — where it does.
+    fn settled(self, mutating: bool) -> (ToolOutcome, Value, Option<InterruptReason>) {
+        match self {
+            Self::Done(output) if output.get("error").is_some() => {
+                (ToolOutcome::Failed, output, None)
+            }
+            Self::Done(output) => (ToolOutcome::Succeeded, output, None),
+            // A crash ends the call, not the turn: the model reads what became of it.
+            Self::Crashed if mutating => (
+                ToolOutcome::Unknown,
+                json!({ "error": MUTATION_CRASHED }),
+                None,
+            ),
+            Self::Crashed => (ToolOutcome::Failed, json!({ "error": READ_CRASHED }), None),
+            Self::TimedOut if mutating => (
+                ToolOutcome::Unknown,
+                json!({ "error": OUTCOME_UNKNOWN }),
+                Some(InterruptReason::ToolTimeout),
+            ),
+            Self::TimedOut => (
+                ToolOutcome::Failed,
+                json!({ "error": READ_TIMED_OUT }),
+                None,
+            ),
+            // Only a read-only call is ever stopped mid-run: it changed nothing.
+            Self::Stopped(reason) => (
+                ToolOutcome::NotExecuted,
+                json!({ "error": NOT_EXECUTED }),
+                Some(reason),
+            ),
+        }
+    }
+}
+
+/// Whether a call whose arguments hold may run.
+enum Clearance {
+    Run,
+    /// The user declined it, with what they said instead, if anything.
+    Denied {
+        words: Option<String>,
+    },
+    /// The turn must stop before it runs.
+    Stop(InterruptReason),
+}
+
+/// The call's arguments as its tool takes them, or what the model reads of why they are refused:
+/// the schema's verdict, then the tool's own on what a schema cannot judge — before the user is
+/// asked to approve a call that would be refused anyway.
+fn judged_arguments(tool: &RegisteredTool, call: &ToolCallBlock) -> Result<Value, Value> {
+    let input = match &call.input {
+        Value::Null => json!({}),
+        input => input.clone(),
+    };
+    let input = tool
+        .schema
+        .check(&call.name, tool.tool.prepare_arguments(input))?;
+    match tool.tool.check_arguments(&input) {
+        Ok(()) => Ok(input),
+        Err(refusal) => Err(json!({ "error": refusal })),
+    }
+}
+
 impl Turn {
     /// Run the round's calls. `Err` is the reason the turn must stop; every call has a result
     /// either way.
@@ -117,111 +181,35 @@ impl Turn {
         };
         let mutating = tool.tool.effect() == ToolEffect::Mutating;
         let requires_approval = tool.requires_approval;
-
-        let input = match &call.input {
-            Value::Null => json!({}),
-            input => input.clone(),
-        };
-        let input = tool.tool.prepare_arguments(input);
-        let input = match tool.schema.check(&call.name, input) {
+        let input = match judged_arguments(tool, call) {
             Ok(input) => input,
-            Err(violations) => {
+            Err(refusal) => {
                 self.record(ToolResultEntry::new(
                     call,
                     mutating,
                     ToolOutcome::Failed,
-                    violations,
+                    refusal,
                 ))
                 .await;
                 return self.after_result().await;
             }
         };
-        // The tool's own verdict on arguments the schema cannot judge — before the user is asked
-        // to approve a call that would be refused anyway.
-        if let Err(refusal) = tool.tool.check_arguments(&input) {
-            self.record(ToolResultEntry::new(
-                call,
-                mutating,
-                ToolOutcome::Failed,
-                json!({ "error": refusal }),
-            ))
-            .await;
-            return self.after_result().await;
-        }
 
         let parks = CallParks::default();
-        if requires_approval {
-            let answer = park(
-                ParkSite {
-                    broker: &self.broker,
-                    journal: &*self.journal,
-                    frames: &self.frames,
-                    cancel: &self.cancel,
-                    parks: &parks,
-                    session_id: &self.session_id,
-                    tool_call_id: &call.call_id,
-                },
-                InteractionKind::Approval,
-                &call.name,
-                input.clone(),
-            )
+        let cleared = self
+            .clear_to_run(call, &input, mutating, requires_approval, &parks)
             .await;
-            match answer {
-                Ok(InteractionAnswer::Approval(Verdict::Approved)) => {}
-                Ok(InteractionAnswer::Approval(Verdict::Denied { words })) => {
-                    let output = match &words {
-                        None => json!({ "error": DENIED }),
-                        Some(words) => json!({ "error": DENIED_WITH_WORDS, "user_said": words }),
-                    };
-                    self.record(ToolResultEntry {
-                        asked: parks.asked(),
-                        words,
-                        ..ToolResultEntry::new(call, mutating, ToolOutcome::Denied, output)
-                    })
-                    .await;
-                    return self.after_result().await;
-                }
-                Ok(InteractionAnswer::Question { .. }) => {
-                    unreachable!("the broker delivers only answers of the parked kind")
-                }
-                Err(error) => {
-                    self.record_stopped(call, &parks).await;
-                    return Err(match error {
-                        InteractionError::ClientGone => InterruptReason::ClientGone,
-                        InteractionError::TurnEnded(reason) => reason,
-                    });
-                }
+        match cleared {
+            Clearance::Run => {}
+            Clearance::Denied { words } => {
+                self.record_denied(call, mutating, &parks, words).await;
+                return self.after_result().await;
             }
-            // The approval may have arrived long after the lease lapsed: the tool must not run
-            // under a successor's claim. Re-arming (not merely reading) the lease closes that
-            // window for the whole execution.
-            if let Some(reason) = self.journal.renew_lease().await.refusal() {
+            // Nothing has happened yet.
+            Clearance::Stop(reason) => {
                 self.record_stopped(call, &parks).await;
                 return Err(reason);
             }
-        }
-
-        if mutating {
-            let intent = Entry::ToolResult(ToolResultEntry {
-                asked: parks.asked(),
-                ..ToolResultEntry::new(
-                    call,
-                    true,
-                    ToolOutcome::Unknown,
-                    json!({ "error": OUTCOME_UNKNOWN }),
-                )
-            });
-            if let Some(reason) = self.checkpoint(Some(intent)).await {
-                self.record_stopped(call, &parks).await;
-                return Err(reason);
-            }
-        }
-
-        // A cancel that arrived while the call waited — for its approval, or carried in by the
-        // lease writes above — stops it before it runs: nothing has happened yet.
-        if let Some(reason) = self.stop_reason() {
-            self.record_stopped(call, &parks).await;
-            return Err(reason);
         }
 
         let context = ToolContext::new(
@@ -238,36 +226,7 @@ impl Turn {
             let tool = self.lookup(&call.name).expect("resolved above");
             self.execute(tool, input, &context, &parks, mutating).await
         };
-        // How the call settled, and why the turn stops after it — where it does.
-        let (outcome, output, stop) = match execution {
-            Execution::Done(output) if output.get("error").is_some() => {
-                (ToolOutcome::Failed, output, None)
-            }
-            Execution::Done(output) => (ToolOutcome::Succeeded, output, None),
-            // A crash ends the call, not the turn: the model reads what became of it.
-            Execution::Crashed if mutating => (
-                ToolOutcome::Unknown,
-                json!({ "error": MUTATION_CRASHED }),
-                None,
-            ),
-            Execution::Crashed => (ToolOutcome::Failed, json!({ "error": READ_CRASHED }), None),
-            Execution::TimedOut if mutating => (
-                ToolOutcome::Unknown,
-                json!({ "error": OUTCOME_UNKNOWN }),
-                Some(InterruptReason::ToolTimeout),
-            ),
-            Execution::TimedOut => (
-                ToolOutcome::Failed,
-                json!({ "error": READ_TIMED_OUT }),
-                None,
-            ),
-            // Only a read-only call is ever stopped mid-run: it changed nothing.
-            Execution::Stopped(reason) => (
-                ToolOutcome::NotExecuted,
-                json!({ "error": NOT_EXECUTED }),
-                Some(reason),
-            ),
-        };
+        let (outcome, output, stop) = execution.settled(mutating);
         self.record(ToolResultEntry {
             asked: parks.asked(),
             data: context.take_data(),
@@ -278,6 +237,111 @@ impl Turn {
             Some(reason) => Err(reason),
             None => self.after_result().await,
         }
+    }
+
+    /// What stands between a call's arguments and its run: the user's approval, where the tool asks
+    /// for one, and the durable record that a state-changing call is about to begin.
+    async fn clear_to_run(
+        &self,
+        call: &ToolCallBlock,
+        input: &Value,
+        mutating: bool,
+        requires_approval: bool,
+        parks: &CallParks,
+    ) -> Clearance {
+        if requires_approval {
+            match self.approval(call, input, parks).await {
+                Clearance::Run => {}
+                other => return other,
+            }
+        }
+        if mutating && let Some(reason) = self.record_intent(call, parks).await {
+            return Clearance::Stop(reason);
+        }
+        // A cancel that arrived while the call waited — for its approval, or carried in by the
+        // lease writes above — stops it before it runs.
+        match self.stop_reason() {
+            Some(reason) => Clearance::Stop(reason),
+            None => Clearance::Run,
+        }
+    }
+
+    /// Park for the user's approval, and re-arm the lease once it is given.
+    async fn approval(&self, call: &ToolCallBlock, input: &Value, parks: &CallParks) -> Clearance {
+        let answer = park(
+            ParkSite {
+                broker: &self.broker,
+                journal: &*self.journal,
+                frames: &self.frames,
+                cancel: &self.cancel,
+                parks,
+                session_id: &self.session_id,
+                tool_call_id: &call.call_id,
+            },
+            InteractionKind::Approval,
+            &call.name,
+            input.clone(),
+        )
+        .await;
+        match answer {
+            Ok(InteractionAnswer::Approval(Verdict::Approved)) => {}
+            Ok(InteractionAnswer::Approval(Verdict::Denied { words })) => {
+                return Clearance::Denied { words };
+            }
+            Ok(InteractionAnswer::Question { .. }) => {
+                unreachable!("the broker delivers only answers of the parked kind")
+            }
+            Err(InteractionError::ClientGone) => {
+                return Clearance::Stop(InterruptReason::ClientGone);
+            }
+            Err(InteractionError::TurnEnded(reason)) => return Clearance::Stop(reason),
+        }
+        // The approval may have arrived long after the lease lapsed: the tool must not run under a
+        // successor's claim. Re-arming (not merely reading) the lease closes that window for the
+        // whole execution.
+        match self.journal.renew_lease().await.refusal() {
+            Some(reason) => Clearance::Stop(reason),
+            None => Clearance::Run,
+        }
+    }
+
+    /// Record durably that a state-changing call is about to begin, its end unknown until its result
+    /// says otherwise. `Some` is why it could not be, and the turn must stop.
+    async fn record_intent(
+        &self,
+        call: &ToolCallBlock,
+        parks: &CallParks,
+    ) -> Option<InterruptReason> {
+        let intent = ToolResultEntry {
+            asked: parks.asked(),
+            ..ToolResultEntry::new(
+                call,
+                true,
+                ToolOutcome::Unknown,
+                json!({ "error": OUTCOME_UNKNOWN }),
+            )
+        };
+        self.checkpoint(Some(Entry::ToolResult(intent))).await
+    }
+
+    /// Record a call the user declined, with what they said instead.
+    async fn record_denied(
+        &mut self,
+        call: &ToolCallBlock,
+        mutating: bool,
+        parks: &CallParks,
+        words: Option<String>,
+    ) {
+        let output = match &words {
+            None => json!({ "error": DENIED }),
+            Some(words) => json!({ "error": DENIED_WITH_WORDS, "user_said": words }),
+        };
+        self.record(ToolResultEntry {
+            asked: parks.asked(),
+            words,
+            ..ToolResultEntry::new(call, mutating, ToolOutcome::Denied, output)
+        })
+        .await;
     }
 
     /// Run the tool within its budget — time parked on the user excluded. A state-changing tool
