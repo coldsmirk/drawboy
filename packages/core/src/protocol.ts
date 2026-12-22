@@ -199,6 +199,31 @@ export type NoticeCode
 export type ClientNoticeCode = "outcome_unknown";
 
 /**
+ * Drawboy's own refusals of a request (PROTOCOL.md §7.1). A host's refusal carries a code of the
+ * host's, none of these.
+ */
+export type RefusalCode
+  = | "invalid_request"
+    | "unsupported_media_type"
+    | "payload_too_large"
+    | "unauthenticated"
+    | "not_found"
+    | "session_busy"
+    | "stale_interaction"
+    | "model_unavailable"
+    | "cancelled"
+    | "memory_full"
+    | "config_conflict"
+    | "not_configured"
+    | "invalid_tools"
+    | "host_unavailable"
+    | "shutting_down"
+    | "storage_unavailable"
+    | "storage_error"
+    | "unreadable_session"
+    | "internal";
+
+/**
  * One display message — the shape both the reducer and the server produce.
  */
 export type UiMessage
@@ -455,7 +480,7 @@ export interface ModelProfile {
  * One kind of provider this build speaks.
  */
 export interface ProviderKindInfo {
-  id: string;
+  kind: string;
   label: string;
   /**
    * Empty for a kind whose operator names the model (an OpenAI-compatible server).
@@ -478,8 +503,8 @@ export interface ProviderKindInfo {
 }
 
 /**
- * One provider an operator set up, by an id of its own; `kind` is what it speaks (a
- * {@link ProviderKindInfo} id), and never changes. The key never leaves the server.
+ * One provider an operator set up, by an id of its own; `kind` is what it speaks (one of
+ * {@link ProviderKindInfo}), and never changes. The key never leaves the server.
  */
 export interface ProviderConfig {
   id: string;
@@ -548,12 +573,12 @@ export interface OfferDraft {
 /**
  * `PUT /config/providers/{id}` (admin): one provider's whole configuration — a save replaces it,
  * and an absent field takes its default (`vision` false, no window or effort override, the kind's
- * model and endpoint). The key is the exception, since it is never read back: `api_key` absent =
+ * label, model and endpoint). The key is the exception, since it is never read back: `api_key` absent =
  * the stored key (for the stored endpoint only), `""` = none.
  */
 export interface ProviderDraft {
   kind: string;
-  label: string;
+  label?: string;
   api_key?: string;
   model?: string;
   base_url?: string;

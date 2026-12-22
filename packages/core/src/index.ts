@@ -71,6 +71,7 @@ export type {
   QuestionOption,
   Rates,
   ReasoningEffort,
+  RefusalCode,
   ResolvedModel,
   Retry,
   SessionContext,

@@ -380,7 +380,7 @@ struct ProviderConfigBody {
     /// The key itself never leaves the server.
     has_api_key: bool,
     /// What the configuration still lacks before it can run (`api_key`, `endpoint`, `model`);
-    /// absent when it can.
+    /// `null` when it can.
     missing: Option<&'static str>,
     /// What the configuration resolves to.
     profile: ModelProfile,

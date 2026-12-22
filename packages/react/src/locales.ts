@@ -10,6 +10,7 @@ import type {
   FailureClass,
   Interaction,
   NoticeCode,
+  RefusalCode,
   ToolState,
   TurnErrorCode
 } from "@coldsmirk/drawboy-core";
@@ -239,10 +240,9 @@ export interface AssistantLocale {
   errors: Record<AssistantErrorCode, string>;
   /**
    * Drawboy's own refusals by their code, beneath the error, in place of the server's message
-   * (English). A code left out — a host's own, or one whose message carries the specifics, as
-   * `invalid_request` — shows the message it came with.
+   * (English, and for whoever diagnoses). A host's own refusal shows the message it came with.
    */
-  serverErrors: Partial<Record<string, string>>;
+  serverErrors: Record<RefusalCode, string>;
   /**
    * Drawboy's own tools (ask_question, load_tool_group, remember, forget_memory) where the
    * host's `tools` registry has no label for the name: the act, what a call is doing, and what it
@@ -436,6 +436,13 @@ export const en: AssistantLocale = {
     memory_full: "Memory is full: retire some entries, or raise the cap.",
     unauthenticated: "You are not signed in, or the sign-in expired.",
     payload_too_large: "The request is too large.",
+    invalid_request: "The server could not make sense of the request.",
+    unsupported_media_type: "The server does not read a request in this form.",
+    not_found: "It does not exist, or no longer does.",
+    cancelled: "The reply was stopped before it began.",
+    config_conflict: "The configuration was changed meanwhile; look at it again.",
+    invalid_tools: "The assistant's tools are set up wrongly.",
+    host_unavailable: "The application could not decide on the request; try again shortly.",
     internal: "The server failed unexpectedly."
   },
   builtinTools: {
@@ -643,6 +650,13 @@ export const zhCN: AssistantLocale = {
     memory_full: "记忆已满，请停用或删除部分条目，或提高上限。",
     unauthenticated: "尚未登录，或登录已过期。",
     payload_too_large: "请求内容过大。",
+    invalid_request: "服务端无法理解本次请求。",
+    unsupported_media_type: "服务端不接受此种格式的请求。",
+    not_found: "所请求的内容不存在，或已被删除。",
+    cancelled: "回复在开始前已被停止。",
+    config_conflict: "配置已被他人更改，请重新查看。",
+    invalid_tools: "助手的工具配置有误。",
+    host_unavailable: "应用暂时无法处理本次请求，请稍后再试。",
     internal: "服务端发生意外错误。"
   },
   builtinTools: {
