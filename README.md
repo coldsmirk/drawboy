@@ -102,15 +102,20 @@ impl Host for MyHost {
         }
         // RenameFile declares that it changes something, so each call of it asks the user first.
         let tools = ToolSet::new().tool(ListFiles).tool(RenameFile);
-        Ok(TurnSetup::new("You help people keep their files in order.").tools(tools))
+        Ok(TurnSetup::new("You help people keep their files in order.").with_tools(tools))
     }
 }
 ```
 
+What a host writes is tested by itself, with no server and no model: a tool is called with a
+`ToolContext::detached`, `prepare` is asked with a `TurnContext::new`, and what it set up is read back,
+which calls ask among it. [`examples/minimal-host`](examples/minimal-host/src/main.rs) ends with the
+three.
+
 Whoever reads a conversation reads all of it: every tool's arguments and answers and the model's
 reasoning reach their browser, whatever the page draws. So the person a turn acts for must be
 trusted with everything its tools read. A tool may give its view something else than the model reads
-(`ToolOutput::display`): that keeps one answer from the reader, not the rest.
+(`ToolOutput::with_display`): that keeps one answer from the reader, not the rest.
 
 ```tsx
 const client = createAssistantClient({ transport: (path, init) => fetch(`/assistant${path}`, …) });

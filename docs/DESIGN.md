@@ -217,8 +217,8 @@ pub trait Host: Send + Sync + 'static {
     fn observe(&self, turn: &TurnContext, frame: &Frame) {}
 }
 
-TurnSetup::new(system_prompt).tools(set).context_document(text)
-    .turn_policy(policy).summary_directives(directives)
+TurnSetup::new(system_prompt).with_tools(set).with_context_document(text)
+    .with_turn_policy(policy).with_summary_directives(directives)
 ```
 
 **One hook decides a turn.** `prepare` is asked once the session is held and before anything is
@@ -248,6 +248,11 @@ gives a call its id, its data sink, its questions, and word that the turn must s
 
 **Whether a call asks is one policy of the turn's set**, judged with the input the call would run
 with; the default is by effect, so a host that lets a change run unasked says so.
+
+**What a host writes, it can test by itself**, with no server and no model: a tool is called with a
+`ToolContext::detached`, which has no turn behind it; `prepare` is asked with a `TurnContext` made by
+hand, and its `TurnSetup` read; `ToolSet::iter` gives the tools of a turn, and `ToolSet::approval_for`
+says whether a call asks — by the function the engine judges with, so a test holds what a turn does.
 
 A turn runs in the tracing span `start_turn` was called in, as does every task it starts — its
 lease's heartbeat, a commit replayed — so a host's request span holds what the turn, its tools
@@ -362,6 +367,11 @@ Every significant public name, with rejected alternatives and rationale. Rule of
 SDK's word where the meaning is the same**, else the field's; a word of our own needs a reason that
 fits in a sentence.
 
+**A value is made by its constructor, given each optional part by `with_<part>`, and read by `<part>()`**
+(`is_<part>()` for a yes or no). A builder and a set take what joins them by its bare name:
+`Assistant::builder(…).relay(…)`, `ToolSet::new().tool(…).approval(…)`, `Question::new(…).option(…)`. A bare
+setter takes the name its reading needs, and one half of a pair then has to be called something else.
+
 | name | rejected | rationale |
 | --- | --- | --- |
 | **drawboy** | — | The weaver's assistant, who pulled the cords the weaver called for: the assistant that works any loom. |
@@ -371,12 +381,16 @@ fits in a sentence.
 | `HostContext` | facts carried in the client context; a field per fact on `Principal`; a type parameter of the `Host` | What the host's middleware established of a request beside who it acts for — trusted, opaque to drawboy, read back by type. The client context is untrusted, so a host must never take such a fact from it; `Principal` is an identity stores compare, and a fact of one request is no part of it; a type parameter would infect every handler (the reason ports are `dyn`). |
 | `Host::prepare` / `TurnSetup` | a hook for each of the prompt, the tools, the context document, the policy, the directives (0.6); `configure`, `begin`; a `before_turn` guard beside them | One decision, made once, where the host may wait and may say no: seven synchronous hooks could do neither, and each guessed what the others had read. It prepares a turn that has not begun, which `begin` would claim; what it gives is the turn's setup. |
 | `HostRefusal` (`invalid`, `forbidden`, `conflict`, `too_many_requests`) | an HTTP status the host picks; one free `reason` string; a refusal enum of drawboy's own | The kinds say what a refusal is about, for any adapter, HTTP or not; the code and the words are the host's, since only it knows what it refused. Any error converts, so a hook reads its database with `?` — and is told to nobody but the log. |
-| `Models` / `Models::managed(store)` / `seeded_by` | `env_bootstrap` (0.6); a `ProviderStore` every host must bring; `Models::dynamic` | A host that names its model in code needs no store and no settings page, and one with an operator says who manages it. The seed is what a store starts from, wherever it was read — the environment was one place among others. Opaque, so several models named in code can come without a break. |
+| `Models` / `Models::managed(store)` / `with_seed` | `env_bootstrap` (0.6); a `ProviderStore` every host must bring; `Models::dynamic` | A host that names its model in code needs no store and no settings page, and one with an operator says who manages it. The seed is what a store starts from, wherever it was read — the environment was one place among others. Opaque, so several models named in code can come without a break. |
 | `ModelConfig` | `AssistantConfig` (0.6), `ProviderConfig` | It configures a model at a provider, never the assistant. `ProviderConfig` is the operator's stored provider. |
 | `MemoryScopes` | two hooks of the `Host` (0.6), `memory_scope_key` and `validate_scope_key` | Naming a scope and judging a name are one concern, a host without scopes has none of it, and each may wait. |
 | `MemoryScope::Global` | `Platform` (0.6), `Shared`, `Everyone` | What every conversation reads, whatever the host is; "platform" was the word of one host. |
 | `ToolOutput` / `ToolError` | `Value` for both, told apart by an `error` member; `ToolResult`; `ToolOutcome` returned by the tool | What a call came to stands in the type, so a value may hold a member named `error`, and an error may be of the host's own shape. `ToolOutcome` is the record's word, and says more than a tool can (denied, not executed). |
 | `ToolError::unknown` | a third variant beside `Ok` and `Err`; `timeout` | "It may have taken effect" is a kind of not knowing the end, whichever cause; a tool that waited in vain for a remote change is the one that knows it. |
+| `HostRefusal::unavailable(error)` | `fault`, `internal`; an error type of drawboy's to convert | What the wire already says of it (`503 host_unavailable`), for a host that failed and has only a sentence to say so. `?` says the same of an error it has. |
+| `ToolContext::detached` | `for_test`, `mock`; `Default`; a trait a test implements | It is detached from a turn, whoever calls: a test, or the rest of the host. `InteractionError::NobodyToAsk` is what asking then finds. |
+| `ToolSet::approval_for(name, input)` | `asks -> bool`; `needs_approval`; the policy handed back | It answers in the policy's own word, and `None` for a tool the set does not have, which a `bool` would call "does not ask". |
+| `MAX_DISPLAY_BYTES` | `VIEW_BUDGET`; `SUMMARY_BUDGET` (0.6); no public name | Named by what it bounds: a display, or what stands in its place. Without it a host whose display must arrive whole had to guess. |
 | `display` | `summary` (0.6), `ui`, `details` | What a view is given in the place of the output. A summary is one use of it; a count, an address or nothing are others. |
 | `prepare_input` / `check_input` | `prepare_arguments`, `check_arguments` (0.6) | `input` is the word everywhere else: the schema's, the frame's, the card's. |
 | `ToolSet::approval(policy)` / `Approval` | `tool_requiring_approval` (0.6), per tool; `needs_approval` on `Tool`; a list of names | Whether a call asks depends on the call — its input, the person, the turn — and is the host's word on its turn, never the tool's on itself. `Approval::{Required, NotRequired}` reads at the call; a `bool` would not say which way it goes. |
@@ -527,7 +541,7 @@ lacks before it can run (`Missing`: its key, its endpoint, its model) is one rul
 the host's activation check, the seeding of a store, the connection test, and the admin config
 (`ProviderConfig.missing`) all read.
 
-**A seed, not an override.** The model a managed store is seeded with (`Models::seeded_by`) is adopted
+**A seed, not an override.** The model a managed store is seeded with (`Models::with_seed`) is adopted
 the first time any provider operation runs, only while nothing was ever saved, and never overwrites a
 stored row.
 

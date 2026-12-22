@@ -46,9 +46,9 @@ impl Host for MyHost {
         if let Some(memory) = turn.memory_tools() {
             tools = tools.tool(memory.remember());
         }
-        let setup = TurnSetup::new(PROMPT).tools(tools).turn_policy(policy());
+        let setup = TurnSetup::new(PROMPT).with_tools(tools).with_turn_policy(policy());
         Ok(match page_of(turn) {
-            Some(page) => setup.context_document(page),
+            Some(page) => setup.with_context_document(page),
             None => setup,
         })
     }
@@ -58,22 +58,31 @@ impl Host for MyHost {
 | 0.6 | 0.7 |
 | --- | --- |
 | `Host::system_prompt` | `TurnSetup::new(prompt)` |
-| `Host::tools(turn, memory)` | `TurnSetup::tools(set)`; the memory tools are `turn.memory_tools()`, `None` where no memory is kept |
-| `Host::context_document` | `TurnSetup::context_document(text)` |
-| `Host::turn_policy` | `TurnSetup::turn_policy(policy)` |
-| `Host::summary_directives` | `TurnSetup::summary_directives(directives)` |
+| `Host::tools(turn, memory)` | `TurnSetup::with_tools(set)`; the memory tools are `turn.memory_tools()`, `None` where no memory is kept |
+| `Host::context_document` | `TurnSetup::with_context_document(text)` |
+| `Host::turn_policy` | `TurnSetup::with_turn_policy(policy)` |
+| `Host::summary_directives` | `TurnSetup::with_summary_directives(directives)` |
 | `Host::memory_scope_key`, `Host::validate_scope_key` | `MemoryScopes::scope_of`, `MemoryScopes::check_scope`, which answer a `HostRefusal`, given to `AssistantBuilder::memory_scopes` |
 | `Host::lexicon`, `Lexicon`, `FailureMessages` | nothing: the server answers codes, and the page says them. Phrases of your own go to the page's locale |
-| a quota or a permission checked in the middleware, or not at all | a `HostRefusal` from `prepare`: `invalid`, `forbidden`, `conflict`, `too_many_requests`, with your code and your words, and `.retry_after(…)` |
+| a quota or a permission checked in the middleware, or not at all | a `HostRefusal` from `prepare`: `invalid`, `forbidden`, `conflict`, `too_many_requests`, with your code and your words, and `.with_retry_after(…)`; where you failed to decide and have no error to convert with `?`, `unavailable("…")` |
 
 `prepare` is asked of a manual compaction too, whose `turn.message()` is `None`. `Assistant::compact`
 takes a `CompactRequest` for it, which holds the client's context and the `HostContext`;
 `Assistant::session` no longer takes one.
 
-`Host::observe` is as it was, and what it is shown are the frames of protocol 5: a call is named by
-`tool_call_id` in every one, its end holds an `output` or an `error` as JSON values,
-`Frame::ToolOutputInterrupted` is `Frame::ToolNotExecuted`, and an error's `code` is a `TurnErrorCode`.
-`Frame` is `#[non_exhaustive]`: a `match` on one needs an arm for the rest.
+`Host::observe` is as it was, and what it is shown are the frames of protocol 5:
+
+| 0.6 | 0.7 |
+| --- | --- |
+| `ToolInputStart`, `ToolInputDelta`, `ToolInputAvailable` with `id` | the same, with `tool_call_id` |
+| `ToolOutputAvailable { id, name, summary }` | `{ tool_call_id, name, output, clipped }` |
+| `ToolOutputError { id, name, summary }` | `{ tool_call_id, name, error, clipped }` |
+| `ToolOutputUnknown { id, name, summary }` | `{ tool_call_id, name, error, clipped }`, the `error` an `Option`: there where the tool said so |
+| `ToolOutputDenied { id, name, summary, words }` | `{ tool_call_id, name }`; the reason is in the `answer` of the `InteractionResolved` before it |
+| `ToolOutputInterrupted { id, name, summary }` | `ToolNotExecuted { tool_call_id, name }` |
+| `InteractionRequest { id, tool_call_id, kind, name, payload }` | `{ tool_call_id, name, interaction }` |
+| `InteractionResolved { id, tool_call_id }` | `{ tool_call_id, interaction_id, answer }` |
+| `Error { code, message }`, the code a `String` | the code a `TurnErrorCode` |
 
 What a host fills in and hands over is made by a constructor, and its other fields set after:
 `ChatRequest::new(message)`, `Attachment::new(media_type, data)`, `ProviderDraft::new(kind)`,
@@ -93,7 +102,7 @@ Assistant::builder(MyHost)
 Assistant::builder(
     MyHost,
     sessions,
-    Models::managed(providers).seeded_by(ModelConfig::from_env("MYAPP_ASSISTANT")),
+    Models::managed(providers).with_seed(ModelConfig::from_env("MYAPP_ASSISTANT")),
 )
 .memory(memories)
 .build()
@@ -110,14 +119,47 @@ Assistant::builder(
 | 0.6 | 0.7 |
 | --- | --- |
 | `.sessions(store)` | the second argument of `builder` |
-| `.providers(store)`, `.env_bootstrap(config)` | the third: `Models::managed(store)`, `.seeded_by(config)` |
+| `.providers(store)`, `.env_bootstrap(config)` | the third: `Models::managed(store)`, `.with_seed(config)` |
 | `.memories(store)`, which every host had to give | `.memory(store)`; without it the assistant keeps no memory |
 | `.http_client(client)` | `Assistant::builder_with_http_client(host, sessions, models, client)` |
 | `AssistantConfig::resolve(kind, key, model, base_url, settings)` and its fields | `ModelConfig::new(kind, key, model).with_base_url(url).with_settings(settings)`; read it by its getters (`config.model()`) |
 | `assistant.providers()`, `assistant.memory()` | the same, as an `Option` |
 
+`build()` needs no runtime around it: the relay is listened to from the first turn on.
+
 The admin router mounts the providers' routes only where an operator manages them, and memory's only
 where memory is kept.
+
+### A `match` over what drawboy may add to
+
+The sets that may gain a member are `#[non_exhaustive]` now, so that one can be added without a break. A
+`match` that names every member fails with `E0004` until it has a last arm. They are:
+
+- what a turn sends and shows: `Frame`, `FinishReason`, `AbortReason`, `TurnErrorCode`, `CommitFailure`,
+  `FailureClass`, `CompactionMode`, `NoticeCode`, `UiMessage`, `UserPart`, `AssistantPart`, `ToolState`,
+  `Interaction`;
+- what an operator sets up: `ProviderKind`, `Missing`, `ModelSource`;
+- why something was refused or failed: `HostRefusalKind`, `TurnRefusal`, `CompactError`, `AnswerError`,
+  `SessionError`, `ProviderError`, `MemoryError`, `ManagementError`, `InteractionError`, `ToolSetError`.
+
+The last arm does what is right of a member nobody has named yet, and never panics:
+
+```rust
+fn observe(&self, turn: &TurnContext, frame: &Frame) {
+    match frame {
+        Frame::ToolOutputError { name, .. } => self.metrics.failed(name),
+        Frame::Finish { reason } => self.metrics.ended(match reason {
+            FinishReason::Stop => "answered",
+            FinishReason::Aborted => "stopped",
+            _ => "other",                       // an end you do not know is an end all the same
+        }),
+        _ => {}                                 // a frame you do not know is passed over
+    }
+}
+```
+
+A code you do not know is said by its own text: `TurnErrorCode::message()`, `FailureClass::message()`,
+`Missing::noun()`, or an error's `Display`.
 
 ### Tools
 
@@ -129,11 +171,11 @@ before, so most tools need `.into()` and no more.
 | `Ok(json!({ … }))` | `Ok(json!({ … }).into())` |
 | `Ok(json!({ "error": … }))`, which counted as a failure | `Err(ToolError::failed(…))`. A value may hold a member named `error` now, and is no failure |
 | a remote change that timed out, told as a failure | `Err(ToolError::unknown(…))`: it may have taken effect |
-| a `summary` cut from the output | `ToolOutput::new(value).display(shown)`, or `ToolError::….display(shown)`, where the view needs something else; without it the view is given the output itself, clipped |
+| a `summary` cut from the output | `ToolOutput::new(value).with_display(shown)`, or `ToolError::….with_display(shown)`, where the view needs something else; without it the view is given the output itself. Either is cut where it is longer than `MAX_DISPLAY_BYTES` |
 | `prepare_arguments`, `check_arguments` | `prepare_input`, `check_input` (an error is a `ToolError`) |
 | `ToolSet::tool_requiring_approval`, `ToolGroup::tool_requiring_approval` | `.tool(…)`: a call of a `Mutating` tool asks. A tool that asked without changing anything, or changed something without asking, is named in the set's policy (below) |
 | a panic for a name taken twice or a schema that does not compile | the turn is refused `500 invalid_tools`; `ToolSet::check()` says so earlier |
-| `clip_summary`, `SUMMARY_BUDGET` | nothing: the bound of what a view is given is the view's |
+| `clip_summary`, `SUMMARY_BUDGET` | `MAX_DISPLAY_BYTES`, for a display that must reach the view whole. What the model reads is never cut by it: a tool that shortened its output for the view's sake need not |
 
 > [!IMPORTANT]
 > The default changed. In 0.6 a tool asked only where the host said so; in 0.7 every call of a tool that
@@ -146,6 +188,16 @@ ToolSet::new().tool(Rename).tool(SaveDraft).approval(|call| match call.name() {
     _ => Approval::by_effect(call),
 })
 ```
+
+Two of drawboy's own words to the model changed, which a prompt or a scripted model may name: beside a
+denial the user's words are `reason`, where they were `user_said`; and a call whose end nobody saw reads
+`{ "outcome": "unknown: it may have taken effect; verify the current state before calling again" }`, where
+it was an `error`.
+
+A tool can be called with no turn around it, by a test or by the rest of the host:
+`tool.call(input, &ToolContext::detached("call-1"))`. So can `prepare` be asked
+(`TurnContext::new(principal, session_id)`), its answer read (`setup.tools()`, `setup.system_prompt()`, …),
+and its set asked which calls ask: `setup.tools().approval_for("save_draft", &input)`.
 
 Questions and their options have ids, and an answer names them: `Question::new("folder", "Which
 folder?").option(QuestionOption::new("Work").with_id("work"))`. `ToolContext::ask` answers one `Answer` a
@@ -170,9 +222,11 @@ The conformance suite (`drawboy_host::conformance`) tells the rest; what it hold
 - `SessionStore::park` takes the whole `Interaction`, in place of a `ParkedInteraction`;
   `SessionMeta::parked` gives it back.
 - `SessionStore::release` removes a session in which nothing was ever recorded.
+- A `RelayedAnswer`'s `answer` is carried by serde, whole: `serde_json::to_string(&answer.answer)` and
+  `from_str` take the place of `InteractionAnswer::to_value` and `parse`.
 - A session's `title` is an `Option`, as `derive_title` gives it.
-- `ProviderConfig` (0.6: `ProviderRecord`) is kept by `id`, with a `kind` and a `label`; a `put` of another
-  kind answers `PutOutcome::Moved` and writes nothing.
+- `ProviderConfig` (0.6: `ProviderRecord`) is kept by `id`, with a `kind` and a `label`; a `put` answers
+  `PutOutcome::Saved` with the row boxed, and one of another kind `PutOutcome::Moved`, writing nothing.
 - A memory's scope is `global` or `scoped`.
 
 ### A client of your own
