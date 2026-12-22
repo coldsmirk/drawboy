@@ -1,11 +1,12 @@
 // What the kit's stylesheet makes of Mantine's, computed: whichever of them a host loads first.
 
-import { readFileSync } from "node:fs";
-
+import highlight from "@mantine/code-highlight/styles.css?raw";
+import core from "@mantine/core/styles.css?raw";
 import { afterEach, describe, expect, it } from "vitest";
 
-const MANTINE = ["@mantine/core/styles.css", "@mantine/code-highlight/styles.css"].map(name => readFileSync(new URL(import.meta.resolve(name)), "utf-8"));
-const KIT = readFileSync(new URL(import.meta.resolve("./styles.css")), "utf-8");
+import kit from "./styles.css?raw";
+
+const MANTINE = [core, highlight];
 
 afterEach(() => {
   document.head.replaceChildren();
@@ -24,7 +25,7 @@ describe("a code block in prose", () => {
     { order: "core first", sheets: MANTINE },
     { order: "core last", sheets: MANTINE.toReversed() }
   ])("is one box, Mantine's stylesheets loaded $order", ({ sheets }) => {
-    document.head.append(...[...sheets, KIT].map(text => Object.assign(document.createElement("style"), { textContent: text })));
+    document.head.append(...[...sheets, kit].map(text => Object.assign(document.createElement("style"), { textContent: text })));
 
     const { pre, code } = codeInProse();
     const box = getComputedStyle(pre);

@@ -28,7 +28,9 @@ export default defineConfig({
           environment: "jsdom",
           setupFiles: ["./vitest.setup.ts"],
           include: ["packages/*/src/**/*.test.{ts,tsx}"],
-          clearMocks: true
+          clearMocks: true,
+          // A stylesheet a component imports is left empty, and one a test reads as text is not.
+          css: { include: /\.css\?raw$/ }
         }
       },
       {
