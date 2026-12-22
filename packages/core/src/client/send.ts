@@ -1,20 +1,20 @@
 // What becomes of a message the user sends.
 
-import type { AssistantClient, AssistantClientState, SendOptions, SendResolution } from "../client";
+import type { AssistantClient, AssistantClientState, SendOptions, SendOutcome } from "../client";
 import type { Cards } from "./cards";
-import type { Draft } from "./draft";
+import type { Drafts } from "./draft";
 import type { Queue } from "./queue";
 import type { Store } from "./store";
-import type { Turns } from "./turn";
+import type { Landing, Turns } from "./turn";
 
-import { nanoid } from "nanoid";
-
-import { answersApproval, currentModel } from "../client";
+import { currentModel, waitingApproval } from "../client";
 import { sentAs } from "../reducer";
 
-export interface Sending {
-  send: AssistantClient["send"];
-  askAgain: AssistantClient["askAgain"];
+export interface Sending extends Pick<AssistantClient, "askAgain" | "send" | "submitDraft"> {
+  /**
+   * Send what waits, one after the other, once the view can.
+   */
+  drain: () => void;
 }
 
 export interface SendingParts {
@@ -22,7 +22,7 @@ export interface SendingParts {
   turns: Turns;
   queue: Queue;
   cards: Cards;
-  draft: Draft;
+  drafts: Drafts;
 }
 
 // The options a message goes out with: the model it goes to is the one shown as it is sent — a
@@ -42,65 +42,87 @@ function closed({
   return loadingSession || (compactingSession !== null && compactingSession === sessionId);
 }
 
+function isEmpty(text: string, { attachments = [] }: SendOptions): boolean {
+  return text.trim() === "" && attachments.length === 0;
+}
+
 export function createSending({
   store,
   turns,
   queue,
   cards,
-  draft
+  drafts
 }: SendingParts): Sending {
-  // Decline the waiting approval with what the user says instead. Words that do not go through go
-  // back to the user.
-  async function decline(words: string, options: SendOptions): Promise<SendResolution> {
-    if (await cards.answer({ approved: false, words })) {
+  // Run a turn now, and whatever waits behind it after; resolves as its message has landed or not.
+  function start(text: string, options: SendOptions): Promise<Landing> {
+    return new Promise(landed => {
+      void turns.run(text, options, landed).then(drain);
+    });
+  }
+
+  function drain(): void {
+    const next = queue.next();
+
+    if (next) {
+      void start(next.text, next.options);
+    }
+  }
+
+  async function send(text: string, options: SendOptions = {}): Promise<SendOutcome> {
+    const state = store.getState();
+
+    if (isEmpty(text, options) || closed(state)) {
+      return "refused";
+    }
+
+    const words = text.trim();
+    const going = addressed(state, options);
+
+    if (state.status !== "idle") {
+      queue.add(words, going);
+
+      return "queued";
+    }
+
+    return await start(words, going);
+  }
+
+  // Decline the approval `id` with the draft's words, which go back into it where they do not land.
+  async function decline(id: string): Promise<"answered" | "failed"> {
+    const words = drafts.take();
+
+    if (await cards.answer(id, { approved: false, reason: words.text.trim() }) === "landed") {
       return "answered";
     }
 
-    draft.handBack([
-      {
-        id: nanoid(),
-        text: words,
-        options
-      }
-    ]);
+    drafts.giveBack([words]);
 
-    return "rolled_back";
-  }
-
-  // Run a turn now, and whatever waits behind it after.
-  async function sendNow(text: string, options: SendOptions): Promise<SendResolution> {
-    const resolution = await turns.run(text, options);
-
-    queue.drain();
-
-    return resolution;
+    return "failed";
   }
 
   return {
-    send: async (text, sendOptions = {}) => {
-      const trimmed = text.trim();
-      const wordsAlone = (sendOptions.attachments ?? []).length === 0;
+    drain,
+    send,
 
-      if ((trimmed === "" && wordsAlone) || closed(store.getState())) {
+    submitDraft: async (options = {}) => {
+      const state = store.getState();
+      const { text, attachments } = state.draft;
+      const approval = attachments.length === 0 && text.trim() !== "" ? waitingApproval(state) : null;
+
+      if (approval !== null) {
+        return await decline(approval.id);
+      }
+
+      if (isEmpty(text, { attachments }) || closed(state)) {
         return "refused";
       }
 
-      if (wordsAlone && answersApproval(store.getState())) {
-        return await decline(trimmed, sendOptions);
-      }
+      drafts.take();
 
-      const options = addressed(store.getState(), sendOptions);
-
-      if (store.getState().status !== "idle") {
-        queue.add(trimmed, options);
-
-        return "queued";
-      }
-
-      return await sendNow(trimmed, options);
+      return await send(text, { ...options, attachments });
     },
 
-    askAgain: async context => {
+    askAgain: async (options = {}) => {
       const state = store.getState();
       const question = state.messages.findLast(message => message.role === "user");
       const sent = question === undefined ? null : sentAs(question);
@@ -109,7 +131,7 @@ export function createSending({
         return "refused";
       }
 
-      return await sendNow(sent.text, addressed(state, { attachments: sent.attachments, ...context !== undefined && { context } }));
+      return await start(sent.text, addressed(state, { ...options, attachments: sent.attachments }));
     }
   };
 }

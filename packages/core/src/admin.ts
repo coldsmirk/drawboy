@@ -12,6 +12,7 @@ import type {
   ModelsResponse,
   OfferDraft,
   ProviderDraft,
+  ProviderTrial,
   ResolvedModel
 } from "./protocol";
 import type { Transport } from "./transport";
@@ -21,14 +22,14 @@ import { request } from "./transport";
 export interface AdminClient {
   fetchConfig: () => Promise<ConfigResponse>;
   /**
-   * Save one provider's configuration (the model's facts are measured with it).
+   * Save the provider `id`, set up now or before (the model's facts are measured with it).
    */
-  saveProvider: (draft: ProviderDraft) => Promise<ConfigResponse>;
+  saveProvider: (id: string, draft: ProviderDraft) => Promise<ConfigResponse>;
   /**
    * Switch the assistant on or off and choose the active provider.
    */
   setState: (patch: { enabled?: boolean; active?: string }) => Promise<ConfigResponse>;
-  deleteProvider: (provider: string) => Promise<ConfigResponse>;
+  deleteProvider: (id: string) => Promise<ConfigResponse>;
   /**
    * Replace the models offered to users beside the default (each one's facts are measured with
    * it). An empty list offers the default alone.
@@ -37,15 +38,19 @@ export interface AdminClient {
   /**
    * One real completion against the (possibly unsaved) configuration.
    */
-  testProvider: (draft: ProviderDraft) => Promise<ConnectionTest>;
-  resolveModel: (draft: ProviderDraft) => Promise<ResolvedModel>;
-  listModels: (draft: ProviderDraft) => Promise<ModelsResponse>;
+  testProvider: (trial: ProviderTrial) => Promise<ConnectionTest>;
+  resolveModel: (trial: ProviderTrial) => Promise<ResolvedModel>;
+  listModels: (trial: ProviderTrial) => Promise<ModelsResponse>;
   fetchMemoryPolicy: () => Promise<MemoryPolicy>;
   saveMemoryPolicy: (policy: MemoryPolicy) => Promise<MemoryPolicy>;
   listMemories: (filter?: { scope?: MemoryScope; scopeKey?: string }) => Promise<MemoryEntry[]>;
   createMemory: (entry: { scope: MemoryScope; scope_key?: string; kind: MemoryKind; content: string }) => Promise<MemoryEntry>;
   updateMemory: (id: string, edit: { kind: MemoryKind; content: string; disabled: boolean }) => Promise<MemoryEntry>;
   deleteMemory: (id: string) => Promise<void>;
+}
+
+function providerPath(id: string): string {
+  return `/config/providers/${encodeURIComponent(id)}`;
 }
 
 function memoryPath(id: string): string {
@@ -57,13 +62,13 @@ export function createAdminClient(transport: Transport): AdminClient {
 
   return {
     fetchConfig: async () => await call("GET", "/config"),
-    saveProvider: async draft => await call("PUT", "/config", draft),
+    saveProvider: async (id, draft) => await call("PUT", providerPath(id), draft),
     setState: async patch => await call("PUT", "/config/state", patch),
-    deleteProvider: async provider => await call("DELETE", `/config/providers/${encodeURIComponent(provider)}`),
+    deleteProvider: async id => await call("DELETE", providerPath(id)),
     saveOffered: async models => await call("PUT", "/config/offered", { models }),
-    testProvider: async draft => await call("POST", "/config/test", draft),
-    resolveModel: async draft => await call("POST", "/config/resolve", draft),
-    listModels: async draft => await call("POST", "/config/models", draft),
+    testProvider: async trial => await call("POST", "/config/test", trial),
+    resolveModel: async trial => await call("POST", "/config/resolve", trial),
+    listModels: async trial => await call("POST", "/config/models", trial),
     fetchMemoryPolicy: async () => await call("GET", "/memory/policy"),
     saveMemoryPolicy: async policy => await call("PUT", "/memory/policy", policy),
     listMemories: async (filter = {}) => {

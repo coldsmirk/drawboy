@@ -1,54 +1,47 @@
-// What is handed back to the user's draft, unsent.
+// What the user is writing, and what goes back into it unsent.
 
-import type { QueuedMessage } from "../client";
+import type { AssistantClient, Draft } from "../client";
 import type { Store } from "./store";
 
-import { nanoid } from "nanoid";
+const EMPTY: Draft = { text: "", attachments: [] };
 
-export interface Draft {
+export interface Drafts {
+  set: AssistantClient["setDraft"];
   /**
-   * Hand messages back to the user (the composer restores them).
+   * Take the draft, leaving it empty.
    */
-  handBack: (messages: QueuedMessage[]) => void;
+  take: () => Draft;
   /**
-   * Collect them, leaving none.
+   * Put messages that never landed back, in their order, ahead of what is typed.
    */
-  take: () => QueuedMessage[];
-  /**
-   * Put words of the host's in the draft.
-   */
-  fill: (text: string) => void;
+  giveBack: (messages: Draft[]) => void;
 }
 
-export function createDraft(store: Store): Draft {
-  function handBack(messages: QueuedMessage[]): void {
-    if (messages.length > 0) {
-      store.setState({ handedBack: [...store.getState().handedBack, ...messages] });
-    }
-  }
-
+// Each message on a line of its own.
+function joined(drafts: Draft[]): Draft {
   return {
-    handBack,
+    text: drafts.map(draft => draft.text).filter(text => text !== "").join("\n"),
+    attachments: drafts.flatMap(draft => draft.attachments)
+  };
+}
 
-    take: () => {
-      const { handedBack } = store.getState();
-
-      if (handedBack.length > 0) {
-        store.setState({ handedBack: [] });
-      }
-
-      return handedBack;
+export function createDrafts(store: Store): Drafts {
+  return {
+    set: change => {
+      store.setState({ draft: typeof change === "function" ? change(store.getState().draft) : change });
     },
 
-    fill: text => {
-      if (text.trim() !== "") {
-        handBack([
-          {
-            id: nanoid(),
-            text,
-            options: {}
-          }
-        ]);
+    take: () => {
+      const { draft } = store.getState();
+
+      store.setState({ draft: EMPTY });
+
+      return draft;
+    },
+
+    giveBack: messages => {
+      if (messages.length > 0) {
+        store.setState({ draft: joined([...messages, store.getState().draft]) });
       }
     }
   };

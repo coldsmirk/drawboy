@@ -1,7 +1,6 @@
 // The tool part a call id names among a view's messages.
 
-import type { UiMessage } from "../protocol";
-import type { ToolPart } from "../reducer";
+import type { ToolPart, UiMessage } from "../protocol";
 
 // Searched from the newest message back: the part a settled call's frame addresses.
 export function toolPartOf(messages: UiMessage[], toolCallId: string): ToolPart | undefined {

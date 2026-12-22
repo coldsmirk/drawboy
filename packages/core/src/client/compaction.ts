@@ -1,69 +1,71 @@
 // A fold of the open conversation's context, at the user's word.
 
+import type { AssistantClient } from "../client";
 import type { CompactRequest, CompactResponse, UiMessage } from "../protocol";
-import type { Notices } from "./notices";
+import type { TellChanged } from "./changes";
+import type { Errors } from "./errors";
 import type { SessionRecord } from "./record";
 import type { Requests } from "./requests";
-import type { SessionCache } from "./session-cache";
 import type { Status } from "./status";
 import type { Store } from "./store";
 import type { View } from "./view";
 
 import { currentModel } from "../client";
+import { TransportError } from "../transport";
 import { sessionPath } from "./requests";
 import { modelUnavailable } from "./status";
 import { usageOf } from "./usage";
 
 export interface Compaction {
-  run: () => Promise<void>;
+  run: AssistantClient["compactSession"];
 }
 
 export interface CompactionParts {
   store: Store;
   view: View;
   requests: Requests;
-  notices: Notices;
-  cache: SessionCache;
+  errors: Errors;
   record: SessionRecord;
   status: Status;
+  tellChanged: TellChanged;
 }
 
-// The seam the fold leaves in the conversation, or the notice that it folded nothing.
-function showFold({ store, notices }: CompactionParts, result: CompactResponse): void {
-  if (!result.compacted || result.mode === null) {
-    notices.raise({ code: "compact_noop" });
+// The seam a fold leaves in the conversation.
+function seamOf({ mode, memo }: CompactResponse): UiMessage {
+  return {
+    role: "compaction",
+    mode: mode ?? "truncate",
+    ...memo !== null && { memo }
+  };
+}
 
-    return;
+export function createCompaction({
+  store,
+  view,
+  requests,
+  errors,
+  record,
+  status,
+  tellChanged
+}: CompactionParts): Compaction {
+  // Show what the fold made of the conversation `sessionId`.
+  async function showFold(sessionId: string, result: CompactResponse, left: boolean): Promise<void> {
+    if (!left) {
+      const { messages, usage } = store.getState();
+
+      store.setState({
+        messages: [...messages, seamOf(result)],
+        usage: usageOf(result.context) ?? usage
+      });
+    } else if (store.getState().sessionId === sessionId) {
+      // The view was left meanwhile, and this one shows the conversation again: it may have read the
+      // fold already, so it reads the server's record rather than adding the seam a second time.
+      await record.refresh(sessionId);
+    }
   }
 
-  const seam: UiMessage = result.memo === null
-    ? { role: "compaction", mode: result.mode }
-    : {
-        role: "compaction",
-        mode: result.mode,
-        memo: result.memo
-      };
-  const { messages, usage } = store.getState();
-
-  store.setState({
-    messages: [...messages, seam],
-    usage: usageOf(result.context) ?? usage
-  });
-}
-
-export function createCompaction(parts: CompactionParts): Compaction {
-  const {
-    store,
-    view,
-    requests,
-    notices,
-    cache,
-    record,
-    status
-  } = parts;
-
   return {
-    run: async () => {
+    run: async (options = {}) => {
       const {
         sessionId,
         status: turnStatus,
@@ -71,43 +73,49 @@ export function createCompaction(parts: CompactionParts): Compaction {
         loadingSession
       } = store.getState();
 
-      if (sessionId === null || turnStatus !== "idle" || compactingSession !== null || loadingSession) {
-        return;
+      if (turnStatus !== "idle" || compactingSession !== null || loadingSession) {
+        return "busy";
+      }
+
+      if (sessionId === null) {
+        return "unchanged";
       }
 
       store.setState({ compactingSession: sessionId });
 
       // The fold is sized for the model the next turn runs on.
-      const model = currentModel(store.getState())?.id;
-      const { generation } = view;
+      const model = options.model ?? currentModel(store.getState())?.id;
+      const { signal } = view;
+
+      const body: CompactRequest = {
+        ...model !== undefined && { model },
+        ...options.context !== undefined && { context: options.context }
+      };
 
       try {
         const result = await requests.call<CompactResponse>(
           `${sessionPath(sessionId)}/compact`,
-          { method: "POST", body: model === undefined ? undefined : { model } satisfies CompactRequest }
+          { method: "POST", body }
         );
 
-        cache.invalidate(sessionId);
-
-        if (generation !== view.generation) {
-          // The view was left meanwhile. One showing this session again may have read the fold
-          // already: it reads the server's record rather than adding the seam a second time.
-          if (store.getState().sessionId === sessionId) {
-            await record.refresh(sessionId);
-          }
-
-          return;
+        if (!result.compacted) {
+          return "unchanged";
         }
 
-        showFold(parts, result);
+        tellChanged(sessionId);
+        await showFold(sessionId, result, signal.aborted);
+
+        return "compacted";
       } catch (error) {
         if (store.getState().sessionId === sessionId) {
-          notices.fail(modelUnavailable(error) ? "model_unavailable" : "compact_failed", error);
+          errors.fail(modelUnavailable(error) ? "model_unavailable" : "compact_failed", error);
         }
 
         if (modelUnavailable(error)) {
           void status.read();
         }
+
+        return error instanceof TransportError && error.code === "session_busy" ? "busy" : "failed";
       } finally {
         if (store.getState().compactingSession === sessionId) {
           store.setState({ compactingSession: null });

@@ -7,14 +7,22 @@
 // assistant message appears with its first part; a fold's seam lands before the turn's message
 // while the turn has shown nothing, after the output once it has.
 
-import type { AssistantPart, ChatAttachment, CompactionMode, Frame, NoticeCode, SessionDetail, ToolState, UiMessage } from "./protocol";
+import type {
+  AssistantPart,
+  ChatAttachment,
+  CompactionMode,
+  Frame,
+  Interaction,
+  InteractionAnswer,
+  NoticeCode,
+  PendingInteraction,
+  SessionDetail,
+  ToolPart,
+  ToolState,
+  UiMessage
+} from "./protocol";
 
 import { attachmentDataUrl, attachmentFromDataUrl } from "./attachments";
-
-/**
- * One tool part of an assistant message.
- */
-export type ToolPart = Extract<AssistantPart, { type: "tool" }>;
 
 /**
  * A streaming turn's reduction. Start one per turn with {@link startTurn}.
@@ -45,8 +53,15 @@ const TERMINAL_TOOL_STATES: ReadonlySet<ToolState> = new Set([
   "output_error",
   "output_denied",
   "output_unknown",
-  "interrupted"
+  "not_executed"
 ]);
+
+/**
+ * Whether a call has ended, however it did.
+ */
+export function hasEnded(call: ToolPart): boolean {
+  return TERMINAL_TOOL_STATES.has(call.state);
+}
 
 /**
  * Begin a turn: append its user message.
@@ -111,21 +126,89 @@ function appendDelta(reduction: TurnReduction, id: string, delta: string): TurnR
     : part);
 }
 
-function settle(
-  reduction: TurnReduction,
-  id: string,
-  state: ToolState,
-  summary: string,
-  words?: string
-): TurnReduction {
-  return update(reduction, id, part => part.type === "tool"
+function updateCall(reduction: TurnReduction, id: string, change: (call: ToolPart) => ToolPart): TurnReduction {
+  return update(reduction, id, part => part.type === "tool" ? change(part) : part);
+}
+
+// What a call keeps through every state: who it is, what it ran on, what it asked.
+function identity(call: ToolPart) {
+  const {
+    tool_call_id: id,
+    name,
+    input,
+    interactions
+  } = call;
+
+  return {
+    type: "tool" as const,
+    tool_call_id: id,
+    name,
+    input,
+    ...interactions !== undefined && { interactions }
+  };
+}
+
+// The state each frame that tells a call's end leaves it in.
+const ENDS = {
+  tool_output_available: "output_available",
+  tool_output_error: "output_error",
+  tool_output_unknown: "output_unknown",
+  tool_output_denied: "output_denied",
+  tool_not_executed: "not_executed"
+} as const satisfies Partial<Record<Frame["type"], ToolState>>;
+
+type EndingFrame = Extract<Frame, { type: keyof typeof ENDS }>;
+
+function isEnding(frame: Frame): frame is EndingFrame {
+  return Object.hasOwn(ENDS, frame.type);
+}
+
+// The call as the frame that ended it says: with what its view is given of it, and nothing where the
+// frame gives nothing — a `null` shows the reader nothing, an absent error that nobody saw the end.
+function ended(call: ToolPart, frame: EndingFrame): ToolPart {
+  const {
+    type,
+    tool_call_id: _id,
+    name: _name,
+    ...given
+  } = frame;
+
+  return {
+    ...identity(call),
+    ...given,
+    state: ENDS[type]
+  } as ToolPart;
+}
+
+// The call with a card shown. An approval's input is what runs, so it is the call's from here on; a
+// question leaves the call's state as it is: the answers arrive as the tool's output.
+function asking(call: ToolPart, { interaction }: PendingInteraction): ToolPart {
+  const interactions = [...call.interactions ?? [], interaction];
+
+  return interaction.kind === "approval"
     ? {
-        ...part,
-        state,
-        summary,
-        ...words !== undefined && { words }
+        ...identity(call),
+        input: interaction.input,
+        interactions,
+        state: "approval_requested"
       }
-    : part);
+    : { ...call, interactions };
+}
+
+function withAnswer(card: Interaction, answer: InteractionAnswer): Interaction {
+  // The server judged the answer against its card: they are of one kind.
+  return { ...card, answer } as Interaction;
+}
+
+// The call with its card answered. One approved is on its way; the end of one denied follows.
+function answered(call: ToolPart, cardId: string, answer: InteractionAnswer): ToolPart {
+  const interactions = call.interactions?.map(card => card.id === cardId ? withAnswer(card, answer) : card);
+
+  return {
+    ...call,
+    ...interactions !== undefined && { interactions },
+    ...call.state === "approval_requested" && "approved" in answer && answer.approved && { state: "approval_responded" as const }
+  } as ToolPart;
 }
 
 function seam(mode: CompactionMode, memo: string | undefined): UiMessage {
@@ -139,10 +222,13 @@ function seam(mode: CompactionMode, memo: string | undefined): UiMessage {
 }
 
 /**
- * Apply one frame. Frames that change no message (the turn's identity, gauges, retries, the
- * card presentation) leave the reduction as it is.
+ * Apply one frame. Frames that change no message (the turn's identity, gauges, retries) leave the reduction as it is.
  */
 export function applyFrame(reduction: TurnReduction, frame: Frame): TurnReduction {
+  if (isEnding(frame)) {
+    return updateCall(reduction, frame.tool_call_id, call => ended(call, frame));
+  }
+
   switch (frame.type) {
     case "step_start": {
       return push({ ...reduction, shown: true }, "", { type: "step_start" });
@@ -165,9 +251,9 @@ export function applyFrame(reduction: TurnReduction, frame: Frame): TurnReductio
     }
 
     case "tool_input_start": {
-      return push(reduction, frame.id, {
+      return push(reduction, frame.tool_call_id, {
         type: "tool",
-        tool_call_id: frame.id,
+        tool_call_id: frame.tool_call_id,
         name: frame.name,
         input: null,
         state: "input_streaming"
@@ -177,53 +263,23 @@ export function applyFrame(reduction: TurnReduction, frame: Frame): TurnReductio
     case "tool_input_available": {
       const part: AssistantPart = {
         type: "tool",
-        tool_call_id: frame.id,
+        tool_call_id: frame.tool_call_id,
         name: frame.name,
         input: frame.input,
         state: "input_available"
       };
 
-      return reduction.keys.includes(frame.id)
-        ? update(reduction, frame.id, () => part)
-        : push(reduction, frame.id, part);
+      return reduction.keys.includes(frame.tool_call_id)
+        ? update(reduction, frame.tool_call_id, () => part)
+        : push(reduction, frame.tool_call_id, part);
     }
 
     case "interaction_request": {
-      // A question card leaves its tool part's state as it is: the answers arrive as the tool's
-      // output.
-      return update(reduction, frame.tool_call_id, part => part.type === "tool"
-        ? {
-            ...part,
-            state: frame.kind === "approval" ? "approval_requested" : part.state,
-            asked: part.asked ?? frame.kind
-          }
-        : part);
+      return updateCall(reduction, frame.tool_call_id, call => asking(call, frame));
     }
 
     case "interaction_resolved": {
-      return update(reduction, frame.tool_call_id, part => part.type === "tool" && part.state === "approval_requested"
-        ? { ...part, state: "approval_responded" }
-        : part);
-    }
-
-    case "tool_output_available": {
-      return settle(reduction, frame.id, "output_available", frame.summary);
-    }
-
-    case "tool_output_error": {
-      return settle(reduction, frame.id, "output_error", frame.summary);
-    }
-
-    case "tool_output_denied": {
-      return settle(reduction, frame.id, "output_denied", frame.summary, frame.words);
-    }
-
-    case "tool_output_unknown": {
-      return settle(reduction, frame.id, "output_unknown", frame.summary);
-    }
-
-    case "tool_output_interrupted": {
-      return settle(reduction, frame.id, "interrupted", frame.summary);
+      return updateCall(reduction, frame.tool_call_id, call => answered(call, frame.interaction_id, frame.answer));
     }
 
     case "data": {
@@ -303,10 +359,17 @@ export function appendNotice(reduction: TurnReduction, code: NoticeCode): TurnRe
 }
 
 // What became of a call the stream broke off on, as far as the view can tell: one the model was
-// still writing never ran. Of any other nobody here knows — a card that still waited here may have
-// been answered, from this view or another, before the stream could say so.
-function brokenOff(state: ToolState): ToolState {
-  return state === "input_streaming" ? "interrupted" : "output_unknown";
+// still writing never ran, nor did one whose denial was heard. Of any other nobody here knows — a
+// card that still waited here may have been answered, from this view or another, before the stream
+// could say so.
+function brokenOff(call: ToolPart): ToolPart {
+  if (hasEnded(call)) {
+    return call;
+  }
+
+  const denied = call.interactions?.some(card => card.kind === "approval" && card.answer?.approved === false);
+
+  return { ...identity(call), state: denied ? "output_denied" : call.state === "input_streaming" ? "not_executed" : "output_unknown" };
 }
 
 /**
@@ -316,22 +379,20 @@ function brokenOff(state: ToolState): ToolState {
 export function settleInterrupted(reduction: TurnReduction): TurnReduction {
   const parts = openParts(reduction);
 
-  if (parts.every(part => part.type !== "tool" || TERMINAL_TOOL_STATES.has(part.state))) {
+  if (parts.every(part => part.type !== "tool" || hasEnded(part))) {
     return reduction;
   }
 
   return withParts(
     reduction,
-    parts.map(part => part.type === "tool" && !TERMINAL_TOOL_STATES.has(part.state)
-      ? { ...part, state: brokenOff(part.state) }
-      : part),
+    parts.map(part => part.type === "tool" ? brokenOff(part) : part),
     reduction.keys
   );
 }
 
 // What a running turn's record holds a call at before its end: as not run, while it has not run
 // yet, and as of unknown outcome, while it runs (PROTOCOL.md §7.3).
-const PLACEHOLDER_STATES: ReadonlySet<ToolState> = new Set(["interrupted", "output_unknown"]);
+const PLACEHOLDER_STATES: ReadonlySet<ToolState> = new Set(["not_executed", "output_unknown"]);
 
 /**
  * The calls a session's record shows ended. While a turn runs, those of it — after the message
@@ -345,7 +406,7 @@ export function endedCalls(detail: SessionDetail): ToolPart[] {
   return detail.messages.flatMap((message, index) => message.role === "assistant"
     ? message.parts
         .filter(part => part.type === "tool")
-        .filter(part => TERMINAL_TOOL_STATES.has(part.state) && !(index > runsFrom && PLACEHOLDER_STATES.has(part.state)))
+        .filter(part => hasEnded(part) && !(index > runsFrom && PLACEHOLDER_STATES.has(part.state)))
     : []);
 }
 

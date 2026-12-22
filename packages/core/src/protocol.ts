@@ -1,4 +1,4 @@
-// The wire contract (docs/PROTOCOL.md, version 4), hand-written and fixture-verified: the Rust
+// The wire contract (docs/PROTOCOL.md, version 5), hand-written and fixture-verified: the Rust
 // side records real turns (protocol/fixtures/turns/*.json), every frame kind
 // (protocol/fixtures/frames.json), and every REST response (protocol/fixtures/rest/*.json); the
 // tests here replay the same files, so the two sides cannot drift silently.
@@ -6,7 +6,7 @@
 /**
  * The protocol version this client speaks.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /**
  * The response header carrying the server's protocol version — on every response, errors
@@ -18,42 +18,8 @@ export const PROTOCOL_HEADER = "x-drawboy-protocol";
  * One streamed protocol frame (PROTOCOL.md §3).
  */
 export type Frame
-  = | { type: "turn_start"; session_id: string; message_id: string; position: number }
-    | { type: "step_start" }
-    | { type: "step_end" }
-    | { type: "text_start"; id: string }
-    | { type: "text_delta"; id: string; delta: string }
-    | { type: "text_end"; id: string }
-    | { type: "reasoning_start"; id: string }
-    | { type: "reasoning_delta"; id: string; delta: string }
-    | { type: "reasoning_end"; id: string }
-    | { type: "tool_input_start"; id: string; name: string }
-    | { type: "tool_input_delta"; id: string; delta: string }
-    | { type: "tool_input_available"; id: string; name: string; input: unknown }
-    | { type: "tool_output_available"; id: string; name: string; summary: string }
-    | { type: "tool_output_error"; id: string; name: string; summary: string }
-    | { type: "tool_output_denied"; id: string; name: string; summary: string; words?: string }
-    | { type: "tool_output_unknown"; id: string; name: string; summary: string }
-    | { type: "tool_output_interrupted"; id: string; name: string; summary: string }
-    | {
-      type: "interaction_request";
-      id: string;
-      tool_call_id: string;
-      kind: InteractionKind;
-      name: string;
-      payload: unknown;
-    }
-    | { type: "interaction_resolved"; id: string; tool_call_id: string }
-    | { type: "data"; tool_call_id: string; data_type: string; payload: unknown }
-    | { type: "usage"; used: number; max: number; source: UsageSource }
-    | { type: "compaction_start" }
-    | { type: "compaction_end"; mode: CompactionMode; failed: boolean; memo?: string }
-    | { type: "retry"; attempt: number; max_attempts: number; delay_ms: number; code: FailureClass }
-    | { type: "error"; code: string; message: string }
-    | { type: "abort"; reason: AbortReason }
-    | { type: "finish"; reason: FinishReason };
+  = { type: "interaction_request" } & PendingInteraction | DataPart | { type: "retry" } & Retry | { type: "turn_start"; session_id: string; message_id: string; position: number } | { type: "step_start" } | { type: "step_end" } | { type: "text_start"; id: string } | { type: "text_delta"; id: string; delta: string } | { type: "text_end"; id: string } | { type: "reasoning_start"; id: string } | { type: "reasoning_delta"; id: string; delta: string } | { type: "reasoning_end"; id: string } | { type: "tool_input_start"; tool_call_id: string; name: string } | { type: "tool_input_delta"; tool_call_id: string; delta: string } | { type: "tool_input_available"; tool_call_id: string; name: string; input: unknown } | { type: "tool_output_available"; tool_call_id: string; name: string; output: unknown; clipped?: true } | { type: "tool_output_error"; tool_call_id: string; name: string; error: unknown; clipped?: true } | { type: "tool_output_unknown"; tool_call_id: string; name: string; error?: unknown; clipped?: true } | { type: "tool_output_denied"; tool_call_id: string; name: string } | { type: "tool_not_executed"; tool_call_id: string; name: string } | { type: "interaction_resolved"; tool_call_id: string; interaction_id: string; answer: InteractionAnswer } | { type: "usage"; used: number; max: number; source: UsageSource } | { type: "compaction_start" } | { type: "compaction_end"; mode: CompactionMode; failed: boolean; memo?: string } | { type: "error"; code: TurnErrorCode; message: string } | { type: "abort"; reason: AbortReason } | { type: "finish"; reason: FinishReason };
 
-export type InteractionKind = "question" | "approval";
 export type UsageSource = "reported" | "estimated";
 export type CompactionMode = "summary" | "truncate";
 
@@ -80,8 +46,23 @@ export type FinishReason
     | "aborted";
 
 /**
- * Why a provider request failed (a `retry` frame's code, and an `error` frame's code for a
- * failed turn).
+ * A provider request that failed before any output, and is made again.
+ */
+export interface Retry {
+  attempt: number;
+  max_attempts: number;
+  delay_ms: number;
+  code: FailureClass;
+}
+
+/**
+ * Why a turn failed (an `error` frame, and the part it leaves): its provider request did, or the
+ * end of the turn could not be saved — yet, or at all.
+ */
+export type TurnErrorCode = FailureClass | "commit_pending" | "commit_failed";
+
+/**
+ * Why a provider request failed.
  */
 export type FailureClass
   = | "context_overflow"
@@ -100,18 +81,93 @@ export type FailureClass
     | "other";
 
 /**
- * The tool part's state machine (PROTOCOL.md §4).
+ * A card a call shows the user, one shape wherever it is spoken of (PROTOCOL.md §5). `answer` is
+ * absent while the card waits, and where the turn ended first.
  */
-export type ToolState
-  = | "input_streaming"
-    | "input_available"
-    | "approval_requested"
-    | "approval_responded"
-    | "output_available"
-    | "output_error"
-    | "output_denied"
-    | "output_unknown"
-    | "interrupted";
+export type Interaction = { id: string } & (
+  | { kind: "approval"; input: unknown; answer?: ApprovalAnswer }
+  | { kind: "question"; questions: Question[]; answer?: QuestionAnswer }
+);
+
+/**
+ * What the user answered: the very body that is posted, and what the card keeps.
+ */
+export type InteractionAnswer = ApprovalAnswer | QuestionAnswer;
+
+/**
+ * An approval's answer; a denial says why, where the user gave a reason (never blank).
+ */
+export type ApprovalAnswer = { approved: true } | { approved: false; reason?: string };
+
+/**
+ * A question card's answer: one entry a question, in the card's order.
+ */
+export interface QuestionAnswer {
+  answers: Answer[];
+}
+
+export interface Question {
+  id: string;
+  question: string;
+  multi_select: boolean;
+  options: QuestionOption[];
+}
+
+export interface QuestionOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+/**
+ * One question's answer: the options chosen, by their ids, and what the user typed (never blank).
+ */
+export interface Answer {
+  question_id: string;
+  selected: string[];
+  text?: string;
+}
+
+/**
+ * The card that waits, and the call that shows it.
+ */
+export interface PendingInteraction {
+  tool_call_id: string;
+  name: string;
+  interaction: Interaction;
+}
+
+/**
+ * One tool call (PROTOCOL.md §4, §6). `output` and `error` are what the call's view is given,
+ * `clipped` where that was cut to fit. `interactions` are the cards the call showed, in the order
+ * it showed them; absent for a call that asked nothing. Once it has shown an approval, `input` is
+ * that approval's: what was approved, and what runs.
+ */
+export type ToolPart = {
+  type: "tool";
+  tool_call_id: string;
+  name: string;
+  input: unknown;
+  interactions?: Interaction[];
+} & (
+  | { state: "input_streaming" | "input_available" | "approval_requested" | "approval_responded" }
+  | { state: "output_available"; output: unknown; clipped?: true }
+  | { state: "output_error"; error: unknown; clipped?: true }
+  | { state: "output_unknown"; error?: unknown; clipped?: true }
+  | { state: "output_denied" | "not_executed" }
+);
+
+export type ToolState = ToolPart["state"];
+
+/**
+ * What a running tool gave the view beside its result.
+ */
+export interface DataPart {
+  type: "data";
+  tool_call_id: string;
+  data_type: string;
+  payload: unknown;
+}
 
 export type UserPart
   = | { type: "text"; text: string }
@@ -122,28 +178,7 @@ export type UserPart
  * shape from the transcript; the client produces the same shapes from the frames.
  */
 export type AssistantPart
-  = | { type: "step_start" }
-    | { type: "text"; text: string }
-    | { type: "reasoning"; text: string }
-    | {
-      type: "tool";
-      tool_call_id: string;
-      name: string;
-      input: unknown;
-      state: ToolState;
-      /**
-       * The kind of the first card the call showed the user; absent for a call that asked nothing.
-       */
-      asked?: InteractionKind;
-      summary?: string;
-      /**
-       * What the user said instead of approving (`output_denied` alone).
-       */
-      words?: string;
-    }
-    | { type: "data"; tool_call_id: string; data_type: string; payload: unknown }
-    | { type: "notice"; code: NoticeCode }
-    | { type: "error"; code: string; message: string };
+  = ToolPart | DataPart | { type: "step_start" } | { type: "text"; text: string } | { type: "reasoning"; text: string } | { type: "notice"; code: NoticeCode } | { type: "error"; code: TurnErrorCode; message: string };
 
 /**
  * Why a turn stopped short, as a notice part: the server's codes (an interruption's cause, or a
@@ -215,7 +250,10 @@ export interface ErrorBody {
  */
 export interface SessionSummary {
   id: string;
-  title: string;
+  /**
+   * Taken from the first message; `null` where it gave none.
+   */
+  title: string | null;
   turn_active: boolean;
   created_at: string;
   updated_at: string;
@@ -246,7 +284,10 @@ export interface SessionContext {
  */
 export interface SessionDetail {
   id: string;
-  title: string;
+  /**
+   * Taken from the first message; `null` where it gave none.
+   */
+  title: string | null;
   created_at: string;
   updated_at: string;
   length: number;
@@ -273,10 +314,11 @@ export interface MessageRecord {
 
 /**
  * `POST /sessions/{id}/compact` (optional): the model the fold is for — the one the session's
- * next turn runs on; absent = the default.
+ * next turn runs on, absent = the default — and the opaque host context it is asked with.
  */
 export interface CompactRequest {
   model?: string;
+  context?: unknown;
 }
 
 /**
@@ -311,26 +353,6 @@ export interface AnswerResponse {
 }
 
 /**
- * The answer to an interaction card: an approval, a denial — with what the user said instead, where
- * they said it (never blank) — or the answers to its questions.
- */
-export type InteractionAnswer
-  = | { approved: true }
-    | { approved: false; words?: string }
-    | { answers: Array<{ question: string; selected: string[] }> };
-
-/**
- * A card awaiting the user, as the client store exposes it.
- */
-export interface PendingInteraction {
-  id: string;
-  toolCallId: string;
-  kind: InteractionKind;
-  name: string;
-  payload: unknown;
-}
-
-/**
  * One model users may choose: the deployment's default, or one the operator offers beside it.
  */
 export interface ModelChoice {
@@ -342,7 +364,11 @@ export interface ModelChoice {
    * What users see: the operator's label, or the model id.
    */
   label: string;
+  /**
+   * The provider's id, and what its operator calls it: two of them may offer one model.
+   */
   provider: string;
+  provider_label: string;
   model: string;
   /**
    * Whether the model accepts images.
@@ -426,18 +452,18 @@ export interface ModelProfile {
 }
 
 /**
- * One provider this build speaks.
+ * One kind of provider this build speaks.
  */
-export interface ProviderInfo {
+export interface ProviderKindInfo {
   id: string;
   label: string;
   /**
-   * Empty for a provider whose operator names the model (an OpenAI-compatible server).
+   * Empty for a kind whose operator names the model (an OpenAI-compatible server).
    */
   default_model: string;
   requires_api_key: boolean;
   /**
-   * The provider has no endpoint of its own: a configuration names one.
+   * The kind has no endpoint of its own: a configuration names one.
    */
   requires_endpoint: boolean;
   default_context_window: number;
@@ -452,9 +478,13 @@ export interface ProviderInfo {
 }
 
 /**
- * One stored provider configuration (the key never leaves the server).
+ * One provider an operator set up, by an id of its own; `kind` is what it speaks (a
+ * {@link ProviderKindInfo} id), and never changes. The key never leaves the server.
  */
 export interface ProviderConfig {
+  id: string;
+  kind: string;
+  label: string;
   model: string;
   base_url: string;
   context_window: number | null;
@@ -477,10 +507,13 @@ export type ConfigurationGap = "api_key" | "endpoint" | "model";
  * `GET /config` (admin) — and every configuration change's answer.
  */
 export interface ConfigResponse {
-  providers: ProviderInfo[];
+  kinds: ProviderKindInfo[];
   enabled: boolean;
+  /**
+   * The id of the provider whose model is the default.
+   */
   active: string | null;
-  configs: Record<string, ProviderConfig>;
+  providers: ProviderConfig[];
   /**
    * The models offered to users beside the default, in order.
    */
@@ -513,20 +546,28 @@ export interface OfferDraft {
 }
 
 /**
- * `PUT /config`, `POST /config/test`, `/config/resolve`, `/config/models` (admin): one
- * provider's whole configuration — a save replaces it, and an absent field takes its default
- * (`vision` false, no window or effort override, the provider's model and endpoint). The key is
- * the exception, since it is never read back: `api_key` absent = the stored key (for the stored
- * endpoint only), `""` = none.
+ * `PUT /config/providers/{id}` (admin): one provider's whole configuration — a save replaces it,
+ * and an absent field takes its default (`vision` false, no window or effort override, the kind's
+ * model and endpoint). The key is the exception, since it is never read back: `api_key` absent =
+ * the stored key (for the stored endpoint only), `""` = none.
  */
 export interface ProviderDraft {
-  provider: string;
+  kind: string;
+  label: string;
   api_key?: string;
   model?: string;
   base_url?: string;
   context_window?: number | null;
   vision?: boolean;
   reasoning_effort?: ReasoningEffort | null;
+}
+
+/**
+ * `POST /config/test`, `/config/resolve`, `/config/models` (admin): a configuration tried before it
+ * is saved; `id` names the stored provider whose key it may use.
+ */
+export interface ProviderTrial extends ProviderDraft {
+  id?: string;
 }
 
 /**
@@ -565,7 +606,7 @@ export interface ModelsResponse {
   error: string | null;
 }
 
-export type MemoryScope = "platform" | "scoped";
+export type MemoryScope = "global" | "scoped";
 export type MemoryKind = "fact" | "preference" | "lesson";
 
 /**
@@ -573,7 +614,7 @@ export type MemoryKind = "fact" | "preference" | "lesson";
  */
 export interface MemoryPolicy {
   enabled: boolean;
-  platform_cap: number;
+  global_cap: number;
   scoped_cap: number;
   entry_max_chars: number;
   inject_budget_bytes: number;
@@ -609,16 +650,16 @@ const REQUIRED_FIELDS = {
   reasoning_start: ["id"],
   reasoning_delta: ["id", "delta"],
   reasoning_end: ["id"],
-  tool_input_start: ["id", "name"],
-  tool_input_delta: ["id", "delta"],
-  tool_input_available: ["id", "name", "input"],
-  tool_output_available: ["id", "name", "summary"],
-  tool_output_error: ["id", "name", "summary"],
-  tool_output_denied: ["id", "name", "summary"],
-  tool_output_unknown: ["id", "name", "summary"],
-  tool_output_interrupted: ["id", "name", "summary"],
-  interaction_request: ["id", "tool_call_id", "kind", "name", "payload"],
-  interaction_resolved: ["id", "tool_call_id"],
+  tool_input_start: ["tool_call_id", "name"],
+  tool_input_delta: ["tool_call_id", "delta"],
+  tool_input_available: ["tool_call_id", "name", "input"],
+  tool_output_available: ["tool_call_id", "name", "output"],
+  tool_output_error: ["tool_call_id", "name", "error"],
+  tool_output_unknown: ["tool_call_id", "name"],
+  tool_output_denied: ["tool_call_id", "name"],
+  tool_not_executed: ["tool_call_id", "name"],
+  interaction_request: ["tool_call_id", "name", "interaction"],
+  interaction_resolved: ["tool_call_id", "interaction_id", "answer"],
   data: ["tool_call_id", "data_type", "payload"],
   usage: ["used", "max", "source"],
   compaction_start: [],

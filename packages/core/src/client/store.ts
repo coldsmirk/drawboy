@@ -17,8 +17,8 @@ export const INITIAL_STATE: AssistantClientState = {
   retry: null,
   cancelling: false,
   queue: [],
-  handedBack: [],
-  notice: null,
+  draft: { text: "", attachments: [] },
+  error: null,
   assistant: null,
   model: null
 };
@@ -26,6 +26,10 @@ export const INITIAL_STATE: AssistantClientState = {
 export interface Store {
   getState: () => AssistantClientState;
   setState: (patch: Partial<AssistantClientState>) => void;
+  /**
+   * Several parts' changes as one: the subscribers see the state once `change` has made them all.
+   */
+  batch: (change: () => void) => void;
   subscribe: (listener: () => void) => () => void;
   /**
    * Resolves once the state satisfies `condition`.
@@ -35,16 +39,38 @@ export interface Store {
 
 export function createStore(): Store {
   let state = INITIAL_STATE;
+  let told = state;
+  let batches = 0;
   const listeners = new Set<() => void>();
+
+  function tell(): void {
+    if (batches > 0 || told === state) {
+      return;
+    }
+
+    told = state;
+
+    for (const listener of listeners) {
+      isolate(listener);
+    }
+  }
 
   return {
     getState: () => state,
 
     setState: patch => {
       state = { ...state, ...patch };
+      tell();
+    },
 
-      for (const listener of listeners) {
-        isolate(listener);
+    batch: change => {
+      batches += 1;
+
+      try {
+        change();
+      } finally {
+        batches -= 1;
+        tell();
       }
     },
 

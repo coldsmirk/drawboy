@@ -2,28 +2,21 @@
 
 import type { AssistantClientState } from "../client";
 import type { MessageRecord, SessionDetail } from "../protocol";
-import type { TurnReduction } from "../reducer";
 import type { Requests } from "./requests";
 import type { Store } from "./store";
 import type { ToolResults } from "./tool-results";
 import type { View } from "./view";
 
-import { appendNotice, settleInterrupted } from "../reducer";
 import { TransportError } from "../transport";
 import { sessionPath } from "./requests";
-import { sleep } from "./sleep";
 import { usageOf } from "./usage";
 
 /**
- * Read-backs of a broken turn before its outcome is declared unknown.
+ * What a conversation's record says of a message sent to it. `"recorded"`: it landed. `"held"`: it
+ * holds the conversation while the host is asked what its turn runs with, which says that the turn
+ * may start, not that it did. `"absent"`: it never landed.
  */
-const RECONCILE_ATTEMPTS = 3;
-
-/**
- * How a turn's exchange ended for the view: shown as the server has it, rolled back, or still
- * running server-side (the view watches it).
- */
-export type Verdict = "settled" | "rolled_back" | "running";
+export type Standing = "recorded" | "held" | "absent";
 
 export interface SessionRecord {
   /**
@@ -37,14 +30,10 @@ export interface SessionRecord {
    */
   refresh: (sessionId: string) => Promise<void>;
   /**
-   * Whether a send whose request got no answer landed: `null` when the server cannot say.
+   * What `detail`, just read, says of the message; asks the server where it does not. Rejects where
+   * the server cannot say.
    */
-  landed: (sessionId: string, messageId: string) => Promise<boolean | null>;
-  /**
-   * The stream broke before `finish`: show what the server recorded — or, while a turn still runs
-   * there, leave the view to watch it.
-   */
-  reconcile: (sessionId: string, messageId: string, reduction: TurnReduction, generation: number) => Promise<Verdict>;
+  standing: (detail: SessionDetail, messageId: string) => Promise<Standing>;
 }
 
 export interface RecordParts {
@@ -52,15 +41,13 @@ export interface RecordParts {
   view: View;
   requests: Requests;
   toolResults: ToolResults;
-  pause: number;
 }
 
 export function createSessionRecord({
   store,
   view,
   requests,
-  toolResults,
-  pause
+  toolResults
 }: RecordParts): SessionRecord {
   function show(detail: SessionDetail, patch: Partial<AssistantClientState> = {}): void {
     store.setState({
@@ -75,12 +62,12 @@ export function createSessionRecord({
     show,
 
     refresh: async sessionId => {
-      const { generation } = view;
+      const { signal } = view;
 
       try {
         const detail = await requests.readSession(sessionId);
 
-        if (generation === view.generation && store.getState().status === "idle" && !detail.turn_active) {
+        if (!signal.aborted && store.getState().status === "idle" && !detail.turn_active) {
           show(detail);
         }
       } catch {
@@ -91,55 +78,26 @@ export function createSessionRecord({
     // The session's latest ids settle the common case; when neither names the message — another
     // tab's turn may have followed it — only the record itself can tell, and only its 404 means
     // "never".
-    landed: async (sessionId, messageId) => {
+    standing: async (detail, messageId) => {
+      if (detail.last_message_id === messageId) {
+        return "recorded";
+      }
+
+      if (detail.turn_active && detail.turn_message_id === messageId) {
+        return "held";
+      }
+
       try {
-        const detail = await requests.readSession(sessionId);
+        await requests.call<MessageRecord>(`${sessionPath(detail.id)}/messages/${encodeURIComponent(messageId)}`, { method: "GET" });
 
-        if (detail.last_message_id === messageId || detail.turn_message_id === messageId) {
-          return true;
-        }
-
-        await requests.call<MessageRecord>(`${sessionPath(sessionId)}/messages/${encodeURIComponent(messageId)}`, { method: "GET" });
-
-        return true;
+        return "recorded";
       } catch (error) {
-        return error instanceof TransportError && error.status === 404 ? false : null;
-      }
-    },
-
-    reconcile: async (sessionId, messageId, reduction, generation) => {
-      for (let attempt = 0; attempt < RECONCILE_ATTEMPTS; attempt += 1) {
-        await sleep(pause);
-
-        if (generation !== view.generation) {
-          return "settled";
+        if (error instanceof TransportError && error.status === 404) {
+          return "absent";
         }
 
-        try {
-          const detail = await requests.readSession(sessionId);
-
-          if (generation !== view.generation) {
-            return "settled";
-          }
-
-          if (!(detail.turn_active && detail.turn_message_id === messageId)) {
-            // This turn is recorded (another may run by now: the watch shows it when it ends).
-            show(detail);
-          }
-
-          view.observed = detail.turn_active ? detail.turn_message_id : null;
-
-          return detail.turn_active ? "running" : "settled";
-        } catch {
-          // Unreachable still: read again within the budget.
-        }
+        throw error;
       }
-
-      if (generation === view.generation) {
-        store.setState({ messages: appendNotice(settleInterrupted(reduction), "outcome_unknown").messages });
-      }
-
-      return "settled";
     }
   };
 }

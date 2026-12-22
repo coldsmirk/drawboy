@@ -3,7 +3,7 @@
 import type { AssistantClientAdapters } from "../client";
 import type { SessionDetail } from "../protocol";
 import type { Transport, TransportInit } from "../transport";
-import type { Notices } from "./notices";
+import type { Errors } from "./errors";
 
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "../protocol";
 import { request, TransportError } from "../transport";
@@ -28,13 +28,10 @@ export interface Requests {
    * One request's JSON answer; a 401 reaches the host first.
    */
   call: <T>(path: string, init: TransportInit) => Promise<T>;
-  /**
-   * A session read that bypasses every cache (reconciliation needs the server's word).
-   */
   readSession: (id: string) => Promise<SessionDetail>;
 }
 
-export function createRequests(adapters: AssistantClientAdapters, notices: Notices): Requests {
+export function createRequests(adapters: AssistantClientAdapters, errors: Errors): Requests {
   let warnedProtocol = false;
 
   function checkProtocol(response: Response): void {
@@ -42,7 +39,7 @@ export function createRequests(adapters: AssistantClientAdapters, notices: Notic
 
     if (!warnedProtocol && header !== null && Number(header) !== PROTOCOL_VERSION) {
       warnedProtocol = true;
-      notices.raise({ code: "protocol_mismatch" });
+      errors.raise("protocol_mismatch");
     }
   }
 

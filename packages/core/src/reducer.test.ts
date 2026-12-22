@@ -1,4 +1,4 @@
-import type { AssistantPart, Frame, SessionDetail, ToolState, UiMessage } from "./protocol";
+import type { AssistantPart, Frame, Interaction, InteractionAnswer, SessionDetail, ToolPart, ToolState, UiMessage } from "./protocol";
 import type { TurnReduction } from "./reducer";
 
 import { describe, expect, it } from "vitest";
@@ -17,27 +17,50 @@ function assistant(reduction: TurnReduction): UiMessage {
   return last as UiMessage;
 }
 
-// A call that showed the user a card of `kind`, answered.
-function asked(kind: "approval" | "question", id: string): Frame[] {
+const REFUSAL: InteractionAnswer = { approved: false, reason: "三天" };
+
+function approval(id: string, input: unknown = {}): Interaction {
+  return {
+    id,
+    kind: "approval",
+    input
+  };
+}
+
+const QUESTIONS: Interaction = {
+  id: "i2",
+  kind: "question",
+  questions: [
+    {
+      id: "q1",
+      question: "Which?",
+      multi_select: false,
+      options: [{ id: "o1", label: "This" }]
+    }
+  ]
+};
+const CHOICE: InteractionAnswer = { answers: [{ question_id: "q1", selected: ["o1"] }] };
+
+// A call that showed the user `card`, answered so.
+function asked(card: Interaction, answer: InteractionAnswer, id: string): Frame[] {
   return [
     {
       type: "tool_input_available",
-      id,
+      tool_call_id: id,
       name: "save_note",
       input: {}
     },
     {
       type: "interaction_request",
-      id: `i-${id}`,
       tool_call_id: id,
-      kind,
       name: "save_note",
-      payload: {}
+      interaction: card
     },
     {
       type: "interaction_resolved",
-      id: `i-${id}`,
-      tool_call_id: id
+      tool_call_id: id,
+      interaction_id: card.id,
+      answer
     }
   ];
 }
@@ -98,12 +121,12 @@ describe("applyFrame", () => {
       { type: "step_start" },
       {
         type: "tool_input_start",
-        id: "c1",
+        tool_call_id: "c1",
         name: "list_notes"
       },
       {
         type: "tool_input_delta",
-        id: "c1",
+        tool_call_id: "c1",
         delta: "{"
       },
       { type: "text_start", id: "b1" },
@@ -114,7 +137,7 @@ describe("applyFrame", () => {
       },
       {
         type: "tool_input_available",
-        id: "c1",
+        tool_call_id: "c1",
         name: "list_notes",
         input: {}
       }
@@ -141,76 +164,122 @@ describe("applyFrame", () => {
       { type: "step_start" },
       {
         type: "tool_input_available",
-        id: "c1",
+        tool_call_id: "c1",
         name: "save_note",
         input: { title: "x" }
       },
       {
         type: "interaction_request",
-        id: "i1",
         tool_call_id: "c1",
-        kind: "approval",
         name: "save_note",
-        payload: {}
+        interaction: approval("i1", { title: "X" })
       }
     ];
     const requested = reduce(frames);
 
+    // What the card shows is what runs, and so what the call is drawn with.
     expect(assistant(requested)).toMatchObject({
-      parts: [{ type: "step_start" }, { state: "approval_requested" }]
+      parts: [
+        { type: "step_start" },
+        {
+          state: "approval_requested",
+          input: { title: "X" },
+          interactions: [approval("i1", { title: "X" })]
+        }
+      ]
     });
 
-    const answer: Frame[] = [
-      {
-        type: "interaction_resolved",
-        id: "i1",
-        tool_call_id: "c1"
-      },
-      {
-        type: "tool_output_denied",
-        id: "c1",
-        name: "save_note",
-        summary: "{\"error\":\"declined\"}"
-      }
-    ];
-    const settled = answer.reduce((reduction, frame) => applyFrame(reduction, frame), requested);
+    const approved = applyFrame(requested, {
+      type: "interaction_resolved",
+      tool_call_id: "c1",
+      interaction_id: "i1",
+      answer: { approved: true }
+    });
 
-    expect(assistant(settled)).toMatchObject({
-      parts: [{ type: "step_start" }, { state: "output_denied", summary: "{\"error\":\"declined\"}" }]
+    expect(assistant(approved)).toMatchObject({ parts: [{ type: "step_start" }, { state: "approval_responded" }] });
+
+    const settled = applyFrame(approved, {
+      type: "tool_output_available",
+      tool_call_id: "c1",
+      name: "save_note",
+      output: null,
+      clipped: true
+    });
+
+    expect(assistant(settled)).toEqual({
+      role: "assistant",
+      parts: [
+        { type: "step_start" },
+        {
+          type: "tool",
+          tool_call_id: "c1",
+          name: "save_note",
+          input: { title: "X" },
+          interactions: [{ ...approval("i1", { title: "X" }), answer: { approved: true } }],
+          state: "output_available",
+          output: null,
+          clipped: true
+        }
+      ]
     });
   });
 
-  it("keeps what a call asked, whatever came of it, and what the user said in declining", () => {
+  it("keeps each card a call showed with its answer, whatever came of the call", () => {
     const settled = reduce([
       { type: "step_start" },
-      ...asked("approval", "c1"),
+      ...asked(approval("i1"), REFUSAL, "c1"),
       {
         type: "tool_output_denied",
-        id: "c1",
-        name: "save_note",
-        summary: "{}",
-        words: "三天"
+        tool_call_id: "c1",
+        name: "save_note"
       },
-      ...asked("question", "c2"),
+      ...asked(QUESTIONS, CHOICE, "c2"),
       {
         type: "tool_output_unknown",
-        id: "c2",
-        name: "save_note",
-        summary: "{}"
+        tool_call_id: "c2",
+        name: "save_note"
       }
     ]);
 
     expect(assistant(settled)).toMatchObject({
       parts: [
         { type: "step_start" },
-        {
-          state: "output_denied",
-          asked: "approval",
-          words: "三天"
-        },
-        { state: "output_unknown", asked: "question" }
+        { state: "output_denied", interactions: [{ ...approval("i1"), answer: REFUSAL }] },
+        { state: "output_unknown", interactions: [{ ...QUESTIONS, answer: CHOICE }] }
       ]
     });
+  });
+
+  it.each([
+    {
+      name: "an end nobody saw",
+      frame: {},
+      tells: false
+    },
+    {
+      name: "an error its view is not to see",
+      frame: { error: null },
+      tells: true
+    }
+  ])("tells $name apart in an unknown outcome", ({ frame, tells }) => {
+    const settled = reduce([
+      { type: "step_start" },
+      {
+        type: "tool_input_available",
+        tool_call_id: "c1",
+        name: "save_note",
+        input: {}
+      },
+      {
+        type: "tool_output_unknown",
+        tool_call_id: "c1",
+        name: "save_note",
+        ...frame
+      }
+    ]);
+    const message = assistant(settled);
+
+    expect("error" in (message.role === "assistant" ? message.parts[1]! : {})).toBe(tells);
   });
 
   it("files each data part after its own call, whatever the order of the round's calls", () => {
@@ -218,13 +287,13 @@ describe("applyFrame", () => {
       { type: "step_start" },
       {
         type: "tool_input_available",
-        id: "c1",
+        tool_call_id: "c1",
         name: "search",
         input: {}
       },
       {
         type: "tool_input_available",
-        id: "c2",
+        tool_call_id: "c2",
         name: "search",
         input: {}
       },
@@ -242,9 +311,9 @@ describe("applyFrame", () => {
       },
       {
         type: "tool_output_available",
-        id: "c1",
+        tool_call_id: "c1",
         name: "search",
-        summary: "{}"
+        output: {}
       },
       {
         type: "data",
@@ -349,21 +418,25 @@ describe("settleInterrupted and appendNotice", () => {
       { type: "step_start" },
       {
         type: "tool_input_available",
-        id: "c1",
+        tool_call_id: "c1",
         name: "save_note",
         input: {}
       },
       {
         type: "interaction_request",
-        id: "i1",
         tool_call_id: "c1",
-        kind: "approval",
         name: "save_note",
-        payload: {}
+        interaction: approval("i1", { title: "X" })
       }
     ]);
 
     expect(assistant(settleInterrupted(streamed))).toMatchObject({ parts: [{ type: "step_start" }, { tool_call_id: "c1", state: "output_unknown" }] });
+  });
+
+  it("take a denial heard for the call's end", () => {
+    const denied = reduce([{ type: "step_start" }, ...asked(approval("i1"), REFUSAL, "c1")]);
+
+    expect(assistant(settleInterrupted(denied))).toMatchObject({ parts: [{ type: "step_start" }, { state: "output_denied" }] });
   });
 
   it("settle the calls still in flight and note the verdict", () => {
@@ -371,24 +444,24 @@ describe("settleInterrupted and appendNotice", () => {
       { type: "step_start" },
       {
         type: "tool_input_start",
-        id: "c1",
+        tool_call_id: "c1",
         name: "save_note"
       },
       {
         type: "tool_input_available",
-        id: "c2",
+        tool_call_id: "c2",
         name: "list_notes",
         input: {}
       },
       {
         type: "tool_output_available",
-        id: "c2",
+        tool_call_id: "c2",
         name: "list_notes",
-        summary: "{}"
+        output: {}
       },
       {
         type: "tool_input_available",
-        id: "c3",
+        tool_call_id: "c3",
         name: "sync",
         input: {}
       }
@@ -398,7 +471,7 @@ describe("settleInterrupted and appendNotice", () => {
     expect(assistant(settled)).toMatchObject({
       parts: [
         { type: "step_start" },
-        { tool_call_id: "c1", state: "interrupted" },
+        { tool_call_id: "c1", state: "not_executed" },
         { tool_call_id: "c2", state: "output_available" },
         // It may have been running as the stream broke: nobody here knows.
         { tool_call_id: "c3", state: "output_unknown" },
@@ -415,7 +488,7 @@ function recordedCall(id: string, state: ToolState): AssistantPart {
     name: "save_note",
     input: {},
     state
-  };
+  } as ToolPart;
 }
 
 describe("endedCalls", () => {
@@ -423,7 +496,7 @@ describe("endedCalls", () => {
   const last: AssistantPart[] = [
     recordedCall("c2", "output_available"),
     recordedCall("c3", "output_unknown"),
-    recordedCall("c4", "interrupted")
+    recordedCall("c4", "not_executed")
   ];
   const messages: UiMessage[] = [
     userMessage("earlier"),

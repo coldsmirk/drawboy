@@ -1,17 +1,20 @@
 // The conversation the view shows.
 
-import type { AssistantClientState } from "../client";
+import type { AssistantClient, AssistantClientState } from "../client";
 import type { SessionDetail } from "../protocol";
-import type { Notices } from "./notices";
+import type { Cards } from "./cards";
+import type { Drafts } from "./draft";
+import type { Errors } from "./errors";
 import type { Queue } from "./queue";
-import type { SessionCache } from "./session-cache";
+import type { SessionRecord } from "./record";
+import type { Requests } from "./requests";
 import type { Store } from "./store";
 import type { ToolResults } from "./tool-results";
 import type { View } from "./view";
 import type { Watch } from "./watch";
 
-import { INITIAL_STATE } from "./store";
-import { usageOf } from "./usage";
+import { TransportError } from "../transport";
+import { draftOf } from "./queue";
 
 export interface Navigation {
   /**
@@ -21,126 +24,159 @@ export interface Navigation {
   /**
    * Load a stored conversation into the view.
    */
-  open: (id: string) => Promise<void>;
+  open: AssistantClient["openSession"];
 }
 
 export interface NavigationParts {
   store: Store;
   view: View;
-  cache: SessionCache;
-  notices: Notices;
+  requests: Requests;
+  errors: Errors;
+  drafts: Drafts;
   queue: Queue;
+  cards: Cards;
   watch: Watch;
+  record: SessionRecord;
   toolResults: ToolResults;
+  /**
+   * Sends what waited while the view could not send.
+   */
+  drain: () => void;
 }
 
-// A fresh view, keeping what outlives views (the status, the model picked): what was queued in
-// the old one goes back to the user rather than out into the new one.
-function freshView(state: AssistantClientState): AssistantClientState {
-  return {
-    ...INITIAL_STATE,
-    compactingSession: state.compactingSession,
-    assistant: state.assistant,
-    model: state.model,
-    handedBack: [...state.handedBack, ...state.queue]
-  };
-}
-
-// Put a loaded conversation in the view; returns the view's generation as it took it.
-function show({
+export function createNavigation({
   store,
   view,
-  toolResults
-}: NavigationParts, detail: SessionDetail): number {
-  // The view's own conversation read again: what ended since is news. Another's calls that
-  // ended before it was opened are not.
-  const readAgain = detail.id === store.getState().sessionId;
+  requests,
+  errors,
+  drafts,
+  queue,
+  cards,
+  watch,
+  record,
+  toolResults,
+  drain
+}: NavigationParts): Navigation {
+  // The conversation loading into the view; the last one asked for alone stands.
+  let loading: { id: string } | null = null;
 
-  view.leave();
-
-  if (!readAgain) {
-    toolResults.passOver(detail);
+  // Leave the view for another that shows `next`. What was queued in the old one goes back to the
+  // user rather than out into the new one; the status, the model picked and the draft stay.
+  function leaveFor(next: Pick<AssistantClientState, "messages" | "sessionId"> & Partial<AssistantClientState>): void {
+    loading = null;
+    view.leave();
+    drafts.giveBack(queue.withdraw().map(message => draftOf(message)));
+    cards.clear();
+    errors.clear();
+    store.setState({
+      status: "idle",
+      usage: null,
+      compacting: false,
+      loadingSession: false,
+      retry: null,
+      cancelling: false,
+      ...next
+    });
   }
 
-  const { generation } = view;
+  // Call off the conversation that is loading, for the one on view.
+  function stay(): void {
+    if (loading === null) {
+      return;
+    }
 
-  view.observed = detail.turn_active ? detail.turn_message_id : null;
-
-  // The conversation goes on with the model it last ran on, while that one is offered (the
-  // status may not be read yet: the send finds out).
-  const resumed = detail.model !== null && (store.getState().assistant?.models.some(choice => choice.id === detail.model) ?? true);
-
-  store.setState({
-    ...freshView(store.getState()),
-    sessionId: detail.id,
-    messages: detail.messages,
-    usage: usageOf(detail.context),
-    status: detail.turn_active ? "observing" : "idle",
-    model: (resumed ? detail : store.getState()).model
-  });
-
-  if (readAgain) {
-    toolResults.fromRecord(detail);
+    loading = null;
+    store.setState({ loadingSession: false });
+    // What waited while it loaded goes out.
+    drain();
   }
 
-  return generation;
-}
+  // Watch the turn the conversation on view was opened in the middle of.
+  async function watchOpened(sessionId: string): Promise<void> {
+    if (await watch.run(sessionId) === "gone") {
+      store.setState({ status: "idle", cancelling: false });
+    }
 
-export function createNavigation(parts: NavigationParts): Navigation {
-  const {
-    store,
-    view,
-    cache,
-    notices,
-    queue,
-    watch
-  } = parts;
-  // Bumped by every session opening, so a slower one cannot land over a later one.
-  let openings = 0;
+    drain();
+  }
+
+  // Put a loaded conversation in the view.
+  function show(detail: SessionDetail): void {
+    const {
+      assistant,
+      model,
+      sessionId
+    } = store.getState();
+    // The view's own conversation read again: what ended since is news. Another's calls that
+    // ended before it was opened are not.
+    const readAgain = detail.id === sessionId;
+    // The conversation goes on with the model it last ran on, while that one is offered (the
+    // status may not be read yet: the send finds out).
+    const resumed = detail.model !== null && (assistant?.models.some(choice => choice.id === detail.model) ?? true);
+
+    if (!readAgain) {
+      toolResults.passOver(detail);
+    }
+
+    store.batch(() => {
+      leaveFor({
+        sessionId: detail.id,
+        messages: detail.messages,
+        status: detail.turn_active ? "observing" : "idle",
+        model: resumed ? detail.model : model
+      });
+      record.show(detail);
+    });
+
+    if (detail.turn_active) {
+      view.observe(detail.turn_message_id);
+      void watchOpened(detail.id);
+    }
+  }
 
   return {
     begin: () => {
-      view.leave();
-      store.setState(freshView(store.getState()));
+      store.batch(() => {
+        leaveFor({ sessionId: null, messages: [] });
+      });
     },
 
     open: async id => {
-      if (id === store.getState().sessionId && store.getState().status !== "idle") {
-        // The view already shows this session live.
-        return;
+      const { sessionId, status } = store.getState();
+
+      if (id === sessionId && (status !== "idle" || (loading !== null && loading.id !== id))) {
+        // The view shows this conversation already, live where a turn of it runs.
+        stay();
+
+        return "opened";
       }
 
       // The view stays whole — its stream, its card, its queue — until the conversation to show
       // has loaded: a load that fails leaves the user where they were.
-      const opening = ++openings;
-      const { generation } = view;
+      const opening = { id };
 
+      loading = opening;
       store.setState({ loadingSession: true });
 
-      let detail: SessionDetail;
-
       try {
-        detail = await cache.read(id);
-      } catch (error) {
-        if (opening === openings && generation === view.generation) {
-          store.setState({ loadingSession: false });
-          notices.fail("session_load_failed", error);
-          // What waited while the view was loading goes out after all.
-          queue.drain();
+        const detail = await requests.readSession(id);
+
+        if (loading !== opening) {
+          return "superseded";
         }
 
-        return;
-      }
+        show(detail);
 
-      if (opening !== openings || generation !== view.generation) {
-        return;
-      }
+        return "opened";
+      } catch (error) {
+        if (loading !== opening) {
+          return "superseded";
+        }
 
-      const opened = show(parts, detail);
+        errors.fail("session_load_failed", error);
+        stay();
 
-      if (detail.turn_active) {
-        await watch.run(detail.id, opened);
-        queue.drain();
+        return error instanceof TransportError && error.status === 404 ? "not_found" : "failed";
       }
     }
   };

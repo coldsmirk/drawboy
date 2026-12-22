@@ -3,17 +3,17 @@
 import type { AssistantClient, AssistantClientAdapters, AssistantClientOptions } from "../client";
 
 import { createCards } from "./cards";
+import { createTellChanged } from "./changes";
 import { createCompaction } from "./compaction";
-import { createDraft } from "./draft";
+import { createDrafts } from "./draft";
+import { createErrors } from "./errors";
 import { createFrameLog } from "./frame-log";
 import { createFrameObserver } from "./frames";
 import { createNavigation } from "./navigation";
-import { createNotices } from "./notices";
 import { createQueue } from "./queue";
 import { createSessionRecord } from "./record";
 import { createRequests } from "./requests";
 import { createSending } from "./send";
-import { createSessionCache } from "./session-cache";
 import { createSessions } from "./sessions";
 import { createStatus } from "./status";
 import { CANCEL_GRACE_MS, createStop } from "./stop";
@@ -24,21 +24,27 @@ import { createTurns } from "./turn";
 import { createView } from "./view";
 import { createWatch } from "./watch";
 
+/**
+ * The pause before a broken or watched turn is first read back.
+ */
+const RECONCILE_PAUSE_MS = 800;
+
 // What the other parts stand on: the state, the view, and the ways to the server and the host.
 function createFoundation(adapters: AssistantClientAdapters) {
   const store = createStore();
-  const notices = createNotices(adapters, store);
-  const requests = createRequests(adapters, notices);
+  const errors = createErrors(adapters, store);
+  const requests = createRequests(adapters, errors);
 
   return {
     store,
     view: createView(),
-    notices,
+    errors,
     requests,
-    cache: createSessionCache(adapters, requests),
     status: createStatus(store, requests),
-    draft: createDraft(store),
-    toolResults: createToolResults(adapters)
+    drafts: createDrafts(store),
+    queue: createQueue(store),
+    toolResults: createToolResults(adapters),
+    tellChanged: createTellChanged(adapters)
   };
 }
 
@@ -47,72 +53,34 @@ type Foundation = ReturnType<typeof createFoundation>;
 // What a turn goes through: streamed, answered, stopped, read back, watched.
 function createTurnPath(
   adapters: AssistantClientAdapters,
-  {
-    store,
-    view,
-    notices,
-    requests,
-    cache,
-    status,
-    draft,
-    toolResults
-  }: Foundation,
-  { pause, grace }: { pause: number; grace: number }
+  foundation: Foundation,
+  { reconcilePauseMs: pause = RECONCILE_PAUSE_MS, cancelGraceMs: grace = CANCEL_GRACE_MS }: AssistantClientOptions
 ) {
   const frameLog = createFrameLog();
-  const record = createSessionRecord({
-    store,
-    view,
-    requests,
-    toolResults,
-    pause
-  });
+  const record = createSessionRecord(foundation);
   const watch = createWatch({
-    store,
-    view,
-    requests,
+    ...foundation,
     record,
     pause
   });
-  const stop = createStop({
-    store,
-    view,
-    requests,
-    notices,
-    watch,
-    draft,
-    grace
-  });
-  const cards = createCards({
-    store,
-    view,
-    requests,
-    notices,
-    pause
-  });
+  const stop = createStop({ ...foundation, grace });
+  const cards = createCards({ ...foundation, pause });
   const observe = createFrameObserver({
+    ...foundation,
     adapters,
-    store,
-    view,
     cards,
     stop
   });
   const readStream = createStreamReader({
-    store,
-    view,
+    ...foundation,
     observe,
-    frameLog,
-    toolResults
+    frameLog
   });
   const turns = createTurns({
-    store,
-    view,
-    requests,
-    notices,
-    draft,
-    status,
-    cache,
+    ...foundation,
     record,
+    cards,
+    stop,
     watch,
     readStream,
     pause
@@ -135,80 +103,41 @@ export function createAssistantClient(
   const foundation = createFoundation(adapters);
   const {
     store,
-    view,
-    notices,
+    errors,
     requests,
-    cache,
     status,
-    draft,
-    toolResults
+    drafts,
+    queue
   } = foundation;
-  const {
-    frameLog,
-    record,
-    watch,
-    stop,
-    cards,
-    turns
-  } = createTurnPath(adapters, foundation, {
-    pause: options.reconcilePauseMs ?? 800,
-    grace: options.cancelGraceMs ?? CANCEL_GRACE_MS
-  });
-  const queue = createQueue(store, turns);
-  const sending = createSending({
-    store,
-    turns,
-    queue,
-    cards,
-    draft
-  });
+  const path = createTurnPath(adapters, foundation, options);
+  const sending = createSending({ ...foundation, ...path });
   const navigation = createNavigation({
-    store,
-    view,
-    cache,
-    notices,
-    queue,
-    watch,
-    toolResults
+    ...foundation,
+    ...path,
+    drain: sending.drain
   });
-  const sessions = createSessions({
-    store,
-    requests,
-    notices,
-    cache,
-    navigation
-  });
-  const compaction = createCompaction({
-    store,
-    view,
-    requests,
-    notices,
-    cache,
-    record,
-    status
-  });
+  const sessions = createSessions({ ...foundation, navigation });
+  const compaction = createCompaction({ ...foundation, ...path });
 
   return {
     getState: store.getState,
     subscribe: store.subscribe,
     send: sending.send,
+    submitDraft: sending.submitDraft,
     askAgain: sending.askAgain,
-    fillDraft: draft.fill,
+    setDraft: drafts.set,
     dequeue: queue.remove,
-    cancel: stop.cancel,
-    takeHandedBack: draft.take,
+    cancel: path.stop.cancel,
     selectModel: status.choose,
     newSession: navigation.begin,
     openSession: navigation.open,
-    answerInteraction: async answer => {
-      await cards.answer(answer);
-    },
+    answerInteraction: path.cards.answer,
     compactSession: compaction.run,
     deleteSession: sessions.remove,
     refreshStatus: status.read,
     fetchSessions: sessions.list,
-    dismissNotice: notices.dismiss,
-    subscribeFrames: frameLog.subscribe,
+    clearError: errors.clear,
+    subscribeFrames: path.frameLog.subscribe,
     readSession: requests.readSession
   };
 }

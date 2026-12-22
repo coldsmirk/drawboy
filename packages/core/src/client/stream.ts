@@ -1,5 +1,6 @@
 // A turn's stream, read to its end.
 
+import type { Frame } from "../protocol";
 import type { TurnReduction } from "../reducer";
 import type { FrameLog } from "./frame-log";
 import type { ObserveFrame } from "./frames";
@@ -8,17 +9,17 @@ import type { ToolResults } from "./tool-results";
 import type { View } from "./view";
 
 import { parseFrame } from "../protocol";
-import { applyFrame } from "../reducer";
+import { applyFrame, hasEnded } from "../reducer";
 import { SseDataParser } from "../sse";
+import { toolPartOf } from "./tool-part";
 
 /**
- * Read a turn's stream to its end, reporting each new reduction to `track`. Resolves whether the
- * server's `finish` arrived.
+ * Read a turn's stream into the view to its end, reporting each new reduction to `track`. Resolves
+ * whether the server's `finish` arrived.
  */
 export type ReadStream = (
   response: Response,
   reduction: TurnReduction,
-  generation: number,
   track: (reduction: TurnReduction) => void
 ) => Promise<boolean>;
 
@@ -37,7 +38,32 @@ export function createStreamReader({
   frameLog,
   toolResults
 }: StreamParts): ReadStream {
-  return async (response, reduction, generation, track) => {
+  // Show one frame of the turn, all it changes at once.
+  function take(frame: Frame, reduction: TurnReduction): TurnReduction {
+    const next = applyFrame(reduction, frame);
+
+    frameLog.log({
+      kind: "frame",
+      frame,
+      at: Date.now()
+    });
+    store.batch(() => {
+      observe(frame);
+      store.setState({ messages: next.messages });
+    });
+
+    const { sessionId } = store.getState();
+    const call = "tool_call_id" in frame ? toolPartOf(next.messages, frame.tool_call_id) : undefined;
+
+    if (sessionId !== null && call !== undefined && hasEnded(call)) {
+      toolResults.ended(sessionId, call);
+    }
+
+    return next;
+  }
+
+  return async (response, reduction, track) => {
+    const { signal } = view;
     const reader = response.body?.getReader();
 
     if (!reader) {
@@ -62,17 +88,9 @@ export function createStreamReader({
         for (const payload of payloads) {
           const frame = parseFrame(payload);
 
-          if (frame !== null && generation === view.generation && !finished) {
-            frameLog.log({
-              kind: "frame",
-              frame,
-              at: Date.now()
-            });
-            observe(frame);
-            current = applyFrame(current, frame);
+          if (frame !== null && !signal.aborted && !finished) {
+            current = take(frame, current);
             track(current);
-            store.setState({ messages: current.messages });
-            toolResults.fromFrame(store.getState().sessionId, frame, current.messages);
             finished = frame.type === "finish";
           }
         }
@@ -81,7 +99,7 @@ export function createStreamReader({
       // Whatever ended the read, release the connection.
       await reader.cancel().catch(() => undefined);
 
-      if (generation === view.generation) {
+      if (!signal.aborted) {
         frameLog.log({
           kind: "end",
           finished,

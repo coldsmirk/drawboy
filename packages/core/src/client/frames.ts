@@ -19,40 +19,27 @@ export interface FrameParts {
   stop: Stop;
 }
 
-// A tool's `data` part, told to the host besides its place in the transcript.
-function tellData({ onData }: AssistantClientAdapters, frame: Extract<Frame, { type: "data" }>): void {
-  if (onData) {
-    isolate(() => onData({
-      toolCallId: frame.tool_call_id,
-      dataType: frame.data_type,
-      payload: frame.payload
-    }));
-  }
-}
-
 export function createFrameObserver({
-  adapters,
+  adapters: { onData },
   store,
   view,
   cards,
   stop
 }: FrameParts): ObserveFrame {
-  // The server started the turn: it names the session it runs in.
+  // The server started the turn: it names the session it runs in, and a stop asked before has a
+  // turn to stop.
   function started(sessionId: string): void {
     const { running } = view;
 
+    store.setState({ status: "streaming", sessionId });
+
     if (running) {
+      clearTimeout(running.grace);
       running.started = true;
       running.sessionId = sessionId;
-
-      if (running.cancelled) {
-        // A stop pressed before the server started the turn: now it has a name.
-        clearTimeout(running.grace);
-        void stop.deliver(running, sessionId, running.messageId);
-      }
+      running.landed();
+      void stop.deliver(running);
     }
-
-    store.setState({ status: "streaming", sessionId });
   }
 
   return frame => {
@@ -63,11 +50,17 @@ export function createFrameObserver({
       }
 
       case "usage": {
+        const {
+          used,
+          max,
+          source
+        } = frame;
+
         store.setState({
           usage: {
-            used: frame.used,
-            max: frame.max,
-            source: frame.source
+            used,
+            max,
+            source
           }
         });
         break;
@@ -84,14 +77,9 @@ export function createFrameObserver({
       }
 
       case "retry": {
-        store.setState({
-          retry: {
-            attempt: frame.attempt,
-            maxAttempts: frame.max_attempts,
-            delayMs: frame.delay_ms,
-            code: frame.code
-          }
-        });
+        const { type: _type, ...retry } = frame;
+
+        store.setState({ retry });
         break;
       }
 
@@ -109,12 +97,15 @@ export function createFrameObserver({
       }
 
       case "interaction_resolved": {
-        cards.resolved(frame);
+        cards.resolved(frame.interaction_id);
         break;
       }
 
       case "data": {
-        tellData(adapters, frame);
+        if (onData) {
+          isolate(() => onData(frame));
+        }
+
         break;
       }
 

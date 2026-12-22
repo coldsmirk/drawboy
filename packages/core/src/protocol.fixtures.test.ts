@@ -11,8 +11,11 @@ import framesFixture from "../../../protocol/fixtures/frames.json";
 import auditUnavailable from "../../../protocol/fixtures/turns/audit_unavailable.json";
 import compaction from "../../../protocol/fixtures/turns/compaction.json";
 import denied from "../../../protocol/fixtures/turns/denied.json";
-import deniedWithWords from "../../../protocol/fixtures/turns/denied_with_words.json";
+import deniedWithReason from "../../../protocol/fixtures/turns/denied_with_reason.json";
+import preparedInput from "../../../protocol/fixtures/turns/prepared_input.json";
 import providerError from "../../../protocol/fixtures/turns/provider_error.json";
+import questions from "../../../protocol/fixtures/turns/questions.json";
+import toolEnds from "../../../protocol/fixtures/turns/tool_ends.json";
 import toolRounds from "../../../protocol/fixtures/turns/tool_rounds.json";
 import truncated from "../../../protocol/fixtures/turns/truncated.json";
 import { parseFrame } from "./protocol";
@@ -27,8 +30,11 @@ const TURNS: Record<string, unknown> = {
   audit_unavailable: auditUnavailable,
   compaction,
   denied,
-  denied_with_words: deniedWithWords,
+  denied_with_reason: deniedWithReason,
+  prepared_input: preparedInput,
   provider_error: providerError,
+  questions,
+  tool_ends: toolEnds,
   tool_rounds: toolRounds,
   truncated
 };
@@ -50,7 +56,7 @@ const FRAME_KINDS: Array<Frame["type"]> = [
   "tool_output_error",
   "tool_output_denied",
   "tool_output_unknown",
-  "tool_output_interrupted",
+  "tool_not_executed",
   "interaction_request",
   "interaction_resolved",
   "data",

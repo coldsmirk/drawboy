@@ -1,14 +1,17 @@
 // The card that waits for the user, from its request to its answer.
 
+import type { AnswerOutcome, AssistantClient } from "../client";
 import type { AnswerResponse, Frame, InteractionAnswer } from "../protocol";
-import type { Notices } from "./notices";
+import type { Errors } from "./errors";
 import type { Requests } from "./requests";
 import type { Store } from "./store";
 import type { View } from "./view";
 
-import { deliverAnswer, holdsAnswer } from "../answer-delivery";
+import { deliverAnswer } from "../answer-delivery";
+import { answerOf, sameAnswer } from "../interactions";
+import { hasEnded } from "../reducer";
+import { createPace } from "./pace";
 import { sessionPath } from "./requests";
-import { sleep } from "./sleep";
 import { toolPartOf } from "./tool-part";
 
 /**
@@ -24,20 +27,23 @@ export interface Cards {
   /**
    * The stream said a card was resolved.
    */
-  resolved: (frame: Extract<Frame, { type: "interaction_resolved" }>) => void;
+  resolved: (id: string) => void;
   /**
-   * Answer the waiting card; resolves whether the answer went through. The card stays, inert,
-   * from here on: the stream lets it go, and only an answer that did not land makes it answerable
-   * again.
+   * No card waits any more: the view's turn is over, or the view has no stream to be told on.
    */
-  answer: (answer: InteractionAnswer) => Promise<boolean>;
+  clear: () => void;
+  /**
+   * Answer the card `id` names. The card stays, inert, from here on: the stream lets it go, and only
+   * an answer that reached no card makes it answerable again.
+   */
+  answer: AssistantClient["answerInteraction"];
 }
 
 export interface CardParts {
   store: Store;
   view: View;
   requests: Requests;
-  notices: Notices;
+  errors: Errors;
   pause: number;
 }
 
@@ -45,80 +51,115 @@ export function createCards({
   store,
   view,
   requests,
-  notices,
+  errors,
   pause
 }: CardParts): Cards {
-  // The card the stream said was resolved last.
-  let resolvedInteraction: string | null = null;
+  // The answer on its way, which the same answer given again joins.
+  let travelling: { id: string; answer: InteractionAnswer; outcome: Promise<AnswerOutcome> } | null = null;
+
+  // Send the answer to the waiting card `id` of the call `callId`.
+  async function send(sessionId: string, callId: string, id: string, answer: InteractionAnswer): Promise<AnswerOutcome> {
+    const { signal } = view;
+    const pace = createPace(pause);
+
+    // What the card says of the answer, as the stream or the record shows it.
+    const verdict = () => {
+      const call = toolPartOf(store.getState().messages, callId);
+      const taken = call && answerOf(call, id);
+
+      if (taken !== undefined) {
+        return sameAnswer(taken, answer) ? "landed" : "stale";
+      }
+
+      return signal.aborted || store.getState().status === "idle" || (call !== undefined && hasEnded(call)) ? "stale" : null;
+    };
+
+    const delivery = await deliverAnswer({
+      post: () => requests.call<AnswerResponse>(
+        `${sessionPath(sessionId)}/interactions/${encodeURIComponent(id)}`,
+        { method: "POST", body: answer }
+      ),
+      verdict,
+      told: () => store.until(() => verdict() !== null),
+      pause: pace.wait,
+      attempts: ANSWER_ATTEMPTS
+    });
+
+    if (delivery.outcome === "landed") {
+      return "landed";
+    }
+
+    if (delivery.outcome === "failed" && store.getState().pendingInteraction?.interaction.id === id) {
+      store.setState({ answering: false });
+    }
+
+    errors.fail(delivery.outcome === "stale" ? "interaction_stale" : "interaction_failed", delivery.cause);
+
+    return delivery.outcome;
+  }
 
   return {
-    requested: frame => {
+    requested: ({
+      tool_call_id: callId,
+      name,
+      interaction
+    }) => {
       store.setState({
         pendingInteraction: {
-          id: frame.id,
-          toolCallId: frame.tool_call_id,
-          kind: frame.kind,
-          name: frame.name,
-          payload: frame.payload
+          tool_call_id: callId,
+          name,
+          interaction
         },
         answering: false
       });
     },
 
-    resolved: frame => {
-      resolvedInteraction = frame.id;
-
-      if (store.getState().pendingInteraction?.id === frame.id) {
+    resolved: id => {
+      if (store.getState().pendingInteraction?.interaction.id === id) {
         store.setState({ pendingInteraction: null, answering: false });
       }
     },
 
-    answer: async answer => {
+    clear: () => {
+      if (store.getState().pendingInteraction !== null) {
+        store.setState({ pendingInteraction: null, answering: false });
+      }
+    },
+
+    answer: async (id, answer) => {
+      if (travelling?.id === id && sameAnswer(travelling.answer, answer)) {
+        return await travelling.outcome;
+      }
+
       const {
         pendingInteraction: pending,
         sessionId,
         answering
       } = store.getState();
 
-      if (!pending || sessionId === null || answering) {
-        return false;
+      if (pending?.interaction.id !== id || sessionId === null || answering) {
+        errors.raise("interaction_stale");
+
+        return "stale";
       }
 
       store.setState({ answering: true });
 
-      const turn = view.running;
-      const { generation } = view;
+      const outcome = send(sessionId, pending.tool_call_id, id, answer);
 
-      const landed = (): boolean => {
-        const recorded = toolPartOf(store.getState().messages, pending.toolCallId);
-
-        return resolvedInteraction === pending.id || (recorded !== undefined && holdsAnswer(recorded, answer));
+      travelling = {
+        id,
+        answer,
+        outcome
       };
 
-      const turnOver = (): boolean => generation !== view.generation || (view.running !== turn && store.getState().status !== "observing");
-
-      const delivery = await deliverAnswer({
-        post: () => requests.call<AnswerResponse>(
-          `${sessionPath(sessionId)}/interactions/${encodeURIComponent(pending.id)}`,
-          { method: "POST", body: answer }
-        ),
-        landed,
-        told: () => store.until(() => landed() || turnOver()),
-        pause: () => sleep(pause),
-        attempts: ANSWER_ATTEMPTS
-      });
-
-      if (delivery.outcome === "landed") {
-        return true;
+      try {
+        return await outcome;
+      } finally {
+        if (travelling.outcome === outcome) {
+          travelling = null;
+        }
       }
-
-      if (delivery.outcome === "failed" && store.getState().pendingInteraction?.id === pending.id) {
-        store.setState({ answering: false });
-      }
-
-      notices.fail("interaction_failed", delivery.error);
-
-      return false;
     }
   };
 }

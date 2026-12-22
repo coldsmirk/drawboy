@@ -1,38 +1,33 @@
 // An answer's way to the card it is for. The server's word on it is the stream's
-// `interaction_resolved` or, where the stream broke, the turn's record (docs/PROTOCOL.md §5.3). A
-// request that broke off says nothing of whether the answer landed: it is sent again, which is safe
-// — a card takes one answer. A refusal of that sending because no card waits says as little: the
-// answer sent before may have been taken, or the turn may have ended with the connection.
+// `interaction_resolved` or, where the stream broke, the turn's record (docs/PROTOCOL.md §5.3): the
+// answer the card kept. A request that broke off says nothing of whether the answer landed: it is
+// sent again, which is safe — a card takes one answer. A refusal of that sending because no card
+// waits says as little: the answer sent before may have been taken, or the turn may have ended with
+// the connection.
 
-import type { AssistantPart, InteractionAnswer, ToolState } from "./protocol";
+import type { AnswerResponse } from "./protocol";
 
 import { TransportError } from "./transport";
 
 /**
  * What became of an answer. `landed`: the card took it, and the stream lets the card go. `stale`:
- * the card had been answered already, or its turn had ended. `failed`: it reached no card, which
- * waits still.
+ * the card took another, or its turn had ended. `failed`: it reached no card, which waits still.
  */
 export type AnswerDelivery
   = | { outcome: "landed" }
-    | { outcome: "stale" | "failed"; error: unknown };
-
-/**
- * How a call ended whose card was answered: one still waiting as its turn ended is `interrupted`.
- */
-const ANSWERED_STATES: ReadonlySet<ToolState> = new Set(["output_available", "output_error", "output_denied", "output_unknown"]);
+    | { outcome: "stale" | "failed"; cause?: unknown };
 
 export interface AnswerRoute {
   /**
    * One request carrying the answer. Rejects with what refused it, or cut it off.
    */
-  post: () => Promise<unknown>;
+  post: () => Promise<AnswerResponse>;
   /**
-   * Whether the stream, or the turn's record, has said the answer landed.
+   * What the card says of the answer: that it took it, that it never will, or nothing yet (`null`).
    */
-  landed: () => boolean;
+  verdict: () => "landed" | "stale" | null;
   /**
-   * Resolves once the answer is said to have landed, or the turn is over and its record shown.
+   * Resolves once the card has said.
    */
   told: () => Promise<void>;
   /**
@@ -46,21 +41,11 @@ export interface AnswerRoute {
 }
 
 /**
- * Whether `call`, as the turn's record holds it, was answered with `answer`: what the user said
- * instead of approving stands with it, and a verdict without words left it run or denied.
- */
-export function holdsAnswer(call: Extract<AssistantPart, { type: "tool" }>, answer: InteractionAnswer): boolean {
-  return "words" in answer && answer.words !== undefined
-    ? call.words === answer.words
-    : ANSWERED_STATES.has(call.state);
-}
-
-/**
- * Whether the server behind any gateway gave its verdict: a client error, or a refusal in the
- * protocol's own shape.
+ * Whether the server behind any gateway gave its verdict: a client error, or a refusal of
+ * drawboy's own.
  */
 function isVerdict(error: unknown): error is TransportError {
-  return error instanceof TransportError && (error.status < 500 || error.code !== "http_error");
+  return error instanceof TransportError && (error.status < 500 || error.code !== null);
 }
 
 /**
@@ -68,20 +53,29 @@ function isVerdict(error: unknown): error is TransportError {
  */
 export async function deliverAnswer({
   post,
-  landed,
+  verdict,
   told,
   pause,
   attempts
 }: AnswerRoute): Promise<AnswerDelivery> {
+  const settled = (cause?: unknown): AnswerDelivery => verdict() === "landed" ? { outcome: "landed" } : { outcome: "stale", cause };
+
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await post();
+      const { delivery } = await post();
 
-      return { outcome: "landed" };
+      if (delivery === "delivered") {
+        return { outcome: "landed" };
+      }
+
+      // On its way to the replica that runs the turn, where another may have come first.
+      await told();
+
+      return settled();
     } catch (error) {
       if (isVerdict(error)) {
         if (error.status !== 409) {
-          return { outcome: "failed", error };
+          return { outcome: "failed", cause: error };
         }
 
         // No card waits: it may have taken an earlier sending, which only the turn can tell.
@@ -89,22 +83,22 @@ export async function deliverAnswer({
           await told();
         }
 
-        return landed() ? { outcome: "landed" } : { outcome: "stale", error };
+        return settled(error);
       }
 
-      if (landed()) {
-        return { outcome: "landed" };
+      if (verdict() !== null) {
+        return settled(error);
       }
 
       if (attempt === attempts) {
-        return { outcome: "failed", error };
+        return { outcome: "failed", cause: error };
       }
     }
 
     await pause();
 
-    if (landed()) {
-      return { outcome: "landed" };
+    if (verdict() !== null) {
+      return settled();
     }
   }
 }
