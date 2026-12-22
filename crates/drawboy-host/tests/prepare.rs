@@ -31,14 +31,21 @@ enum Answer {
     ToolsNamedAlike,
 }
 
+/// What the host was told of a turn.
+#[derive(Clone, Debug, PartialEq)]
+struct AskedTurn {
+    begun_by_a_message: bool,
+    client_context: Option<Value>,
+}
+
 /// Answers as scripted, then always `Ready`.
 #[derive(Clone, Default)]
 struct DecidingHost {
     answers: Arc<Mutex<VecDeque<Answer>>>,
     /// Told of each time it is asked.
     asked: Arc<Notify>,
-    /// Of each turn it was asked of: whether a message began it, and its client's context.
-    turns: Arc<Mutex<Vec<(bool, Option<Value>)>>>,
+    /// Each turn it was asked of.
+    turns: Arc<Mutex<Vec<AskedTurn>>>,
     /// Set as an answer it was waiting for is given up.
     given_up: Arc<AtomicBool>,
 }
@@ -58,10 +65,10 @@ impl Drop for Wait<'_> {
 #[async_trait]
 impl Host for DecidingHost {
     async fn prepare(&self, turn: &TurnContext) -> Result<TurnSetup, HostRefusal> {
-        self.turns
-            .lock()
-            .unwrap()
-            .push((turn.message().is_some(), turn.client_context().cloned()));
+        self.turns.lock().unwrap().push(AskedTurn {
+            begun_by_a_message: turn.message().is_some(),
+            client_context: turn.client_context().cloned(),
+        });
         self.asked.notify_one();
         let answer = self.answers.lock().unwrap().pop_front();
         let setup = TurnSetup::new("You take notes.");
@@ -78,7 +85,7 @@ impl Host for DecidingHost {
             }
             Answer::Refuse(refusal) => Err(refusal),
             Answer::Panic => panic!("a host bug"),
-            Answer::ToolsNamedAlike => Ok(setup.tools(
+            Answer::ToolsNamedAlike => Ok(setup.with_tools(
                 ToolSet::new()
                     .tool(SaveNote(Arc::default()))
                     .tool(SaveNote(Arc::default())),
@@ -173,7 +180,7 @@ async fn assert_never_began(assistant: &Assistant) {
 #[tokio::test]
 async fn a_refused_first_message_leaves_no_conversation() {
     let refusal = HostRefusal::too_many_requests("quota_spent", "Today's quota is used up.")
-        .retry_after(Duration::from_secs(60));
+        .with_retry_after(Duration::from_secs(60));
     let bench = Bench::start(vec![Answer::Refuse(refusal)], vec![reply("Noted.")]).await;
     let assistant = bench.replica();
 
@@ -352,7 +359,13 @@ async fn a_compaction_is_asked_of_the_host_as_a_turn_is() {
     let asked = bench.host.turns.lock().unwrap().split_off(4);
     assert_eq!(
         asked,
-        vec![(false, Some(json!({ "page": "notes" }))); 3],
+        vec![
+            AskedTurn {
+                begun_by_a_message: false,
+                client_context: Some(json!({ "page": "notes" })),
+            };
+            3
+        ],
         "no message begins a compaction, and its client's context is told"
     );
 }

@@ -194,7 +194,7 @@ impl ProviderStore for PostgresProviderStore {
             .map_err(store_error)?;
         }
         transaction.commit().await.map_err(store_error)?;
-        provider_from(&row).map(PutOutcome::Saved)
+        provider_from(&row).map(|saved| PutOutcome::Saved(Box::new(saved)))
     }
 
     async fn adopt(

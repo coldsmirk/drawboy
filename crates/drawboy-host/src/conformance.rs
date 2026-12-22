@@ -456,7 +456,7 @@ async fn parked_cards_are_fenced_and_cleared(store: &impl SessionStore) {
         vec![
             Question::new("days", "改成几天？")
                 .option(QuestionOption::new("三天").with_description("until \"Friday\""))
-                .multi_select(),
+                .with_multi_select(true),
         ],
     );
     let parked = |store: &'static str| format!("park: {store}");
@@ -688,7 +688,7 @@ async fn deletes_respect_the_lease_and_the_owner(store: &impl SessionStore) {
 /// A put that saved.
 fn saved(outcome: PutOutcome) -> ProviderConfig {
     match outcome {
-        PutOutcome::Saved(record) => record,
+        PutOutcome::Saved(record) => *record,
         PutOutcome::Moved => panic!("expected the put to save"),
     }
 }

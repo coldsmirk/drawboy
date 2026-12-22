@@ -509,7 +509,7 @@ impl ProviderStore for InMemoryProviderStore {
                 offered.measured_at = update.base_url.clone();
             }
         }
-        Ok(PutOutcome::Saved(saved))
+        Ok(PutOutcome::Saved(Box::new(saved)))
     }
 
     async fn adopt(

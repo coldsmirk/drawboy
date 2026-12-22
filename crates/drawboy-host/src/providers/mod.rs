@@ -211,7 +211,7 @@ pub enum ProviderError {
 pub struct ProviderService {
     store: Arc<dyn ProviderStore>,
     /// Adopted into the store while nothing was ever saved.
-    seed: Option<ModelConfig>,
+    seed: Option<Arc<ModelConfig>>,
     http: SharedHttpClient,
 }
 
@@ -221,7 +221,11 @@ impl ProviderService {
         seed: Option<ModelConfig>,
         http: SharedHttpClient,
     ) -> Self {
-        Self { store, seed, http }
+        Self {
+            store,
+            seed: seed.map(Arc::new),
+            http,
+        }
     }
 
     /// The models users may choose right now, each resolved to the configuration a turn runs

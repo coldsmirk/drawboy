@@ -74,7 +74,7 @@ pub struct MeasuredModel {
 /// What a provider save found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PutOutcome {
-    Saved(ProviderConfig),
+    Saved(Box<ProviderConfig>),
     /// Another save changed the provider meanwhile — the key this one keeps is no longer stored with
     /// the endpoint it validated ([`KeyUpdate::Keep`]), or the id is another kind's: nothing was
     /// written.
