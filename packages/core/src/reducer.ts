@@ -9,6 +9,8 @@
 
 import type { AssistantPart, ChatAttachment, CompactionMode, Frame, NoticeCode, ToolState, UiMessage } from "./protocol";
 
+import { attachmentDataUrl, attachmentFromDataUrl } from "./attachments";
+
 /**
  * A streaming turn's reduction. Start one per turn with {@link startTurn}.
  */
@@ -296,9 +298,10 @@ export function appendNotice(reduction: TurnReduction, code: NoticeCode): TurnRe
 }
 
 // What became of a call the stream broke off on, as far as the view can tell: one the model was
-// still writing, or whose card nobody answered, never ran; of any other, nobody here knows.
+// still writing never ran. Of any other nobody here knows — a card that still waited here may have
+// been answered, from this view or another, before the stream could say so.
 function brokenOff(state: ToolState): ToolState {
-  return state === "input_streaming" || state === "approval_requested" ? "interrupted" : "output_unknown";
+  return state === "input_streaming" ? "interrupted" : "output_unknown";
 }
 
 /**
@@ -321,33 +324,27 @@ export function settleInterrupted(reduction: TurnReduction): TurnReduction {
   );
 }
 
-const DATA_URL = /^data:(?<media>[^;,]+);base64,(?<data>.+)$/s;
-
 /**
- * What a user message was sent as: its text, and its images as attachments again.
+ * What a user message was sent as: its text, and its images as attachments again; `null` where one
+ * of them cannot be read back.
  */
-export function sentAs(message: Extract<UiMessage, { role: "user" }>): { text: string; images: string[]; attachments: ChatAttachment[] } {
-  const images = message.parts.filter(part => part.type === "image").map(part => part.src);
+export function sentAs(message: Extract<UiMessage, { role: "user" }>): { text: string; attachments: ChatAttachment[] } | null {
+  const images = message.parts.filter(part => part.type === "image");
+  const attachments = images.map(image => attachmentFromDataUrl(image.src)).filter(attachment => attachment !== null);
 
-  return {
-    text: message.parts.filter(part => part.type === "text").map(part => part.text).join("\n"),
-    images,
-    attachments: images.flatMap(src => {
-      const { media, data } = DATA_URL.exec(src)?.groups ?? {};
-
-      return media === undefined || data === undefined ? [] : [{ media_type: media, data }];
-    })
-  };
+  return attachments.length < images.length
+    ? null
+    : { text: message.parts.filter(part => part.type === "text").map(part => part.text).join("\n"), attachments };
 }
 
 /**
- * The optimistic user message for a send.
+ * The optimistic user message for a send: what the server will record of it.
  */
-export function userMessage(text: string, images: string[] = []): UiMessage {
+export function userMessage(text: string, attachments: ChatAttachment[] = []): UiMessage {
   return {
     role: "user",
     parts: [
-      ...images.map(src => { return { type: "image" as const, src }; }),
+      ...attachments.map(attachment => { return { type: "image" as const, src: attachmentDataUrl(attachment) }; }),
       ...text === "" ? [] : [{ type: "text" as const, text }]
     ]
   };

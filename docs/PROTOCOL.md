@@ -253,7 +253,9 @@ the turn. `409 stale_interaction`: no card with this id waits (answered already,
 ended). The running turn records the card it waits on before announcing it, so every replica
 checks an answer against the same record: the verdicts are the same wherever the answer lands.
 The acknowledgement that counts is on the stream — `interaction_resolved`, then the call's
-outcome.
+outcome. Until it arrives a client keeps the card as it is, taking no second answer. A request that
+broke off with no verdict says nothing of whether the answer landed: the client may send it again, to
+the same card — which takes one answer — and a `409` to that sending says the one before it landed.
 
 ## 6. `UiMessage` — the one message shape
 

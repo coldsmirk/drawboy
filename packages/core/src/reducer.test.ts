@@ -344,6 +344,28 @@ describe("applyFrame", () => {
 });
 
 describe("settleInterrupted and appendNotice", () => {
+  it("never say of a card that waited that its call did not run", () => {
+    const streamed = reduce([
+      { type: "step_start" },
+      {
+        type: "tool_input_available",
+        id: "c1",
+        name: "save_note",
+        input: {}
+      },
+      {
+        type: "interaction_request",
+        id: "i1",
+        tool_call_id: "c1",
+        kind: "approval",
+        name: "save_note",
+        payload: {}
+      }
+    ]);
+
+    expect(assistant(settleInterrupted(streamed))).toMatchObject({ parts: [{ type: "step_start" }, { tool_call_id: "c1", state: "output_unknown" }] });
+  });
+
   it("settle the calls still in flight and note the verdict", () => {
     const streamed = reduce([
       { type: "step_start" },

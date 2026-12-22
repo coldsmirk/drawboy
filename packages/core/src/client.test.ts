@@ -841,6 +841,74 @@ describe("createAssistantClient", () => {
       expect(answersApproval(client.getState())).toBe(false);
     });
 
+    it("keeps the card, inert, until the stream lets it go", async () => {
+      const { client, live } = await parked(() => json(answerFixture));
+
+      expect(await client.send("call it Shopping")).toBe("answered");
+      expect(client.getState()).toMatchObject({ pendingInteraction: { id: "i1" }, answering: true });
+
+      live.push({
+        type: "interaction_resolved",
+        id: "i1",
+        tool_call_id: "c1"
+      });
+      await until(() => client.getState().pendingInteraction === null);
+      expect(client.getState().answering).toBe(false);
+    });
+
+    it("takes the stream's word for an answer whose response was lost", async () => {
+      const {
+        client,
+        live,
+        notices
+      } = await parked(() => {
+        live.push({
+          type: "interaction_resolved",
+          id: "i1",
+          tool_call_id: "c1"
+        }, { ...card, id: "i2" });
+
+        throw new TypeError("network error");
+      });
+
+      expect(await client.send("call it Shopping")).toBe("answered");
+      expect(client.getState().handedBack).toEqual([]);
+      expect(notices).toEqual([]);
+      // The next card waits, and nothing was said of it.
+      await until(() => client.getState().pendingInteraction?.id === "i2");
+      expect(client.getState().answering).toBe(false);
+    });
+
+    it("sends an answer again whose request broke off, and knows by a card gone that it had landed", async () => {
+      const responses = [
+        () => { throw new TypeError("network error"); },
+        () => new Response("bad gateway", { status: 502 }),
+        () => json({ error: { code: "stale_interaction", message: "gone" } }, 409)
+      ];
+      const {
+        client,
+        calls,
+        notices
+      } = await parked(() => responses.shift()!());
+
+      expect(await client.send("call it Shopping")).toBe("answered");
+      expect(calls.filter(call => call.path.includes("/interactions/")).map(call => call.init.body))
+        .toEqual(Array.from({ length: 3 }, () => { return { approved: false, words: "call it Shopping" }; }));
+      expect(client.getState().handedBack).toEqual([]);
+      expect(notices).toEqual([]);
+    });
+
+    it("gives up an answer no sending of which gets a word", async () => {
+      const { client, notices } = await parked(() => {
+        throw new TypeError("network error");
+      });
+
+      expect(await client.send("call it Shopping")).toBe("rolled_back");
+      expect(client.takeHandedBack().map(message => message.text)).toEqual(["call it Shopping"]);
+      expect(client.getState()).toMatchObject({ pendingInteraction: { id: "i1" }, answering: false });
+      expect(notices.map(notice => notice.code)).toEqual(["interaction_failed"]);
+    });
+
     it("hands the words back when they do not go through", async () => {
       const { client, notices } = await parked(() => json({ error: { code: "stale_interaction", message: "gone" } }, 409));
 
@@ -896,7 +964,12 @@ describe("createAssistantClient", () => {
     const image = { media_type: "image/png", data: "iVBORw0KGgo=" };
 
     expect(await client.askAgain()).toBe("refused");
-    await client.send("what is this?", { attachments: [image], attachmentPreviews: ["data:image/png;base64,iVBORw0KGgo="] });
+    await client.send("what is this?", { attachments: [image] });
+    // The message is drawn from what was sent, whatever the host says of it.
+    expect(client.getState().messages[0]).toEqual({
+      role: "user",
+      parts: [{ type: "image", src: "data:image/png;base64,iVBORw0KGgo=" }, { type: "text", text: "what is this?" }]
+    });
     expect(await client.askAgain({ page: "notes" })).toBe("completed");
 
     const [first, second] = calls.map(call => call.init.body as ChatRequest);
@@ -923,7 +996,7 @@ describe("createAssistantClient", () => {
     expect(calls).toEqual([]);
   });
 
-  it("drops a card the server says no longer waits", async () => {
+  it("leaves a card the server says no longer waits to the stream, inert", async () => {
     const live = controlledStream();
     const { adapters } = wire(path => path.includes("/interactions/")
       ? json({ error: { code: "stale_interaction", message: "gone" } }, 409)
@@ -942,9 +1015,11 @@ describe("createAssistantClient", () => {
     await until(() => client.getState().pendingInteraction !== null);
     await client.answerInteraction({ approved: false });
 
-    expect(client.getState().pendingInteraction).toBeNull();
+    expect(client.getState()).toMatchObject({ pendingInteraction: { id: "i1" }, answering: true });
     live.push({ type: "finish", reason: "stop" });
     live.close();
+    await until(() => client.getState().status === "idle");
+    expect(client.getState().pendingInteraction).toBeNull();
   });
 
   it("hands every 401 to the host instead of raising a notice", async () => {

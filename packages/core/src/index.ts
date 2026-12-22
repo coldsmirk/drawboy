@@ -1,6 +1,7 @@
 export type { AdminClient } from "./admin";
 
 export { createAdminClient } from "./admin";
+export { attachmentDataUrl, attachmentFromDataUrl } from "./attachments";
 export type {
   AssistantClient,
   AssistantClientAdapters,

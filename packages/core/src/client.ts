@@ -37,6 +37,7 @@ import type { Transport, TransportInit } from "./transport";
 
 import { nanoid } from "nanoid";
 
+import { deliverAnswer } from "./answer-delivery";
 import { parseFrame, PROTOCOL_HEADER, PROTOCOL_VERSION } from "./protocol";
 import {
   appendNotice,
@@ -174,8 +175,8 @@ export interface AssistantClientState {
   loadingSession: boolean;
   pendingInteraction: PendingInteraction | null;
   /**
-   * An answer to the pending card is on its way: the card stays (inert) until it lands, and
-   * stays answerable if it does not.
+   * An answer to the pending card is on its way: the card stays (inert) until the stream says it
+   * is resolved, and is answerable again if the answer did not land.
    */
   answering: boolean;
   retry: RetryState | null;
@@ -222,10 +223,6 @@ export type SendResolution = "completed" | "answered" | "rolled_back" | "queued"
 
 export interface SendOptions {
   attachments?: ChatAttachment[];
-  /**
-   * Data URLs rendering the attachments in the optimistic message, in order.
-   */
-  attachmentPreviews?: string[];
   /**
    * The opaque host context for this turn.
    */
@@ -362,6 +359,11 @@ const INITIAL_STATE: AssistantClientState = {
  * Read-backs of a broken turn before its outcome is declared unknown.
  */
 const RECONCILE_ATTEMPTS = 3;
+
+/**
+ * How many times an answer is sent whose request breaks off without a word of the server's.
+ */
+const ANSWER_ATTEMPTS = 3;
 
 /**
  * The longest pause between a watch's reads.
@@ -505,6 +507,8 @@ export function createAssistantClient(
   let observed: string | null = null;
   // Cuts the watch's pause short: a stop wants the watched turn's end read now.
   let wakeWatch: (() => void) | null = null;
+  // The card the stream said was resolved last.
+  let resolvedInteraction: string | null = null;
   let warnedProtocol = false;
   // The view's generation: bumped by every view change, so late async results can tell they
   // belong to a view that is gone.
@@ -709,6 +713,8 @@ export function createAssistantClient(
       }
 
       case "interaction_resolved": {
+        resolvedInteraction = frame.id;
+
         if (state.pendingInteraction?.id === frame.id) {
           setState({ pendingInteraction: null, answering: false });
         }
@@ -1015,7 +1021,7 @@ export function createAssistantClient(
     const sessionId = state.sessionId ?? nanoid();
     const isNew = state.sessionId === null;
     const attachments = sendOptions.attachments ?? [];
-    const reduction = startTurn(state.messages, userMessage(text, sendOptions.attachmentPreviews ?? []));
+    const reduction = startTurn(state.messages, userMessage(text, attachments));
     const turn: RunningTurn = {
       controller: new AbortController(),
       sessionId,
@@ -1183,8 +1189,9 @@ export function createAssistantClient(
     return verdict === "rolled_back" ? "rolled_back" : "completed";
   }
 
-  // Answer the waiting card; resolves whether the answer went through.
-  async function deliverAnswer(answer: InteractionAnswer): Promise<boolean> {
+  // Answer the waiting card; resolves whether the answer went through. The card stays, inert, from
+  // here on: the stream lets it go, and only an answer that did not land makes it answerable again.
+  async function answerCard(answer: InteractionAnswer): Promise<boolean> {
     const pending = state.pendingInteraction;
     const { sessionId } = state;
 
@@ -1192,39 +1199,35 @@ export function createAssistantClient(
       return false;
     }
 
-    // The card stays, inert, while the answer travels — a second answer cannot start.
     setState({ answering: true });
 
-    try {
-      await call<AnswerResponse>(
+    const delivery = await deliverAnswer({
+      post: () => call<AnswerResponse>(
         `${sessionPath(sessionId)}/interactions/${encodeURIComponent(pending.id)}`,
         { method: "POST", body: answer }
-      );
+      ),
+      resolved: () => resolvedInteraction === pending.id,
+      pause: () => sleep(reconcilePause),
+      attempts: ANSWER_ATTEMPTS
+    });
 
-      if (state.pendingInteraction?.id === pending.id) {
-        setState({ pendingInteraction: null, answering: false });
-      }
-
+    if (delivery.outcome === "landed") {
       return true;
-    } catch (error) {
-      // A card that no longer waits (409) is gone for good; otherwise the answer never
-      // arrived and the tool still waits: the card stays for another try, drafts intact.
-      const stale = error instanceof TransportError && error.status === 409;
-
-      if (state.pendingInteraction?.id === pending.id) {
-        setState(stale ? { pendingInteraction: null, answering: false } : { answering: false });
-      }
-
-      fail("interaction_failed", error);
-
-      return false;
     }
+
+    if (delivery.outcome === "failed" && state.pendingInteraction?.id === pending.id) {
+      setState({ answering: false });
+    }
+
+    fail("interaction_failed", delivery.error);
+
+    return false;
   }
 
   // Decline the waiting approval with what the user says instead. Words that do not go through go
   // back to the user.
   async function decline(words: string, sendOptions: SendOptions): Promise<SendResolution> {
-    if (await deliverAnswer({ approved: false, words })) {
+    if (await answerCard({ approved: false, words })) {
       return "answered";
     }
 
@@ -1326,22 +1329,13 @@ export function createAssistantClient(
 
     askAgain: async context => {
       const question = state.messages.findLast(message => message.role === "user");
+      const sent = question === undefined ? null : sentAs(question);
 
-      if (question === undefined || state.status !== "idle" || closed()) {
+      if (sent === null || state.status !== "idle" || closed()) {
         return "refused";
       }
 
-      const {
-        text,
-        images,
-        attachments
-      } = sentAs(question);
-
-      return await sendNow(text, addressed({
-        attachments,
-        attachmentPreviews: images,
-        ...context !== undefined && { context }
-      }));
+      return await sendNow(sent.text, addressed({ attachments: sent.attachments, ...context !== undefined && { context } }));
     },
 
     fillDraft: text => {
@@ -1474,7 +1468,7 @@ export function createAssistantClient(
     },
 
     answerInteraction: async answer => {
-      await deliverAnswer(answer);
+      await answerCard(answer);
     },
 
     compactSession: async () => {
