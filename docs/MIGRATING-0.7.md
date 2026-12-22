@@ -292,6 +292,11 @@ without it a `TransportError` has `code: null`, and its text is not shown. A tra
 server's `Response` on needs nothing. **One that makes a `Response` of its own in drawboy's error shape
 — for a sign-in that ended, say — must set the header**: `{ [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) }`.
 
+A refusal of your host's, its middleware's among them, needs **a code of its own, none of drawboy's**
+([PROTOCOL.md](PROTOCOL.md) §7.1 lists them): the page says `unauthenticated` or `not_found` in drawboy's
+words, and yours are never read. Under `sign_in_ended` or `no_such_ward` your `message` is shown as it
+stands.
+
 `TransportError.code` is `string | null`, and `retryAfter` (seconds) is new.
 
 ### The client

@@ -6,8 +6,10 @@ use std::time::Duration;
 
 /// Why a host refuses a turn, or could not say.
 ///
-/// A refusal is the host's own answer: its `code` is the host's, none of drawboy's, and its
-/// `message` is written for whoever reads it, shown as it stands. Any error converts into one as
+/// A refusal is the host's own answer: its `code` is the host's, and its `message` is written for
+/// whoever reads it, shown as it stands. The code is none of drawboy's (docs/PROTOCOL.md §7.1): a
+/// page says those in its own words, so under `not_found` or `unauthenticated` the host's would never
+/// be read. Any error converts into one as
 /// well ([`Self::unavailable`]), so a hook reads its database with `?`: the caller is told
 /// `503 host_unavailable`, and the error itself is logged, never sent.
 #[derive(Debug)]
@@ -48,21 +50,25 @@ pub enum HostRefusalKind {
 
 impl HostRefusal {
     /// What the client sent makes no sense: a context that names nothing. `422` over HTTP.
+    /// `code` is the host's own, and none of drawboy's ([`HostRefusal`]).
     pub fn invalid(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self::said(HostRefusalKind::Invalid, code, message)
     }
 
     /// The caller may not do this. `403` over HTTP.
+    /// `code` is the host's own, and none of drawboy's ([`HostRefusal`]).
     pub fn forbidden(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self::said(HostRefusalKind::Forbidden, code, message)
     }
 
     /// The state the host keeps does not allow it now: a closed conversation. `409` over HTTP.
+    /// `code` is the host's own, and none of drawboy's ([`HostRefusal`]).
     pub fn conflict(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self::said(HostRefusalKind::Conflict, code, message)
     }
 
     /// The caller has done it too often, or used up what they had. `429` over HTTP.
+    /// `code` is the host's own, and none of drawboy's ([`HostRefusal`]).
     pub fn too_many_requests(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self::said(HostRefusalKind::TooManyRequests, code, message)
     }
