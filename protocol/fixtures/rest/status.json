@@ -14,6 +14,7 @@
       "label": "deepseek-v4-pro",
       "model": "deepseek-v4-pro",
       "provider": "deepseek",
+      "provider_label": "DeepSeek",
       "vision": false
     },
     {
@@ -22,6 +23,7 @@
       "label": "Flash",
       "model": "deepseek-v4-flash",
       "provider": "deepseek",
+      "provider_label": "DeepSeek",
       "vision": true
     }
   ]

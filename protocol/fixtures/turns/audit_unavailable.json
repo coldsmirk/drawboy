@@ -57,7 +57,7 @@
       "max": 1000000,
       "source": "estimated",
       "type": "usage",
-      "used": 233
+      "used": 298
     },
     {
       "reason": "aborted",

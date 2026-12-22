@@ -6,7 +6,7 @@
       "disabled": false,
       "id": "id_2",
       "kind": "preference",
-      "scope": "platform",
+      "scope": "global",
       "scope_key": null,
       "source_session": null,
       "updated_at": "2026-09-26T08:00:00Z"

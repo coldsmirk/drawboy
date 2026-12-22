@@ -1,7 +1,7 @@
 {
   "enabled": true,
   "entry_max_chars": 600,
+  "global_cap": 50,
   "inject_budget_bytes": 8192,
-  "platform_cap": 50,
   "scoped_cap": 100
 }

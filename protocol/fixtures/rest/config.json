@@ -1,37 +1,78 @@
 {
   "active": "deepseek",
-  "configs": {
-    "deepseek": {
-      "base_url": "http://127.0.0.1:8930",
-      "context_window": null,
-      "has_api_key": true,
-      "missing": null,
-      "model": "deepseek-v4-pro",
-      "profile": {
-        "accepts_temperature": true,
-        "effort_levels": [
-          "low",
-          "high",
-          "max"
-        ],
-        "max_output": 393216,
-        "pricing": {
-          "cache_read": 0.003625,
-          "input": 0.435,
-          "output": 0.87
-        },
-        "reasoning": true,
-        "source": "catalog",
-        "supports_vision": false,
-        "tool_call": true,
-        "vision_declared": false,
-        "window": 1000000
-      },
-      "reasoning_effort": null,
-      "vision": false
-    }
-  },
   "enabled": true,
+  "kinds": [
+    {
+      "default_context_window": 131072,
+      "default_model": "deepseek-v4-pro",
+      "kind": "deepseek",
+      "label": "DeepSeek",
+      "local": false,
+      "probes": false,
+      "requires_api_key": true,
+      "requires_endpoint": false
+    },
+    {
+      "default_context_window": 400000,
+      "default_model": "gpt-5.6",
+      "kind": "openai",
+      "label": "OpenAI",
+      "local": false,
+      "probes": false,
+      "requires_api_key": true,
+      "requires_endpoint": false
+    },
+    {
+      "default_context_window": 200000,
+      "default_model": "claude-fable-5-1",
+      "kind": "anthropic",
+      "label": "Anthropic",
+      "local": false,
+      "probes": true,
+      "requires_api_key": true,
+      "requires_endpoint": false
+    },
+    {
+      "default_context_window": 200000,
+      "default_model": "MiniMax-M3",
+      "kind": "minimax",
+      "label": "MiniMax",
+      "local": false,
+      "probes": false,
+      "requires_api_key": true,
+      "requires_endpoint": false
+    },
+    {
+      "default_context_window": 200000,
+      "default_model": "glm-5.3",
+      "kind": "zai",
+      "label": "Z.ai",
+      "local": false,
+      "probes": false,
+      "requires_api_key": true,
+      "requires_endpoint": false
+    },
+    {
+      "default_context_window": 8192,
+      "default_model": "gpt-oss:20b",
+      "kind": "ollama",
+      "label": "Ollama",
+      "local": true,
+      "probes": true,
+      "requires_api_key": false,
+      "requires_endpoint": false
+    },
+    {
+      "default_context_window": 32768,
+      "default_model": "",
+      "kind": "openai_compatible",
+      "label": "OpenAI-compatible",
+      "local": true,
+      "probes": true,
+      "requires_api_key": false,
+      "requires_endpoint": true
+    }
+  ],
   "offered": [
     {
       "id": "deepseek/deepseek-v4-flash",
@@ -62,74 +103,36 @@
   ],
   "providers": [
     {
-      "default_context_window": 131072,
-      "default_model": "deepseek-v4-pro",
+      "base_url": "http://127.0.0.1:8930",
+      "context_window": null,
+      "has_api_key": true,
       "id": "deepseek",
+      "kind": "deepseek",
       "label": "DeepSeek",
-      "local": false,
-      "probes": false,
-      "requires_api_key": true,
-      "requires_endpoint": false
-    },
-    {
-      "default_context_window": 400000,
-      "default_model": "gpt-5.6",
-      "id": "openai",
-      "label": "OpenAI",
-      "local": false,
-      "probes": false,
-      "requires_api_key": true,
-      "requires_endpoint": false
-    },
-    {
-      "default_context_window": 200000,
-      "default_model": "claude-fable-5-1",
-      "id": "anthropic",
-      "label": "Anthropic",
-      "local": false,
-      "probes": true,
-      "requires_api_key": true,
-      "requires_endpoint": false
-    },
-    {
-      "default_context_window": 200000,
-      "default_model": "MiniMax-M3",
-      "id": "minimax",
-      "label": "MiniMax",
-      "local": false,
-      "probes": false,
-      "requires_api_key": true,
-      "requires_endpoint": false
-    },
-    {
-      "default_context_window": 200000,
-      "default_model": "glm-5.3",
-      "id": "zai",
-      "label": "Z.ai",
-      "local": false,
-      "probes": false,
-      "requires_api_key": true,
-      "requires_endpoint": false
-    },
-    {
-      "default_context_window": 8192,
-      "default_model": "gpt-oss:20b",
-      "id": "ollama",
-      "label": "Ollama",
-      "local": true,
-      "probes": true,
-      "requires_api_key": false,
-      "requires_endpoint": false
-    },
-    {
-      "default_context_window": 32768,
-      "default_model": "",
-      "id": "openai_compatible",
-      "label": "OpenAI-compatible",
-      "local": true,
-      "probes": true,
-      "requires_api_key": false,
-      "requires_endpoint": true
+      "missing": null,
+      "model": "deepseek-v4-pro",
+      "profile": {
+        "accepts_temperature": true,
+        "effort_levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "max_output": 393216,
+        "pricing": {
+          "cache_read": 0.003625,
+          "input": 0.435,
+          "output": 0.87
+        },
+        "reasoning": true,
+        "source": "catalog",
+        "supports_vision": false,
+        "tool_call": true,
+        "vision_declared": false,
+        "window": 1000000
+      },
+      "reasoning_effort": null,
+      "vision": false
     }
   ]
 }
