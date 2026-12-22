@@ -734,6 +734,15 @@
   background: var(--drawboy-line, var(--mantine-color-default-border));
 }
 
+.drawboy-compaction-toggle {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-anchor);
+}
+
+.drawboy-compaction-toggle:hover {
+  text-decoration: underline;
+}
+
 .drawboy-compaction-summary {
   padding: 12px;
   white-space: pre-wrap;

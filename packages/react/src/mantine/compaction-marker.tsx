@@ -1,9 +1,10 @@
 // The compaction seam: a quiet centered divider where earlier context was folded — into a
-// summary (its memo behind a spoiler) or by truncation (nothing to show).
+// summary (its memo a press away) or by truncation (nothing to show).
 
 import type { CompactionMode } from "@coldsmirk/drawboy-core";
 
-import { Group, Spoiler, Text } from "@mantine/core";
+import { Collapse, Group, Text, UnstyledButton } from "@mantine/core";
+import { useId } from "react";
 
 import { useAssistantLocale } from "../context";
 import { IconCompress } from "../icons";
@@ -12,6 +13,7 @@ import { useViewState } from "../view-state";
 export function CompactionMarker({ mode, memo }: { mode: CompactionMode; memo?: string }) {
   const locale = useAssistantLocale();
   const [expanded, setExpanded] = useViewState("compaction-summary", false);
+  const bodyId = useId();
 
   return (
     <div className="drawboy-compaction" data-mode={mode}>
@@ -32,18 +34,22 @@ export function CompactionMarker({ mode, memo }: { mode: CompactionMode; memo?: 
       {memo === undefined || memo.trim() === ""
         ? null
         : (
-            <Spoiler
-              expanded={expanded}
-              hideLabel={locale.hideSummary}
-              maxHeight={0}
-              showLabel={locale.showSummary}
-              styles={{ control: { fontSize: "var(--mantine-font-size-xs)" } }}
-              onExpandedChange={setExpanded}
-            >
-              <Text c="dimmed" className="drawboy-compaction-summary" mt={4} size="xs">
-                {memo}
-              </Text>
-            </Spoiler>
+            <>
+              <UnstyledButton
+                aria-controls={bodyId}
+                aria-expanded={expanded}
+                className="drawboy-compaction-toggle"
+                onClick={() => setExpanded(!expanded)}
+              >
+                {expanded ? locale.hideSummary : locale.showSummary}
+              </UnstyledButton>
+
+              <Collapse expanded={expanded} id={bodyId} keepMounted={false}>
+                <Text c="dimmed" className="drawboy-compaction-summary" size="xs">
+                  {memo}
+                </Text>
+              </Collapse>
+            </>
           )}
     </div>
   );
