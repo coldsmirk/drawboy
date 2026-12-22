@@ -61,6 +61,7 @@ const ENGLISH: Record<string, ToolFace> = {
   },
   find_notes: {
     label: "Search notes",
+    subject: queryOf,
     doing: props => `Searching notes for “${queryOf(props)}”`,
     done: props => `Searched notes for “${queryOf(props)}”`,
     result: found(count => `${count} found`),
@@ -89,6 +90,7 @@ const CHINESE: Record<string, ToolFace> = {
   },
   find_notes: {
     label: "查找笔记",
+    subject: queryOf,
     doing: props => `正在查找“${queryOf(props)}”`,
     done: props => `查找了“${queryOf(props)}”`,
     result: found(count => `${count} 条`),
