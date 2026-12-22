@@ -267,6 +267,10 @@ establishes more of the request — the sign-in it rode, the language it is answ
 turn's hooks (`TurnContext::host_context`) and to `Host::lexicon`, which chooses the words that
 request is answered in, its stream's and its session read's alike.
 
+Whoever reads a conversation reads all of it: every tool's arguments and answers and the model's
+reasoning reach their browser, whatever the page draws. So the person a turn acts for must be
+trusted with everything its tools read.
+
 ## 6. Invariants (do not weaken)
 
 1. **Record-before-execute.** Before a mutating tool runs, the turn durably checkpoints its intent

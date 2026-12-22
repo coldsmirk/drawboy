@@ -89,6 +89,10 @@ axum::serve(listener, app)
     .await?;
 ```
 
+Whoever reads a conversation reads all of it: every tool's arguments and answers and the model's
+reasoning reach their browser, whatever the page draws. So the person a turn acts for must be
+trusted with everything its tools read.
+
 ```tsx
 const client = createAssistantClient({ transport: (path, init) => fetch(`/assistant${path}`, …) });
 
