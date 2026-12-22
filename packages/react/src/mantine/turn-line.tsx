@@ -24,15 +24,14 @@ const COMMIT_PENDING: TurnErrorCode = "commit_pending";
 
 /**
  * Whether the conversation's latest question can be asked again from `part`, its latest word: the
- * client would send it, there is an assistant to ask, and every call the turn made is known to have
- * ended — where one is not, asking twice may do twice.
+ * client would send it, and every call the turn made is known to have ended — where one is not, asking
+ * twice may do twice.
  */
 function canAskAgain(state: AssistantClientState, part: TurnLinePart): boolean {
   const { messages } = state;
   const last = messages.at(-1);
 
-  return state.assistant?.enabled !== false
-    && last?.role === "assistant"
+  return last?.role === "assistant"
     && last.parts.at(-1) === part
     && messages
       .slice(messages.findLastIndex(message => message.role === "user") + 1)

@@ -66,7 +66,7 @@ function useSubmission(): Submission {
   const empty = useAssistantSelector(({ draft }) => draft.text.trim() === "" && draft.attachments.length === 0);
   // Images cannot go with the words of a denial: a message with any waits for the turn to end.
   const answers = useAssistantSelector(state => state.draft.attachments.length === 0 && waitingApproval(state) !== null);
-  const open = useAssistantSelector(state => state.assistant?.enabled !== false && canSend(state));
+  const open = useAssistantSelector(canSend);
   const obstacle = useAssistantSelector(state => {
     const met = draftObstacle(state);
 

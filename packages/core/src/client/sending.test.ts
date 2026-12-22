@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import errorFixture from "../../../../protocol/fixtures/rest/error.json";
 import messageFixture from "../../../../protocol/fixtures/rest/message.json";
-import { draftObstacle, repeatableQuestion } from "../obstacle";
+import { canSend, draftObstacle, repeatableQuestion } from "../obstacle";
 import { TransportError } from "../transport";
 import {
   asks,
@@ -618,6 +618,22 @@ describe("what the user submits", () => {
     answerStatus();
     expect(await asking).toBe("refused");
     expect(chats(calls)).toHaveLength(1);
+  });
+
+  it("is refused while the assistant is off, by the status as it was read", async () => {
+    const { client, calls } = clientOf(withStatus(() => NEVER, {
+      ...STATUS,
+      enabled: false,
+      models: [],
+      default_model: null
+    }));
+
+    client.setDraft(words("hello"));
+    expect(await client.submitDraft()).toBe("refused");
+    expect(canSend(client.getState())).toBe(false);
+    expect(await client.send("hello")).toBe("refused");
+    expect(client.getState()).toMatchObject({ draft: words("hello"), error: null });
+    expect(chats(calls)).toEqual([]);
   });
 });
 

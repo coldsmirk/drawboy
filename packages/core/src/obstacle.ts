@@ -126,15 +126,18 @@ export function draftObstacle(state: AssistantClientState, model?: string): Answ
 }
 
 /**
- * Whether the view can send at all: no conversation is loading into it, and no fold the user asked
- * for holds the one it shows.
+ * Whether the view can send at all: the assistant is on, by the status as it has been read; no
+ * conversation is loading into the view; and no fold the user asked for holds the one it shows.
  */
 export function canSend({
+  assistant,
   loadingSession,
   compactingSession,
   sessionId
 }: AssistantClientState): boolean {
-  return !loadingSession && (compactingSession === null || compactingSession !== sessionId);
+  return assistant?.enabled !== false
+    && !loadingSession
+    && (compactingSession === null || compactingSession !== sessionId);
 }
 
 /**

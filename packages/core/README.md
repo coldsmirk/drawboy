@@ -43,7 +43,7 @@ stream, since it was opened mid-reply or the stream broke.
   | `"sent"` | in the conversation |
   | `"queued"` | in `state.queue`, until the running turn ends |
   | `"failed"` | in the draft again: they never landed |
-  | `"refused"` | still the caller's: there was nothing to say, the view cannot send now, or the server would not take it |
+  | `"refused"` | still the caller's: there was nothing to say, the view cannot send now, the assistant is off, or the server would not take it |
 
 - **The draft is the client's** (`state.draft`, `setDraft`), so what the user typed outlives the view
   that drew it. Whatever comes back — a send that never landed, the queue a stop withdrew — goes into
@@ -53,7 +53,8 @@ stream, since it was opened mid-reply or the stream broke.
   `images_unsupported` or, for words that would decline an approval, `answer_too_long`. `submitDraft()`
   and `askAgain()` hold to it, reading the status first where it has not been read; `send()` holds to
   the same (`messageObstacle(state, message)`) by the status as you have read it, so read it before you
-  send. `answerObstacle(state, answer)` says it of an answer to a card.
+  send. `answerObstacle(state, answer)` says it of an answer to a card. `canSend(state)` says whether
+  the view can send at all: the assistant is on, and nothing is loading into the view or folding it.
 - **What the user submits is settled as they submit it**, before the status is read: a message of the
   conversation on view, or the answer to the card that waits. Where the reading finds another
   conversation there, another draft, or another card, `submitDraft()` and `askAgain()` are `"refused"`,
