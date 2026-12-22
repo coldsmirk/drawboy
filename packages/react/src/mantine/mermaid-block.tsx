@@ -165,6 +165,8 @@ export function MermaidBlock({ source, live = false }: { source: string; live?: 
             secure: SECURE_KEYS,
             // base is the only built-in theme that honors themeVariables.
             theme: "base",
+            // Its default look, neo, draws a shadow, and a border that fades, whatever the theme says.
+            look: "classic",
             themeVariables: themeVariables(node, scheme)
           });
           const rendered = await mermaid.render(elementId, source);

@@ -109,7 +109,12 @@ describe("the configuration lockdown", () => {
 
     const [config] = vi.mocked(mermaid.default.initialize).mock.calls.at(-1) ?? [];
 
-    expect(config?.securityLevel).toBe("strict");
+    // The look its default theme draws has shadows, and borders that fade.
+    expect(config).toMatchObject({
+      securityLevel: "strict",
+      theme: "base",
+      look: "classic"
+    });
     expect(config?.secure).toEqual(expect.arrayContaining([
       // mermaid's own
       "secure",
