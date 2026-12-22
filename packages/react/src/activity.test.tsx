@@ -4,6 +4,7 @@ import type { ToolFace } from "./context";
 import type { ToolPart } from "./transcript-blocks";
 
 import { act, fireEvent, screen, within } from "@testing-library/react";
+import { useEffect, useState } from "react";
 
 import "@testing-library/jest-dom/vitest";
 
@@ -39,6 +40,19 @@ const TOOLS: Record<string, ToolFace> = {
     done: ({ input }) => `查看了${(input as { name?: string }).name ?? "记录"}`
   }
 };
+
+const QUIET: Record<string, ToolFace> = { quiet: { label: "整理", done: () => null } };
+
+// A name the host looks up, `null` until it is in.
+function useFound(found: Promise<string>): string | null {
+  const [name, setName] = useState<string | null>(null);
+
+  useEffect(() => {
+    void found.then(setName);
+  }, [found]);
+
+  return name;
+}
 
 function show(parts: AssistantPart[], live = false, overrides: Parameters<typeof renderWithAssistant>[2] = {}) {
   const client = fakeClient();
@@ -132,6 +146,46 @@ describe("Activity", () => {
 
     show([call("c1", "read_record"), call("c2", "quiet", { state: "output_error" })], false, { tools });
     expect(told()).toEqual(["查看了记录", "整理（没有成功）"]);
+  });
+
+  it.each([
+    { calls: "one call that says nothing", parts: [call("c1", "quiet")] },
+    { calls: "several that say nothing", parts: [call("c1", "quiet"), call("c2", "quiet")] }
+  ])("leaves no line at all for $calls", ({ parts }) => {
+    show(parts, false, { tools: QUIET });
+
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+  });
+
+  it("keeps the reasoning among calls that say nothing in reach, under its own name", async () => {
+    show([call("c1", "quiet"), { type: "reasoning", text: "先查一下。" }, call("c2", "quiet")], false, { tools: QUIET });
+
+    const only = screen.getByRole("button", { name: "思考过程" });
+
+    fireEvent.click(only);
+    expect(await screen.findByText("先查一下。")).toBeVisible();
+  });
+
+  it("draws the line once a call that said nothing comes to say something", async () => {
+    const { promise: found, resolve: find } = Promise.withResolvers<string>();
+    const tools: Record<string, ToolFace> = {
+      looked: {
+        done: function Looked() {
+          return useFound(found);
+        }
+      }
+    };
+
+    show([call("c1", "looked")], false, { tools });
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
+    await act(() => {
+      find("查看了王敏");
+
+      return found;
+    });
+    expect(await screen.findByRole("button", { name: "查看了王敏" })).toBeVisible();
   });
 
   it("opens onto one line per call: what it did, what came of it, what it went by", async () => {

@@ -1,11 +1,13 @@
 // What a turn looked at, in one line: what it is doing while it does it, what it did once it has,
 // and what came of it. Opened, one line per call, and the reasoning between them.
 
+import type { RefCallback } from "react";
+
 import type { ActivityStep, ToolPart } from "./transcript-blocks";
 
 import { Collapse, UnstyledButton } from "@mantine/core";
 import clsx from "clsx";
-import { memo, useId } from "react";
+import { memo, useCallback, useId, useState } from "react";
 
 import { useAssistantLocale, useAssistantSelector, useAssistantUi } from "./context";
 import { IconChevronDown } from "./icons";
@@ -68,6 +70,28 @@ function Summary({ calls }: { calls: ToolPart[] }) {
   ));
 }
 
+// Whether the line says anything, read off what it draws: a host may leave a call that succeeded
+// unsaid, and its words are components, which may come to say something later (a name looked up).
+function useSaid(): [boolean, RefCallback<HTMLElement>] {
+  const [said, setSaid] = useState(true);
+  const watch = useCallback((words: HTMLElement) => {
+    // Among several calls, one left unsaid draws an empty wrapper and nothing else.
+    const read = (): void => setSaid(words.textContent !== "" || words.querySelector(":not(.drawboy-told)") !== null);
+    const observer = new MutationObserver(read);
+
+    observer.observe(words, {
+      characterData: true,
+      childList: true,
+      subtree: true
+    });
+    read();
+
+    return () => observer.disconnect();
+  }, []);
+
+  return [said, watch];
+}
+
 function CallStep({ part }: { part: ToolPart }) {
   const { tools } = useAssistantUi();
   const [opened, setOpened] = useViewState("step", false);
@@ -118,33 +142,53 @@ function ActivityView({ steps, live }: ActivityProps) {
   const bodyId = useId();
   const calls = callsOf(steps);
   const current = calls.find(call => underWay(call.state));
+  const [said, words] = useSaid();
+  const atTail = (index: number): boolean => live && index === steps.length - 1;
 
   return (
-    <div className="drawboy-activity">
-      <UnstyledButton aria-controls={bodyId} aria-expanded={opened} className="drawboy-activity-line" onClick={() => setOpened(!opened)}>
-        {live && !retrying
-          ? <Working>{current ? <ToolSaid part={current} /> : locale.thinking}</Working>
-          : <span className="drawboy-truncate"><Summary calls={calls} /></span>}
+    <>
+      {/* A line with nothing to say is not there to see, to focus or to hear: it stays mounted, to speak if its words come. */}
+      <div className="drawboy-activity" hidden={!said}>
+        <UnstyledButton aria-controls={bodyId} aria-expanded={opened} className="drawboy-activity-line" onClick={() => setOpened(!opened)}>
+          {live && !retrying
+            ? <Working ref={words}>{current ? <ToolSaid part={current} /> : locale.thinking}</Working>
+            : <span ref={words} className="drawboy-truncate"><Summary calls={calls} /></span>}
 
-        <IconChevronDown className={clsx("drawboy-chevron", opened && "drawboy-chevron-flip")} size={14} />
-      </UnstyledButton>
+          <IconChevronDown className={clsx("drawboy-chevron", opened && "drawboy-chevron-flip")} size={14} />
+        </UnstyledButton>
 
-      <Collapse expanded={opened} id={bodyId} keepMounted={false}>
-        <ul className="drawboy-steps">
-          {steps.map((step, index) => (
-            <ViewStateScope key={step.key} id={step.key}>
-              {step.part.type === "tool"
-                ? <CallStep part={step.part} />
-                : (
-                    <li className="drawboy-step">
-                      <Reasoning live={live && index === steps.length - 1} text={step.part.text} />
-                    </li>
-                  )}
-            </ViewStateScope>
-          ))}
-        </ul>
-      </Collapse>
-    </div>
+        {said
+          ? (
+              <Collapse expanded={opened} id={bodyId} keepMounted={false}>
+                <ul className="drawboy-steps">
+                  {steps.map((step, index) => (
+                    <ViewStateScope key={step.key} id={step.key}>
+                      {step.part.type === "tool"
+                        ? <CallStep part={step.part} />
+                        : (
+                            <li className="drawboy-step">
+                              <Reasoning live={atTail(index)} text={step.part.text} />
+                            </li>
+                          )}
+                    </ViewStateScope>
+                  ))}
+                </ul>
+              </Collapse>
+            )
+          : null}
+      </div>
+
+      {/* The reasoning among calls that say nothing stands on its own, under its own name. */}
+      {said
+        ? null
+        : steps.map((step, index) => step.part.type === "reasoning"
+            ? (
+                <ViewStateScope key={step.key} id={step.key}>
+                  <Reasoning live={atTail(index)} text={step.part.text} />
+                </ViewStateScope>
+              )
+            : null)}
+    </>
   );
 }
 
