@@ -18,7 +18,33 @@ export const PROTOCOL_HEADER = "x-drawboy-protocol";
  * One streamed protocol frame (PROTOCOL.md §3).
  */
 export type Frame
-  = { type: "interaction_request" } & PendingInteraction | DataPart | { type: "retry" } & Retry | { type: "turn_start"; session_id: string; message_id: string; position: number } | { type: "step_start" } | { type: "step_end" } | { type: "text_start"; id: string } | { type: "text_delta"; id: string; delta: string } | { type: "text_end"; id: string } | { type: "reasoning_start"; id: string } | { type: "reasoning_delta"; id: string; delta: string } | { type: "reasoning_end"; id: string } | { type: "tool_input_start"; tool_call_id: string; name: string } | { type: "tool_input_delta"; tool_call_id: string; delta: string } | { type: "tool_input_available"; tool_call_id: string; name: string; input: unknown } | { type: "tool_output_available"; tool_call_id: string; name: string; output: unknown; clipped?: true } | { type: "tool_output_error"; tool_call_id: string; name: string; error: unknown; clipped?: true } | { type: "tool_output_unknown"; tool_call_id: string; name: string; error?: unknown; clipped?: true } | { type: "tool_output_denied"; tool_call_id: string; name: string } | { type: "tool_not_executed"; tool_call_id: string; name: string } | { type: "interaction_resolved"; tool_call_id: string; interaction_id: string; answer: InteractionAnswer } | { type: "usage"; used: number; max: number; source: UsageSource } | { type: "compaction_start" } | { type: "compaction_end"; mode: CompactionMode; failed: boolean; memo?: string } | { type: "error"; code: TurnErrorCode; message: string } | { type: "abort"; reason: AbortReason } | { type: "finish"; reason: FinishReason };
+  = | { type: "interaction_request" } & PendingInteraction
+    | DataPart
+    | { type: "retry" } & Retry
+    | { type: "turn_start"; session_id: string; message_id: string; position: number }
+    | { type: "step_start" }
+    | { type: "step_end" }
+    | { type: "text_start"; id: string }
+    | { type: "text_delta"; id: string; delta: string }
+    | { type: "text_end"; id: string }
+    | { type: "reasoning_start"; id: string }
+    | { type: "reasoning_delta"; id: string; delta: string }
+    | { type: "reasoning_end"; id: string }
+    | { type: "tool_input_start"; tool_call_id: string; name: string }
+    | { type: "tool_input_delta"; tool_call_id: string; delta: string }
+    | { type: "tool_input_available"; tool_call_id: string; name: string; input: unknown }
+    | { type: "tool_output_available"; tool_call_id: string; name: string; output: unknown; clipped?: true }
+    | { type: "tool_output_error"; tool_call_id: string; name: string; error: unknown; clipped?: true }
+    | { type: "tool_output_unknown"; tool_call_id: string; name: string; error?: unknown; clipped?: true }
+    | { type: "tool_output_denied"; tool_call_id: string; name: string }
+    | { type: "tool_not_executed"; tool_call_id: string; name: string }
+    | { type: "interaction_resolved"; tool_call_id: string; interaction_id: string; answer: InteractionAnswer }
+    | { type: "usage"; used: number; max: number; source: UsageSource }
+    | { type: "compaction_start" }
+    | { type: "compaction_end"; mode: CompactionMode; failed: boolean; memo?: string }
+    | { type: "error"; code: TurnErrorCode; message: string }
+    | { type: "abort"; reason: AbortReason }
+    | { type: "finish"; reason: FinishReason };
 
 export type UsageSource = "reported" | "estimated";
 export type CompactionMode = "summary" | "truncate";
@@ -178,7 +204,13 @@ export type UserPart
  * shape from the transcript; the client produces the same shapes from the frames.
  */
 export type AssistantPart
-  = ToolPart | DataPart | { type: "step_start" } | { type: "text"; text: string } | { type: "reasoning"; text: string } | { type: "notice"; code: NoticeCode } | { type: "error"; code: TurnErrorCode; message: string };
+  = | ToolPart
+    | DataPart
+    | { type: "step_start" }
+    | { type: "text"; text: string }
+    | { type: "reasoning"; text: string }
+    | { type: "notice"; code: NoticeCode }
+    | { type: "error"; code: TurnErrorCode; message: string };
 
 /**
  * Why a turn stopped short, as a notice part: the server's codes (an interruption's cause, or a
