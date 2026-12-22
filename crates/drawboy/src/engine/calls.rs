@@ -18,7 +18,7 @@ use crate::tool_set::{Approval, LOAD_TOOL_GROUP, RegisteredTool};
 use crate::transcript::{
     DataPart, Entry, InterruptReason, ToolCallBlock, ToolOutcome, ToolResultEntry,
 };
-use crate::ui_message::settling_frame;
+use crate::ui_message::ToolState;
 
 /// What the model reads for a call that never ran.
 const NOT_EXECUTED: &str = "the turn ended before this call ran; it was not executed";
@@ -435,9 +435,12 @@ impl Turn {
 
     /// Record one result: the transcript entry and its frame.
     async fn record(&mut self, result: ToolResultEntry) {
-        let frame = settling_frame(&result);
+        let frame =
+            ToolState::settled(&result).settling_frame(result.call_id.clone(), result.name.clone());
         self.tail.push(Entry::ToolResult(result));
-        let _ = self.frames.send(frame).await;
+        if let Some(frame) = frame {
+            let _ = self.frames.send(frame).await;
+        }
     }
 
     /// Record a call that never ran.

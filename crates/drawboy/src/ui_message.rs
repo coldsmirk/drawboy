@@ -188,7 +188,7 @@ fn shown(result: &ToolResultEntry) -> (Option<Value>, bool) {
 
 impl ToolState {
     /// The state a recorded result settles its call in.
-    fn settled(result: &ToolResultEntry) -> Self {
+    pub(crate) fn settled(result: &ToolResultEntry) -> Self {
         let (value, clipped) = shown(result);
         match result.outcome {
             ToolOutcome::Succeeded => ToolState::OutputAvailable {
@@ -207,33 +207,36 @@ impl ToolState {
             ToolOutcome::NotExecuted => ToolState::NotExecuted,
         }
     }
-}
 
-/// The frame that tells a client what became of a call.
-pub(crate) fn settling_frame(result: &ToolResultEntry) -> Frame {
-    let (tool_call_id, name) = (result.call_id.clone(), result.name.clone());
-    let (value, clipped) = shown(result);
-    match result.outcome {
-        ToolOutcome::Succeeded => Frame::ToolOutputAvailable {
-            tool_call_id,
-            name,
-            output: value.unwrap_or_default(),
-            clipped,
-        },
-        ToolOutcome::Failed => Frame::ToolOutputError {
-            tool_call_id,
-            name,
-            error: value.unwrap_or_default(),
-            clipped,
-        },
-        ToolOutcome::Unknown => Frame::ToolOutputUnknown {
-            tool_call_id,
-            name,
-            error: value,
-            clipped,
-        },
-        ToolOutcome::Denied => Frame::ToolOutputDenied { tool_call_id, name },
-        ToolOutcome::NotExecuted => Frame::ToolNotExecuted { tool_call_id, name },
+    /// The frame that tells a client the call came to this state, so that the stream ends a call as
+    /// the record shows it. A call still open has none.
+    pub(crate) fn settling_frame(self, tool_call_id: String, name: String) -> Option<Frame> {
+        Some(match self {
+            ToolState::InputStreaming
+            | ToolState::InputAvailable
+            | ToolState::ApprovalRequested
+            | ToolState::ApprovalResponded => return None,
+            ToolState::OutputAvailable { output, clipped } => Frame::ToolOutputAvailable {
+                tool_call_id,
+                name,
+                output,
+                clipped,
+            },
+            ToolState::OutputError { error, clipped } => Frame::ToolOutputError {
+                tool_call_id,
+                name,
+                error,
+                clipped,
+            },
+            ToolState::OutputUnknown { error, clipped } => Frame::ToolOutputUnknown {
+                tool_call_id,
+                name,
+                error,
+                clipped,
+            },
+            ToolState::OutputDenied => Frame::ToolOutputDenied { tool_call_id, name },
+            ToolState::NotExecuted => Frame::ToolNotExecuted { tool_call_id, name },
+        })
     }
 }
 
