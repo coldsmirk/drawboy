@@ -200,7 +200,8 @@ A tool can be called with no turn around it, by a test or by the rest of the hos
 and its set asked which calls ask: `setup.tools().approval_for("save_draft", &input)`.
 
 Questions and their options have ids, and an answer names them: `Question::new("folder", "Which
-folder?").option(QuestionOption::new("Work").with_id("work"))`. `ToolContext::ask` answers one `Answer` a
+folder?").option(QuestionOption::new("Work").with_id("work"))`, `.with_multi_select(true)` where
+several may be chosen. `ToolContext::ask` answers one `Answer` a
 question, in order, already judged: `answer.selected` holds the ids of options, `answer.text` what the
 user typed.
 

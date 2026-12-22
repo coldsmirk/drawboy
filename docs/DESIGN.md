@@ -674,8 +674,9 @@ waits on. What `ToolContext::ask` answers was judged already, so no tool checks 
 
 **What a view is given is clipped as data.** An output larger than 16 KiB is cut by shortening its
 lists and texts, then by leaving members out, and `clipped` stands beside it: a face that reads
-`output.rows` reads a shorter list, never a sentence written into it. The bound is the view's alone;
-what the model reads is capped apart, with its own markers. A tool that would rather choose what its
+`output.rows` reads a shorter list, never a sentence written into it. The bound is the view's alone,
+and public (`MAX_DISPLAY_BYTES`) for a display that must arrive whole; what the model reads is capped
+apart, with its own markers. A tool that would rather choose what its
 reader sees gives a `display`, which is recorded, so a reload shows the same — nothing included.
 
 **The transcript tells what was done, not how it was called.** A run of calls is one line in words —
