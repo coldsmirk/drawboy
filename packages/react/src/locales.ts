@@ -177,7 +177,15 @@ export interface AssistantLocale {
   modelSwitcherOpen: string;
   modelSwitcherTitle: string;
   modelSwitcherEmpty: string;
-  modelSwitcherFailed: string;
+  /**
+   * The operator's providers are being read (the loader's accessible name).
+   */
+  modelSwitcherReading: string;
+  modelSwitcherUnreadable: string;
+  /**
+   * The default is as it was: the server refused the switch.
+   */
+  modelSwitcherRefused: string;
   modelSwitcherActive: string;
   modelSwitcherNeedsKey: string;
   modelSwitcherNeedsEndpoint: string;
@@ -361,7 +369,9 @@ export const en: AssistantLocale = {
   modelSwitcherOpen: "Change the default model…",
   modelSwitcherTitle: "Default model",
   modelSwitcherEmpty: "No providers configured yet.",
-  modelSwitcherFailed: "The configuration could not be loaded or changed.",
+  modelSwitcherReading: "Reading the providers…",
+  modelSwitcherUnreadable: "The providers could not be read.",
+  modelSwitcherRefused: "The default model could not be changed.",
   modelSwitcherActive: "Active",
   modelSwitcherNeedsKey: "Needs API key",
   modelSwitcherNeedsEndpoint: "Needs endpoint",
@@ -578,7 +588,9 @@ export const zhCN: AssistantLocale = {
   modelSwitcherOpen: "更改默认模型…",
   modelSwitcherTitle: "默认模型",
   modelSwitcherEmpty: "暂未配置任何模型供应商。",
-  modelSwitcherFailed: "配置读取或切换失败。",
+  modelSwitcherReading: "正在读取模型供应商…",
+  modelSwitcherUnreadable: "无法读取模型供应商。",
+  modelSwitcherRefused: "默认模型未能更改。",
   modelSwitcherActive: "当前",
   modelSwitcherNeedsKey: "需配置 API Key",
   modelSwitcherNeedsEndpoint: "需配置地址",

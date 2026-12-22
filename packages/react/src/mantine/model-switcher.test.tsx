@@ -7,7 +7,6 @@ import "@testing-library/jest-dom/vitest";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { useAssistant } from "../context";
 import { zhCN } from "../locales";
 import { ModelPicker } from "./model-picker";
 import { ModelSwitcher } from "./model-switcher";
@@ -77,7 +76,6 @@ function adminClient(): AdminClient & { switched: string[] } {
 
 // An operator's toolbar, composed of the two.
 function OperatorsPicker({ admin }: { admin: AdminClient }) {
-  const client = useAssistant();
   const [opened, setOpened] = useState(false);
 
   return (
@@ -89,9 +87,6 @@ function OperatorsPicker({ admin }: { admin: AdminClient }) {
         opened={opened}
         settingsLink={<a href="#settings">Providers</a>}
         onClose={() => setOpened(false)}
-        onSwitched={() => {
-          void client.refreshStatus();
-        }}
       />
     </>
   );
@@ -110,6 +105,46 @@ describe("ModelSwitcher", () => {
     await vi.waitFor(() => expect(admin.switched).toEqual(["lab"]));
     // Once as the provider mounts, and once more for the switch.
     await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+  });
+
+  it("says that it reads, that it could not, and that nothing is set up, each for itself", async () => {
+    const { promise: config, reject } = Promise.withResolvers<ConfigResponse>();
+    const none = "No providers configured yet.";
+    const admin = { ...adminClient(), fetchConfig: () => config };
+
+    renderWithAssistant(<OperatorsPicker admin={admin} />, fakeClient());
+    fireEvent.click(await screen.findByRole("button", { name: /Default model/ }));
+    expect(await screen.findByRole("status", { name: "Reading the providers…" })).toBeInTheDocument();
+    expect(screen.queryByText(none)).not.toBeInTheDocument();
+
+    reject(new Error("bad gateway"));
+    expect(await screen.findByText("The providers could not be read.")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Reading the providers…" })).not.toBeInTheDocument();
+    expect(screen.queryByText(none)).not.toBeInTheDocument();
+
+    // Opened again, it reads again.
+    admin.fetchConfig = () => Promise.resolve({
+      ...CONFIG,
+      active: null,
+      providers: []
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Default model/ }));
+    expect(await screen.findByText(none)).toBeInTheDocument();
+  });
+
+  it("stays open for another pick where the switch was refused, and says that alone", async () => {
+    const client = fakeClient();
+    const admin = { ...adminClient(), setState: unused };
+    const refresh = vi.spyOn(client, "refreshStatus");
+
+    renderWithAssistant(<OperatorsPicker admin={admin} />, client);
+    fireEvent.click(await screen.findByRole("button", { name: /Default model/ }));
+    fireEvent.click(await screen.findByText("Lab server"));
+
+    expect(await screen.findByText("The default model could not be changed.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Office server/ })).toBeEnabled();
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it("marks a configuration that cannot run with what it lacks, and offers no switch to it", async () => {

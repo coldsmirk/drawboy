@@ -4,7 +4,6 @@
 
 import type { AdminClient } from "@coldsmirk/drawboy-core";
 
-import { useAssistant } from "@coldsmirk/drawboy-react";
 import { ContextGauge, ModelPicker, ModelSwitcher } from "@coldsmirk/drawboy-react/mantine";
 import { Chip } from "@mantine/core";
 import { useState } from "react";
@@ -23,7 +22,6 @@ export function HostToolbar({
   withNote,
   onWithNote
 }: HostToolbarProps) {
-  const client = useAssistant();
   const [switching, setSwitching] = useState(false);
 
   return (
@@ -36,9 +34,6 @@ export function HostToolbar({
         admin={admin}
         opened={switching}
         onClose={() => setSwitching(false)}
-        onSwitched={() => {
-          void client.refreshStatus();
-        }}
       />
     </>
   );

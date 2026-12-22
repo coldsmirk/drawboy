@@ -321,7 +321,7 @@ New: `defaultTool`, `display`, `showReasoning`.
 | gone | in its place |
 | --- | --- |
 | `toolbar` after the model picker and the gauge | `toolbar` **in place of them**: write `<><ModelPicker /><ContextGauge />{yours}</>` to keep all three |
-| `admin`, `settingsLink` on the panel | `<ModelPicker onSwitchDefault={open} />` and `<ModelSwitcher admin settingsLink opened onClose onSwitched />`, in `toolbar` |
+| `admin`, `settingsLink` on the panel | `<ModelPicker onSwitchDefault={open} />` and `<ModelSwitcher admin settingsLink opened onClose />`, in `toolbar`. It reads the client's status again after a switch, as the panel did; `onSwitched` is for what else you keep |
 | `notices={false}` | `showErrors={false}` |
 | `NoticeBanner` | `ErrorBanner` |
 | `<CallLine part />`, `<ToolJson part />` | `<CallLine call />`, `<ToolJson call />` |
@@ -334,7 +334,8 @@ New: `textareaProps` and `classNames` on the panel and the composer, `classNames
 ### The words
 
 A locale of your own needs `errors` (was `clientNotices`), `unsavedTurns`, `sessionUntitled`,
-`compactUnchanged`, `toolError`, `toolClipped`, `toolStates.not_executed` (was `interrupted`), and in
+`compactUnchanged`, `toolError`, `toolClipped`, `toolStates.not_executed` (was `interrupted`),
+`modelSwitcherReading`, `modelSwitcherUnreadable` and `modelSwitcherRefused` (were `modelSwitcherFailed`), and in
 `serverErrors` a sentence for every `RefusalCode`; `emptyDescription` went. Where a tool has no label its approval reads *Approve* and *Deny*, 批准 and 拒绝.
 A host's own refusal is shown in the `message` it came with, so write it for the person who reads it.
 
