@@ -16,7 +16,7 @@ compaction, durable memory, the SSE protocol, and a Mantine chat UI).
 | [`drawboy-axum`](crates/drawboy-axum) | The HTTP adapter: `chat_router` (turns, sessions, cancels, cards, status) and `admin_router` (providers, memory). |
 | [`drawboy-postgres`](crates/drawboy-postgres) | sqlx implementations of every port, versioned migrations, and the LISTEN/NOTIFY relay. |
 | [`@coldsmirk/drawboy-core`](packages/core) | Framework-free client: protocol types, SSE parsing, the `UiMessage` reducer, `createAssistantClient` (a turn state machine with send reconciliation) and `createAdminClient`. |
-| [`@coldsmirk/drawboy-react`](packages/react) | Mantine 9 compound components + the formed `<AssistantPanel>` / `<AssistantDrawer>`, `--drawboy-*` theming, English + zh-CN locales, and `<AssistantDevtools>`. |
+| [`@coldsmirk/drawboy-react`](packages/react) | The React provider and hooks with English + zh-CN locales, needing no component library; under `/mantine`, Mantine 9 compound components + the formed `<AssistantPanel>` / `<AssistantDrawer>`, `--drawboy-*` theming, and `<AssistantDevtools>`. |
 | [`drawboy-evals`](evals) | Behavioral evals (not published): real model turns through the engine, graded by what the model did and by a judge model. |
 
 [`docs/PROTOCOL.md`](docs/PROTOCOL.md) is the versioned wire contract (golden fixtures recorded
@@ -56,6 +56,7 @@ TypeScript packages on [npm](https://www.npmjs.com):
 
 ```bash
 pnpm add @coldsmirk/drawboy-core @coldsmirk/drawboy-react
+pnpm add @mantine/core @mantine/hooks @mantine/code-highlight  # for the UI under /mantine
 ```
 
 ## Embedding

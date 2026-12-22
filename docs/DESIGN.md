@@ -47,7 +47,7 @@ host's offline model and the playground's scenario director.
 | `drawboy-axum` (crate) | The HTTP adapter only: `chat_router` and `admin_router`, the `Caller` extractor, the typed DTOs, and the one error shape. |
 | `drawboy-postgres` (crate) | sqlx implementations of every port, a versioned migration runner, and the LISTEN/NOTIFY relay. Depends on `drawboy-host`, not on axum. |
 | `@coldsmirk/drawboy-core` (npm) | Framework-free protocol types, the SSE parser, the `UiMessage` reducer, `createAssistantClient` (a subscription store with an explicit turn state machine and send reconciliation), and `createAdminClient`. |
-| `@coldsmirk/drawboy-react` (npm) | Mantine 9 compound components + the formed `<AssistantPanel>` / `<AssistantDrawer>`, plain CSS on `--drawboy-*` custom properties, English defaults + a zh-CN pack. |
+| `@coldsmirk/drawboy-react` (npm) | Two entries. The main one needs no component library: the provider and hooks, the types of what a host draws, English defaults + a zh-CN pack. `/mantine` is the kit: Mantine 9 compound components + the formed `<AssistantPanel>` / `<AssistantDrawer>`, plain CSS on `--drawboy-*` custom properties. |
 | `examples/minimal-host` | A tiny axum host (in-memory notes domain, three demo tools) + a Vite app, fully offline against the mock provider. |
 | `playground/` | The verification bench: a host-served scenario library covering every protocol state, plus real-provider and Postgres modes. |
 
@@ -317,7 +317,7 @@ themselves, inkstone (the newest library scaffolding) wins; deviations are logge
 | Node engines | `>=24` | all siblings |
 | TypeScript | `^6.0.3` | inkstone/nodeloom |
 | React | dev `^19.3.0`, peer `>=19` | inkstone/abacus-mantine |
-| Mantine | dev `^9.7.2` (every `@mantine/*` package on one version — they peer on each other exactly), peer `^9.0.0` | inkstone (`^9.7.1`), moved together |
+| Mantine | dev `^9.7.2` (every `@mantine/*` package on one version — they peer on each other exactly), optional peer `^9.0.0`, for `drawboy-react/mantine` alone | inkstone (`^9.7.1`), moved together |
 | build | tsdown `^0.23.1` + root `tsdown.base.ts` (ESM-only, dts, fixedExtension false, comments stripped) | inkstone |
 | tests | vitest `^4.1.11`, root `vitest.config.ts` with source aliases, jsdom, globals, `vitest.setup.ts` stubs; components render under `MantineProvider env="test"` | inkstone |
 | eslint | `@coldsmirk/eslint-config` `^0.8.2`, `defineEslintConfig({ react: true, type: "lib" })`, no overrides | inkstone |
@@ -326,7 +326,7 @@ themselves, inkstone (the newest library scaffolding) wins; deviations are logge
 | commitlint | `@coldsmirk/commitlint-config` `^0.8.2` via `defineCommitlintConfig()` | all |
 | husky | `commit-msg` → commitlint, `pre-commit` → lint-staged, `pre-push` → `pnpm typecheck && pnpm test` | inkstone/nodeloom |
 | release | `cliff.toml` + `RELEASING.md` + `scripts/version.ts` (jiti) + `version:{patch,minor,major}` scripts | inkstone |
-| package.json shape | `exports` with `source` condition, ESM-only `types`/`default`, `files: ["dist"]`, `publishConfig` stripping `source`; styles shipped as `"./styles.css"` with `sideEffects: ["*.css"]` | inkstone + nodeloom-mantine |
+| package.json shape | `exports` with `source` condition, ESM-only `types`/`default`, `files: ["dist"]`, `publishConfig` stripping `source`; styles shipped as `"./mantine/styles.css"` and `"./math.css"` with `sideEffects: ["*.css"]` | inkstone + nodeloom-mantine |
 | example app | Vite `8.3.4` + `@vitejs/plugin-react` `6.1.2` | heddle console |
 | list virtualization | `@tanstack/react-virtual` `^3.14.18` (the transcript) | heddle console, ledger (mantine), vef-framework-react |
 | math | `katex` on the line `rehype-katex` renders with (`^0.16`): the stylesheet `math.css` imports must be the renderer's own, so the two move together | — |
@@ -373,7 +373,8 @@ heddle**.
 | client `status: "observing"` | a `turn_still_running` notice (v1) | A turn the server runs without this view's stream is a state the view is in (sends queue, stop works), not a message. |
 | `useAssistantSelector` | only `useAssistantState` | A component subscribes to the slice it reads; whole-state subscription re-rendered every component per token. |
 | `fenceRenderers` | hard-wired mermaid/math | Fenced code renders through a registry (a formula's source by default; a host adds or turns off languages). |
-| entries `/mermaid`, `/html`, `/math` (`mermaid`, `html`, `math`) | renderers shipped on by default, a host turning each off with `null`; packages of their own (`@streamdown/mermaid`, `@streamdown/math`) | What executes or fetches as it renders is opted into, as Streamdown's plugins are: a renderer a host reaches from the main entry is bundled whether or not it is turned off, and math's stylesheet brings its fonts, which a host under a strict Content-Security-Policy refuses. Entries of one package keep one version and one release; a new package's first publish waits on its owner's own sign-in. |
+| entry `/mantine` beside the main entry | two packages; the kit at the root and a `/headless` entry beside it; `/ui`, `/kit`; Mantine a required peer | The main entry is what a host that draws with something else takes: no component library is reached from it, and a test holds that. The kit's entry is named for the library it draws with, which is what a host must bring, so that library is an optional peer. One package keeps one version and one release, and nothing in it hinders a split later. |
+| entries `/mantine/mermaid`, `/mantine/html`, `/math` (`mermaid`, `html`, `math`) | renderers shipped on by default, a host turning each off with `null`; packages of their own (`@streamdown/mermaid`, `@streamdown/math`) | What executes or fetches as it renders is opted into, as Streamdown's plugins are: a renderer a host reaches from the main entry is bundled whether or not it is turned off, and math's stylesheet brings its fonts, which a host under a strict Content-Security-Policy refuses. Entries of one package keep one version and one release; a new package's first publish waits on its owner's own sign-in. |
 | `Conversation` (the virtualized transcript) | `Conversation` (scroll container) + `MessageList` (content) | Virtualization makes the scroll container and the list one concern: the virtualizer needs the scroll element, owns the follow-to-bottom, and measures every message — split across two components, both followed the tail and fought over it. |
 | `AssistantDevtools` / `subscribeFrames` / `readSession` | `DevtoolsPanel`, `FrameInspector`; an `onFrame` adapter option | The devtools are one more compound over the same client: the frame log is a subscription (attached by whatever mounts it, no host wiring), and the parity check reads the server's record past the session cache, as reconciliation does. |
 | `handedBack` / `takeHandedBack` | `cancel()` resolving to the withdrawn queue; an `onHandBack` adapter callback | Messages come back to the user from four places (a stop's withdrawn queue, a direct or a queued send rolled back, a view left with a queue); one state field the composer drains covers all four, at once and in order — a promise covered one, late. |

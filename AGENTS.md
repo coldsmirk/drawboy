@@ -17,8 +17,10 @@ One repo, two workspaces:
   behavioral evals: real model turns through the engine, graded; not published).
 - **TypeScript** (pnpm workspace): `packages/core` (`@coldsmirk/drawboy-core` — protocol types,
   SSE parser, UiMessage reducer, `createAssistantClient`, `createAdminClient`), `packages/react`
-  (`@coldsmirk/drawboy-react` — Mantine 9 components), `examples/minimal-host/app` (the demo
-  UI), `playground/app` (the bench UI).
+  (`@coldsmirk/drawboy-react` — the provider, hooks and words, needing no component library; its
+  `/mantine` entry, under `src/mantine/`, the Mantine 9 components, which import from what stays
+  and never the other way round), `examples/minimal-host/app` (the demo UI), `playground/app`
+  (the bench UI).
 
 `docs/PROTOCOL.md` is the wire contract — **it wins on wire questions**, and the golden
 fixtures under `protocol/fixtures/` are its executable form: the Rust tests record them from real

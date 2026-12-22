@@ -1,24 +1,35 @@
 # @coldsmirk/drawboy-react
 
-Mantine 9 chat UI for the [drawboy](https://github.com/coldsmirk/drawboy) assistant protocol:
-compound components (`Conversation`, `Message` / `MessagePart`, `Composer`, `CallLine`,
-`ApprovalCard` / `QuestionCard`, `ToolArguments` / `ToolJson`, `UserWords`, `Reasoning`,
-`ContextGauge`, `ModelPicker`, `ModelSwitcher`, `CompactionMarker`, `NoticeBanner`, `SessionMenu`,
-`Suggestions`, `Sources`, `Actions`, `CodeBlock`, `ImageThumb`) and the formed
-`<AssistantPanel>` / `<AssistantDrawer>` composed from them. Plain CSS on `--drawboy-*` custom
-properties with Mantine-token fallbacks — no Tailwind required. English labels by default; a
-zh-CN pack ships as `locales.zhCN`. What executes or fetches as it renders — diagrams, sandboxed
-previews, math — is an entry of its own, which a host opts into (below).
+React bindings for the [drawboy](https://github.com/coldsmirk/drawboy) assistant protocol, in two
+entries:
+
+- **`@coldsmirk/drawboy-react`** needs no component library: `<AssistantProvider>` and its hooks,
+  the types of what a host draws, the fixed words (English by default; a zh-CN pack ships as
+  `locales.zhCN`), image intake and `messageText`. A host that draws with something else takes
+  this one alone.
+- **`@coldsmirk/drawboy-react/mantine`** is a Mantine 9 chat UI: compound components
+  (`Conversation`, `Message` / `MessagePart`, `Composer`, `CallLine`, `ApprovalCard` /
+  `QuestionCard`, `ToolArguments` / `ToolJson`, `UserWords`, `Reasoning`, `ContextGauge`,
+  `ModelPicker`, `ModelSwitcher`, `CompactionMarker`, `NoticeBanner`, `SessionMenu`,
+  `Suggestions`, `Sources`, `Actions`, `CodeBlock`, `ImageThumb`) and the formed
+  `<AssistantPanel>` / `<AssistantDrawer>` composed from them. Plain CSS on `--drawboy-*` custom
+  properties with Mantine-token fallbacks (`@coldsmirk/drawboy-react/mantine/styles.css`) — no
+  Tailwind required. Mantine is an optional peer: install `@mantine/core`, `@mantine/hooks` and
+  `@mantine/code-highlight` beside this entry.
+
+What executes or fetches as it renders — diagrams, sandboxed previews, math — is an entry of its
+own, which a host opts into (below).
 
 ```tsx
 import { createAdminClient, createAssistantClient } from "@coldsmirk/drawboy-core";
-import { AssistantPanel, AssistantProvider, locales } from "@coldsmirk/drawboy-react";
-import { html } from "@coldsmirk/drawboy-react/html";
+import { AssistantProvider, locales } from "@coldsmirk/drawboy-react";
+import { AssistantPanel } from "@coldsmirk/drawboy-react/mantine";
+import { html } from "@coldsmirk/drawboy-react/mantine/html";
+import { mermaid } from "@coldsmirk/drawboy-react/mantine/mermaid";
 import { math } from "@coldsmirk/drawboy-react/math";
-import { mermaid } from "@coldsmirk/drawboy-react/mermaid";
 
 import "@mantine/code-highlight/styles.css";
-import "@coldsmirk/drawboy-react/styles.css";
+import "@coldsmirk/drawboy-react/mantine/styles.css";
 import "@coldsmirk/drawboy-react/math.css";
 
 <AssistantProvider
@@ -73,8 +84,8 @@ import "@coldsmirk/drawboy-react/math.css";
   never takes the panel down.
 - **Renderers that execute or fetch are opted into**, each an entry of its own, so a host bundles
   only those it offers and a host under a strict Content-Security-Policy offers none:
-  `@coldsmirk/drawboy-react/mermaid` (`fenceRenderers={{ mermaid }}`, diagrams),
-  `@coldsmirk/drawboy-react/html` (`fenceRenderers={{ html }}`, sandboxed previews) and
+  `@coldsmirk/drawboy-react/mantine/mermaid` (`fenceRenderers={{ mermaid }}`, diagrams),
+  `@coldsmirk/drawboy-react/mantine/html` (`fenceRenderers={{ html }}`, sandboxed previews) and
   `@coldsmirk/drawboy-react/math` (`markdown={{ math }}`, KaTeX, with its stylesheet
   `@coldsmirk/drawboy-react/math.css` and the fonts it loads). Left out, a diagram, a preview or a
   formula stays its source.
