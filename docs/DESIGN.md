@@ -235,9 +235,10 @@ and its hooks trace.
 the **untrusted** client context (whatever the client sent). Tools implement `drawboy::Tool` —
 `name`, `description`, `input_schema`, `effect` (required: `ReadOnly` or `Mutating`), an optional
 `prepare_arguments`, an optional `check_arguments` (a refusal over the arguments' content, decided
-before any approval card is shown), and `call(input, &ToolContext)` — and gather into a `ToolSet`
-(`tool`, `tool_requiring_approval`, deferred `group`s behind the stable `load_tool_group` meta
-tool, `max_tool_runtime`). `ToolContext` gives a call its id, its data sink, and its interactions.
+before any approval card is shown and answered as a failed call is: a text or an object under
+`error`), and `call(input, &ToolContext)` — and gather into a `ToolSet` (`tool`,
+`tool_requiring_approval`, deferred `group`s behind the stable `load_tool_group` meta tool,
+`max_tool_runtime`). `ToolContext` gives a call its id, its data sink, and its interactions.
 
 Assembly:
 

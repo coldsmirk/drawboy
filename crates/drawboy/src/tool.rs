@@ -4,12 +4,13 @@
 //! Conventions:
 //!
 //! - **A tool never fails the turn.** [`Tool::call`] returns a [`Value`]; a failure is expressed
-//!   as `{"error": "..."}` so the model can read it and self-correct. Whether a result failed is
-//!   decided by the presence of the top-level `error` **key** — never a substring scan.
+//!   as `{"error": …}` — a text, or an object of the host's own — so the model can read it and
+//!   self-correct. Whether a result failed is decided by the presence of the top-level `error`
+//!   **key** — never a substring scan.
 //! - **Arguments are checked before anything acts on them.** The engine runs
 //!   [`Tool::prepare_arguments`], validates against [`Tool::input_schema`], then asks
 //!   [`Tool::check_arguments`] — all before an approval card is shown; a violation is answered
-//!   with an error value and the tool is not called.
+//!   with an error value, of the shape a failed call answers, and the tool is not called.
 //! - **Every tool declares its effect** ([`Tool::effect`]) — there is no default, because the
 //!   declaration decides whether an intent is durably recorded before the call runs.
 //! - **Everything the model reads is English** — names, descriptions, schemas, error strings.
@@ -72,14 +73,15 @@ pub trait Tool: Send + Sync {
     }
 
     /// Refuse arguments the schema cannot judge (a rule over their content), with the reason
-    /// the model reads. Runs after schema validation and before any approval card, so the user
-    /// is never asked to approve a call that would be refused. Accepts by default.
-    fn check_arguments(&self, input: &Value) -> Result<(), String> {
+    /// the model reads: what stands under `error` in the call's result, a text or an object as
+    /// [`Tool::call`] writes one. Runs after schema validation and before any approval card, so
+    /// the user is never asked to approve a call that would be refused. Accepts by default.
+    fn check_arguments(&self, input: &Value) -> Result<(), Value> {
         let _ = input;
         Ok(())
     }
 
-    /// Execute with validated input. Failures are values (`{"error": "..."}`).
+    /// Execute with validated input. Failures are values (`{"error": …}`).
     async fn call(&self, input: Value, context: &ToolContext) -> Value;
 }
 
@@ -105,7 +107,7 @@ impl<T: Tool + ?Sized> Tool for Box<T> {
         (**self).prepare_arguments(input)
     }
 
-    fn check_arguments(&self, input: &Value) -> Result<(), String> {
+    fn check_arguments(&self, input: &Value) -> Result<(), Value> {
         (**self).check_arguments(input)
     }
 
