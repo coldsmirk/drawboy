@@ -222,7 +222,5 @@ impl Tool for SaveNote {
 
 /// The note tools, saving behind an approval card.
 pub fn note_tools() -> ToolSet {
-    ToolSet::new()
-        .tool(GetNote)
-        .tool_requiring_approval(SaveNote)
+    ToolSet::new().tool(GetNote).tool(SaveNote)
 }

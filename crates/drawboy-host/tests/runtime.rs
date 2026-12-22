@@ -71,7 +71,7 @@ impl Host for NotesHost {
     fn tools(&self, _turn: &TurnContext, memory: &MemoryTools) -> ToolSet {
         assert!(!self.panics, "a host bug");
         ToolSet::new()
-            .tool_requiring_approval(SaveNote(self.saves.clone()))
+            .tool(SaveNote(self.saves.clone()))
             .tool(memory.remember())
     }
 }

@@ -38,6 +38,7 @@ mod schema;
 mod sink;
 mod think;
 mod tool;
+mod tool_set;
 mod transcript;
 mod transport;
 mod ui_message;
@@ -78,9 +79,9 @@ pub use provider::{
     Missing, ModelProbe, ModelsEndpoint, ProviderKind, ProviderProfile, WindowOverride,
 };
 pub use sink::{CancelReason, ClientGone, FrameObserver, FrameSink, TurnCancel};
-pub use tool::{
-    DEFAULT_MAX_TOOL_RUNTIME, LOAD_TOOL_GROUP, Tool, ToolContext, ToolEffect, ToolError, ToolGroup,
-    ToolOutput, ToolSet,
+pub use tool::{Tool, ToolContext, ToolEffect, ToolError, ToolOutput};
+pub use tool_set::{
+    Approval, DEFAULT_MAX_TOOL_RUNTIME, LOAD_TOOL_GROUP, ToolCall, ToolGroup, ToolSet, ToolSetError,
 };
 pub use transcript::{
     AssistantContent, AssistantEntry, DataPart, ENTRY_FORMAT, Entry, ImageType, InterruptReason,

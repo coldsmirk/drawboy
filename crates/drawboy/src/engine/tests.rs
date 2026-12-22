@@ -18,7 +18,8 @@ use crate::interact::{
 use crate::model::{ModelProfile, ModelSource};
 use crate::provider::ProviderKind;
 use crate::sink::CancelReason;
-use crate::tool::{Tool, ToolContext, ToolEffect, ToolError, ToolGroup, ToolOutput};
+use crate::tool::{Tool, ToolContext, ToolEffect, ToolError, ToolOutput};
+use crate::tool_set::{Approval, ToolGroup};
 use crate::transcript::{
     AssistantContent, ProviderCall, ToolOutcome, ToolResultEntry, UserContent,
 };
@@ -386,6 +387,11 @@ impl Tool for Interviewer {
             Err(error) => Err(error.to_string().into()),
         }
     }
+}
+
+/// A tool set whose changes run unasked.
+fn unasked() -> ToolSet {
+    ToolSet::new().approval(|_| Approval::NotRequired)
 }
 
 /// One turn's setup; [`Harness::run`] drives it like a host and a client together.
@@ -1052,10 +1058,7 @@ async fn a_tool_round_runs_the_call_and_records_its_result_and_data() {
         ],
         vec![text("No notes."), done(150, 5)],
     ]);
-    let run = Harness::new(model)
-        .tools(ToolSet::new().tool(tool))
-        .run()
-        .await;
+    let run = Harness::new(model).tools(unasked().tool(tool)).run().await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
     assert_eq!(
@@ -1101,7 +1104,7 @@ async fn a_cancel_the_approval_renewal_carries_in_stops_the_call_before_it_runs(
     let calls = probe.calls.clone();
     let model = Scripted::rounds(vec![vec![call("c1", "save", json!({})), done(10, 5)]]);
     let run = Harness::new(model)
-        .tools(ToolSet::new().tool_requiring_approval(probe))
+        .tools(ToolSet::new().tool(probe))
         .journal(journal)
         .answer(InteractionAnswer::Approval(Verdict::Approved))
         .run()
@@ -1153,7 +1156,7 @@ async fn a_mutating_call_is_recorded_before_it_runs() {
         vec![text("Saved."), done(120, 5)],
     ]);
     let run = Harness::new(model)
-        .tools(ToolSet::new().tool(tool))
+        .tools(unasked().tool(tool))
         .journal(journal)
         .run()
         .await;
@@ -1178,7 +1181,7 @@ async fn an_unrecordable_intent_stops_the_turn_before_the_side_effect() {
     let calls = tool.calls.clone();
     let model = Scripted::rounds(vec![vec![call("k1", "save_note", json!({})), done(100, 5)]]);
     let run = Harness::new(model)
-        .tools(ToolSet::new().tool(tool))
+        .tools(unasked().tool(tool))
         // 1: the user message; 2: the intent.
         .journal(Journal::refusing_checkpoint(2, JournalOutcome::Unavailable))
         .run()
@@ -1210,7 +1213,7 @@ async fn every_checkpoint_of_a_multi_call_round_answers_every_call() {
     ]);
     let run = Harness::new(model)
         .tools(
-            ToolSet::new()
+            unasked()
                 .tool(Probe::new("save_a", ToolEffect::Mutating))
                 .tool(Probe::new("save_b", ToolEffect::Mutating)),
         )
@@ -1319,7 +1322,7 @@ impl Tool for Chatty {
 #[tokio::test]
 async fn a_client_that_stops_reading_mid_round_gets_no_further_call() {
     let ran = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolSet::new()
+    let tools = unasked()
         .tool(Chatty {
             name: "first",
             frames: 8,
@@ -1428,7 +1431,7 @@ async fn an_approved_call_renews_the_lease_and_runs_and_a_denied_one_never_runs(
             vec![text("ok"), done(120, 5)],
         ]);
         let run = Harness::new(model)
-            .tools(ToolSet::new().tool_requiring_approval(tool))
+            .tools(ToolSet::new().tool(tool))
             .journal(journal.clone())
             .answer(InteractionAnswer::Approval(verdict.clone()))
             .run()
@@ -1489,7 +1492,7 @@ async fn a_denial_with_a_reason_is_read_in_the_same_turn_and_the_call_asked_anew
     ]);
     let requests = model.script.clone();
     let run = Harness::new(model)
-        .tools(ToolSet::new().tool_requiring_approval(tool))
+        .tools(ToolSet::new().tool(tool))
         .journal(journal.clone())
         .answer(InteractionAnswer::Approval(Verdict::Denied {
             reason: Some("标题用中文".into()),
@@ -1536,10 +1539,7 @@ async fn one_call(name: &str, tool: impl Tool + 'static) -> Run {
         vec![call("k1", name, json!({})), done(100, 5)],
         vec![text("ok"), done(120, 5)],
     ]);
-    Harness::new(model)
-        .tools(ToolSet::new().tool(tool))
-        .run()
-        .await
+    Harness::new(model).tools(unasked().tool(tool)).run().await
 }
 
 const MAY_HAVE_HAPPENED: &str =
@@ -1589,6 +1589,161 @@ async fn a_call_is_recorded_and_read_as_its_tool_ends_it() {
         assert_eq!((result.outcome, &result.output), (outcome, &read));
         assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));
     }
+}
+
+/// A change that would run for a minute, and ends early and cleanly once its turn must stop.
+struct Stoppable;
+
+#[async_trait]
+impl Tool for Stoppable {
+    fn name(&self) -> &str {
+        "export"
+    }
+
+    fn description(&self) -> &str {
+        "Exports in batches."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::Mutating
+    }
+
+    async fn call(&self, _input: Value, context: &ToolContext) -> Result<ToolOutput, ToolError> {
+        assert!(!context.is_cancelled());
+        context
+            .emit_data("export.batch", json!({ "done": 1 }))
+            .await;
+        tokio::select! {
+            () = context.cancelled() => {}
+            () = tokio::time::sleep(Duration::from_secs(60)) => {}
+        }
+        assert!(context.is_cancelled());
+        Ok(json!({ "batches": 1 }).into())
+    }
+}
+
+#[tokio::test]
+async fn a_change_learns_that_its_turn_must_stop_whatever_the_cause() {
+    let turn = || {
+        let model = Scripted::rounds(vec![vec![call("k1", "export", json!({})), done(100, 5)]]);
+        Harness::new(model).tools(unasked().tool(Stoppable))
+    };
+    let batch = |frame: &Frame| matches!(frame, Frame::Data { .. });
+    let started = tokio::time::Instant::now();
+    for (run, reason) in [
+        (
+            turn().cancel_at(batch).run().await,
+            InterruptReason::Cancelled,
+        ),
+        (
+            turn().leave_at(batch).run().await,
+            InterruptReason::ClientGone,
+        ),
+    ] {
+        assert_eq!(run.end(), TurnEnd::Interrupted(reason));
+        assert_eq!(run.results(), [("export", ToolOutcome::Succeeded)]);
+    }
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+/// A tool whose host code panics over its input.
+struct Fussy;
+
+#[async_trait]
+impl Tool for Fussy {
+    fn name(&self) -> &str {
+        "fussy"
+    }
+
+    fn description(&self) -> &str {
+        "Never gets to run."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::Mutating
+    }
+
+    fn check_input(&self, _input: &Value) -> Result<(), ToolError> {
+        panic!("host bug")
+    }
+
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
+        unreachable!("its input is never accepted")
+    }
+}
+
+#[tokio::test]
+async fn nothing_a_host_gives_a_turn_brings_it_down() {
+    let run = one_call("fussy", Fussy).await;
+    assert_eq!(run.results(), [("fussy", ToolOutcome::Failed)]);
+    assert!(!run.kinds().contains(&"interaction_request"));
+
+    // No bound at all, and a tool twice: the one that joined runs.
+    let model = Scripted::rounds(vec![
+        vec![call("k1", "read", json!({})), done(100, 5)],
+        vec![text("ok"), done(120, 5)],
+    ]);
+    let read = || Probe::new("read", ToolEffect::ReadOnly);
+    let run = Harness::new(model)
+        .tools(
+            ToolSet::new()
+                .tool(read())
+                .tool(read())
+                .max_tool_runtime(Duration::MAX),
+        )
+        .run()
+        .await;
+    assert_eq!(run.results(), [("read", ToolOutcome::Succeeded)]);
+}
+
+#[tokio::test]
+async fn the_policy_judges_the_input_that_would_run_and_a_loaded_group_too() {
+    let tool = Probe::new("save_note", ToolEffect::Mutating);
+    let model = Scripted::rounds(vec![
+        vec![
+            call("k1", LOAD_TOOL_GROUP, json!({ "group": "notes" })),
+            done(100, 5),
+        ],
+        vec![
+            call("k2", "save_note", json!({ "title": "draft" })),
+            call("k3", "save_note", json!({ "title": "final" })),
+            done(100, 5),
+        ],
+        vec![text("ok"), done(120, 5)],
+    ]);
+    let run = Harness::new(model)
+        .tools(
+            ToolSet::new()
+                .group(ToolGroup::new("notes", "Notes.").tool(tool))
+                .approval(|call| {
+                    assert_ne!(call.name(), LOAD_TOOL_GROUP, "the loader never asks");
+                    match call.input()["title"].as_str() {
+                        Some("draft") => Approval::NotRequired,
+                        _ => Approval::by_effect(call),
+                    }
+                }),
+        )
+        .answer(InteractionAnswer::Approval(Verdict::Approved))
+        .run()
+        .await;
+    let asked: Vec<usize> = run
+        .outcome
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::ToolResult(result) => Some(result.interactions.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [0, 0, 1]);
 }
 
 /// The harness holds the stream and the record to one view; this one holds the view to the tool.
@@ -1703,7 +1858,7 @@ async fn an_input_its_tool_refuses_never_reaches_a_card_and_says_why_as_a_failed
             refusal: refusal.clone(),
         };
         let run = Harness::new(model)
-            .tools(ToolSet::new().tool_requiring_approval(picky))
+            .tools(ToolSet::new().tool(picky))
             .answer(InteractionAnswer::Approval(Verdict::Approved))
             .run()
             .await;
@@ -1724,7 +1879,7 @@ async fn an_approval_that_finds_the_lease_lost_never_runs() {
     let calls = tool.calls.clone();
     let model = Scripted::rounds(vec![vec![call("k1", "save_note", json!({})), done(100, 5)]]);
     let run = Harness::new(model)
-        .tools(ToolSet::new().tool_requiring_approval(tool))
+        .tools(ToolSet::new().tool(tool))
         .journal(journal)
         .answer(InteractionAnswer::Approval(Verdict::Approved))
         .run()
@@ -1740,7 +1895,7 @@ async fn a_client_leaving_an_approval_card_ends_the_turn_without_running_the_too
     let calls = tool.calls.clone();
     let model = Scripted::rounds(vec![vec![call("k1", "save_note", json!({})), done(100, 5)]]);
     let run = Harness::new(model)
-        .tools(ToolSet::new().tool_requiring_approval(tool))
+        .tools(ToolSet::new().tool(tool))
         .leave_at(is_card)
         .run()
         .await;
@@ -1802,7 +1957,7 @@ async fn an_input_its_schema_refuses_stops_before_the_card_and_the_tool() {
         vec![text("fixed"), done(120, 5)],
     ]);
     let run = Harness::new(model)
-        .tools(ToolSet::new().tool_requiring_approval(tool))
+        .tools(ToolSet::new().tool(tool))
         .run()
         .await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -1904,10 +2059,7 @@ async fn a_call_left_unfinished_is_a_truncated_round() {
     ]]);
     let tool = Probe::new("save_note", ToolEffect::Mutating);
     let calls = tool.calls.clone();
-    let run = Harness::new(model)
-        .tools(ToolSet::new().tool(tool))
-        .run()
-        .await;
+    let run = Harness::new(model).tools(unasked().tool(tool)).run().await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         run.end(),
@@ -2005,7 +2157,7 @@ async fn an_overrunning_mutating_call_is_recorded_unknown_and_stops_the_turn() {
     ]]);
     let run = Harness::new(model)
         .tools(
-            ToolSet::new()
+            unasked()
                 .tool(Probe::new("sync_remote", ToolEffect::Mutating).slow(Duration::from_secs(60)))
                 .max_tool_runtime(Duration::from_millis(50)),
         )
@@ -2263,7 +2415,7 @@ async fn a_fold_inside_the_turn_leaves_every_later_checkpoint_whole() {
     let mut policy = policy();
     policy.compaction.keep_recent_tokens = 1;
     let run = Harness::on(ProviderKind::Deepseek, model, 1_000_000)
-        .tools(ToolSet::new().tool(Probe::new("save", ToolEffect::Mutating)))
+        .tools(unasked().tool(Probe::new("save", ToolEffect::Mutating)))
         .journal(journal.clone())
         .policy(policy)
         .run()
@@ -2323,7 +2475,7 @@ async fn the_context_document_outlives_a_fold_that_takes_the_turns_message() {
     let mut policy = policy();
     policy.compaction.keep_recent_tokens = 1;
     let run = Harness::on(ProviderKind::Deepseek, model, 1_000_000)
-        .tools(ToolSet::new().tool(Probe::new("save", ToolEffect::Mutating)))
+        .tools(unasked().tool(Probe::new("save", ToolEffect::Mutating)))
         .context("<environment>page=notes</environment>")
         .policy(policy)
         .run()
@@ -2516,7 +2668,7 @@ async fn a_panicking_tool_ends_its_call_not_the_turn() {
             vec![text("It failed; let me check."), done(120, 5)],
         ]);
         let run = Harness::new(model)
-            .tools(ToolSet::new().tool(Panicker(effect)))
+            .tools(unasked().tool(Panicker(effect)))
             .run()
             .await;
         assert_eq!(run.end(), TurnEnd::Finished(FinishReason::Stop));

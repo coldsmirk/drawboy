@@ -78,10 +78,10 @@ impl Host for PlaygroundHost {
                 notes: self.notes.clone(),
             })
             // Approval gating is the host's decision, not the library's.
-            .tool_requiring_approval(SaveNote {
+            .tool(SaveNote {
                 notes: self.notes.clone(),
             })
-            .tool_requiring_approval(SyncRemote)
+            .tool(SyncRemote)
             .tool(Stall)
             .tool(WebSearch)
             .tool(AskQuestion)

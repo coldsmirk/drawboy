@@ -279,7 +279,7 @@ impl Host for NotesHost {
     }
 
     fn tools(&self, _turn: &TurnContext, _memory: &MemoryTools) -> ToolSet {
-        ToolSet::new().tool_requiring_approval(SaveNote(self.0.clone()))
+        ToolSet::new().tool(SaveNote(self.0.clone()))
     }
 }
 

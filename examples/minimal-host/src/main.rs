@@ -114,7 +114,7 @@ impl Host for NotesHost {
                 notes: self.notes.clone(),
             })
             // The write asks first — the host's call, not the library's.
-            .tool_requiring_approval(SaveNote {
+            .tool(SaveNote {
                 notes: self.notes.clone(),
             })
             .tool(AskQuestion)

@@ -1,7 +1,7 @@
 //! A round's tool calls, run one at a time in call order under the audit invariants.
 //!
 //! Per call: resolve the tool (the group loader is the engine's own), prepare and check the
-//! input, park for approval when the tool requires it (and re-arm the lease once approved),
+//! input, park for approval where the call asks for it (and re-arm the lease once approved),
 //! durably record the intent of a state-changing call, run it within its budget, and record the
 //! result. Every call ends with exactly one result entry and one frame that says what became of it.
 
@@ -13,9 +13,8 @@ use serde_json::{Value, json};
 
 use crate::engine::Turn;
 use crate::interact::{CallParks, Interaction, InteractionError, ParkSite, Verdict, ask_approval};
-use crate::tool::{
-    LOAD_TOOL_GROUP, RegisteredTool, ToolContext, ToolEffect, ToolError, ToolOutput,
-};
+use crate::tool::{ToolContext, ToolEffect, ToolError, ToolOutput};
+use crate::tool_set::{LOAD_TOOL_GROUP, RegisteredTool, ToolCall};
 use crate::transcript::{
     DataPart, Entry, InterruptReason, ToolCallBlock, ToolOutcome, ToolResultEntry,
 };
@@ -44,8 +43,8 @@ const DENIED_WITH_REASON: &str = "The user declined this operation on the confir
 /// What the model reads for a read-only call that overran its budget.
 const READ_TIMED_OUT: &str = "the tool did not finish within its time budget";
 
-/// What the model reads for a read-only call that crashed.
-const READ_CRASHED: &str = "the tool failed unexpectedly";
+/// What the model reads for a call that crashed and changed nothing.
+const CRASHED: &str = "the tool failed unexpectedly";
 
 /// Wakeup coarseness while a call is parked on the user: the allowance grows in lockstep with the
 /// park, so the wait re-evaluates at least this far apart instead of chasing a moving edge.
@@ -127,7 +126,7 @@ impl Execution {
             Self::Done(Err(error)) => Settlement::erred(error, mutating),
             // A crash ends the call, not the turn: the model reads what became of it.
             Self::Crashed if mutating => Settlement::unseen(),
-            Self::Crashed => Settlement::failed(READ_CRASHED),
+            Self::Crashed => Settlement::failed(CRASHED),
             Self::TimedOut if mutating => {
                 Settlement::unseen().stopping(InterruptReason::ToolTimeout)
             }
@@ -160,15 +159,21 @@ fn checked_input(tool: &RegisteredTool, call: &ToolCallBlock) -> Result<Value, S
         Value::Null => json!({}),
         input => input.clone(),
     };
-    let input = tool
-        .schema
-        .check(&call.name, tool.tool.prepare_input(input))
-        .map_err(|error| Settlement::new(ToolOutcome::Failed, json!({ "error": error })))?;
-    match tool.tool.check_input(&input) {
-        Ok(()) => Ok(input),
-        // The call never ran.
-        Err(refusal) => Err(Settlement::erred(refusal, false)),
-    }
+    let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let input = tool
+            .schema
+            .check(&call.name, tool.tool.prepare_input(input))
+            .map_err(|error| Settlement::new(ToolOutcome::Failed, json!({ "error": error })))?;
+        match tool.tool.check_input(&input) {
+            Ok(()) => Ok(input),
+            // The call never ran.
+            Err(refusal) => Err(Settlement::erred(refusal, false)),
+        }
+    }));
+    judged.unwrap_or_else(|_| {
+        tracing::error!(tool = %tool.name, "a tool panicked over its input");
+        Err(Settlement::failed(CRASHED))
+    })
 }
 
 impl Turn {
@@ -224,8 +229,8 @@ impl Turn {
             .await;
             return self.after_result().await;
         };
-        let mutating = tool.tool.effect() == ToolEffect::Mutating;
-        let requires_approval = tool.requires_approval;
+        let effect = tool.effect;
+        let mutating = effect == ToolEffect::Mutating;
         let input = match checked_input(tool, call) {
             Ok(input) => input,
             Err(refused) => {
@@ -236,9 +241,7 @@ impl Turn {
         };
 
         let parks = CallParks::default();
-        let cleared = self
-            .clear_to_run(call, &input, mutating, requires_approval, &parks)
-            .await;
+        let cleared = self.clear_to_run(call, &input, effect, &parks).await;
         match cleared {
             Clearance::Run => {}
             Clearance::Denied { reason } => {
@@ -306,23 +309,29 @@ impl Turn {
         }
     }
 
-    /// What stands between a call's input and its run: the user's approval, where the tool asks
+    /// What stands between a call's input and its run: the user's approval, where the call asks
     /// for one, and the durable record that a state-changing call is about to begin.
     async fn clear_to_run(
         &self,
         call: &ToolCallBlock,
         input: &Value,
-        mutating: bool,
-        requires_approval: bool,
+        effect: ToolEffect,
         parks: &CallParks,
     ) -> Clearance {
-        if requires_approval {
+        let asks = self.tools.asks(ToolCall {
+            name: &call.name,
+            input,
+            effect,
+        });
+        if asks {
             match self.approval(call, input, parks).await {
                 Clearance::Run => {}
                 other => return other,
             }
         }
-        if mutating && let Some(reason) = self.record_intent(call, parks).await {
+        if effect == ToolEffect::Mutating
+            && let Some(reason) = self.record_intent(call, parks).await
+        {
             return Clearance::Stop(reason);
         }
         // A cancel that arrived while the call waited — for its approval, or carried in by the
@@ -389,10 +398,11 @@ impl Turn {
         let budget = self.tools.max_tool_runtime;
         let started = Instant::now();
         let mut run = std::pin::pin!(
-            std::panic::AssertUnwindSafe(tool.tool.call(input, context)).catch_unwind()
+            std::panic::AssertUnwindSafe(async { tool.tool.call(input, context).await })
+                .catch_unwind()
         );
         loop {
-            let allowance = budget + parks.parked();
+            let allowance = budget.saturating_add(parks.parked());
             let Some(remaining) = allowance.checked_sub(started.elapsed()) else {
                 return Execution::TimedOut;
             };
@@ -406,7 +416,7 @@ impl Turn {
                     return match output {
                         Ok(output) => Execution::Done(output),
                         Err(_) => {
-                            tracing::error!(session_id = %self.session_id, tool = tool.name(), "tool panicked");
+                            tracing::error!(session_id = %self.session_id, tool = %tool.name, "tool panicked");
                             Execution::Crashed
                         }
                     };
@@ -456,7 +466,7 @@ impl Turn {
     pub(super) fn not_executed(&self, call: &ToolCallBlock) -> ToolResultEntry {
         let mutating = self
             .lookup(&call.name)
-            .is_some_and(|tool| tool.tool.effect() == ToolEffect::Mutating);
+            .is_some_and(|tool| tool.effect == ToolEffect::Mutating);
         ToolResultEntry::new(
             call,
             mutating,
@@ -477,7 +487,7 @@ impl Turn {
                     .filter(|group| self.active_groups.contains(&group.id))
                     .flat_map(|group| group.tools.iter()),
             )
-            .find(|tool| tool.name() == name)
+            .find(|tool| tool.name == name)
     }
 
     /// The error value for a call to a tool that is not callable: which group to load, or which
@@ -487,7 +497,7 @@ impl Turn {
             .tools
             .groups
             .iter()
-            .find(|group| group.tools.iter().any(|tool| tool.name() == name))
+            .find(|group| group.tools.iter().any(|tool| tool.name == name))
         {
             return json!({
                 "error": format!(
@@ -508,7 +518,7 @@ impl Turn {
                     .filter(|group| self.active_groups.contains(&group.id))
                     .flat_map(|group| group.tools.iter()),
             )
-            .map(RegisteredTool::name)
+            .map(|tool| tool.name.as_str())
             .collect();
         if !self.tools.groups.is_empty() {
             available.push(LOAD_TOOL_GROUP);
@@ -538,7 +548,7 @@ impl Turn {
                 json!({ "error": format!("unknown tool group '{id}'; available: {}", ids.join(", ")) }),
             );
         };
-        let tools: Vec<&str> = group.tools.iter().map(RegisteredTool::name).collect();
+        let tools: Vec<&str> = group.tools.iter().map(|tool| tool.name.as_str()).collect();
         let mut output = json!({ "loaded": id, "tools": tools });
         if !self.active_groups.contains(id) {
             output["note"] = json!("these tools are callable from your next step");

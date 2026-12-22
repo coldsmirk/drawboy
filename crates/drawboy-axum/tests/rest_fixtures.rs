@@ -125,7 +125,7 @@ impl Host for NotesHost {
     }
 
     fn tools(&self, _turn: &TurnContext, _memory: &MemoryTools) -> ToolSet {
-        ToolSet::new().tool_requiring_approval(SaveNote)
+        ToolSet::new().tool(SaveNote)
     }
 
     fn turn_policy(&self) -> TurnPolicy {
