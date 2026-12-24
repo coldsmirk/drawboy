@@ -165,6 +165,10 @@ or fonts of its own. An `html` fence runs on request alone, sandboxed, without a
 network, and a preview that navigates away is closed. Under all of it a Content-Security-Policy is the
 guarantee: `img-src` for what loads, `frame-src` for where a preview can go.
 
+**Chinese, Japanese and Korean** are read as they are written, with no space beside a mark or after an
+address: `**状态：**已批准` is bold, which CommonMark would leave as its asterisks, and an address ends at the
+full-width punctuation after it.
+
 **Code** is drawn by Mantine's [`CodeHighlight`](https://mantine.dev/x/code-highlight/), and the
 highlighter is the host's: wrap the application in `CodeHighlightAdapterProvider` with a shiki,
 highlight.js or custom adapter, or code is plain text in the same frame.

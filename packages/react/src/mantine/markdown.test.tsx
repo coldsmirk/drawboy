@@ -150,6 +150,28 @@ describe("streaming markdown", () => {
   });
 });
 
+describe("prose in Chinese, Japanese and Korean", () => {
+  it.each([
+    { text: "**状态：**已批准", drawn: "<strong>状态：</strong>已批准" },
+    { text: "**请假申请（年假）**已提交", drawn: "<strong>请假申请（年假）</strong>已提交" },
+    { text: "这是**“重要”**的事", drawn: "这是<strong>“重要”</strong>的事" },
+    { text: "**この文は太字です。**次の文です", drawn: "<strong>この文は太字です。</strong>次の文です" },
+    { text: "**한국어 구문(괄호 포함)**을 강조", drawn: "<strong>한국어 구문(괄호 포함)</strong>을 강조" },
+    { text: "~~作废。~~改为", drawn: "<del>作废。</del>改为" }
+  ])("reads the marks of $text as their writer meant them", ({ text, drawn }) => {
+    const { container } = renderWithAssistant(<Markdown text={text} />, fakeClient());
+
+    expect(container.querySelector("p")?.innerHTML).toBe(drawn);
+  });
+
+  it("ends an address where the sentence goes on", () => {
+    renderWithAssistant(<Markdown text="详见 https://example.com/a，然后继续。" />, fakeClient());
+
+    expect(screen.getByRole("link", { name: "https://example.com/a" })).toHaveAttribute("href", "https://example.com/a");
+    expect(screen.getByText(/，然后继续。$/)).toBeInTheDocument();
+  });
+});
+
 describe("the URL policy", () => {
   it("opens links outside the panel without the opener or the referrer", () => {
     renderWithAssistant(

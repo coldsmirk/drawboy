@@ -622,6 +622,15 @@ what no check can decide (does the reply claim a change the tools refused? does 
 every fact?) to a judge model and one criterion. They need a real provider, so they run on
 demand, not in CI; their own tests script a mock and run offline.
 
+**Prose is read as its language is written.** CommonMark tells a mark that opens from one that closes
+by the spaces and the punctuation around it, which Chinese, Japanese and Korean write otherwise:
+`**状态：**已批准` stood with its asterisks, and a bare address ran on through the rest of the sentence. A
+model writes both all the time. So emphasis and strikethrough are read by the CJK-friendly amendment
+([markdown-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly)) and an address ends at
+full-width punctuation, both through `@streamdown/cjk`, and a reply still being written is completed by
+the same rule. It is no option: where no such character stands beside a mark, nothing changes, and a
+host would learn of an option from its readers.
+
 **Markdown is untrusted.** Model output can be prompt-injected: remote images never load unless
 the host allows them, links open in a new tab without the opener or the referrer, single-dollar
 math is off (currency) — math itself, diagrams and previews only where the host opts into them —

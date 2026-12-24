@@ -782,6 +782,8 @@ Text with **bold**, *italics*, `inline code` and [a link](https://example.com/do
 | A formula | By KaTeX, loaded when one is met |
 | A diagram | By Mermaid, loaded when one is met |
 
+Chinese puts no space beside a mark or after an address: **状态：**已批准，~~作废。~~改为草稿，详见 https://example.com/a，然后继续。
+
 It costs between $5 and $10 (a single dollar sign is money, not a formula); inline, $$E = mc^2$$, and on its own:
 
 $$

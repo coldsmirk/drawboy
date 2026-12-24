@@ -1,9 +1,10 @@
 // Assistant prose as rendered markdown: react-markdown + GFM, fenced code through the fence
 // registry (the renderers a host opts into — diagrams, previews — anything else through
 // CodeBlock), math where the host opts into it — its renderer loaded on the first formula — and
-// wide tables panned inside a ScrollArea. Model output is untrusted, so the rendering carries a
-// URL policy: links open in a new tab without the opener or the referrer, and an image loads
-// only where the host allows it (a remote image in model prose is a zero-click exfiltration
+// wide tables panned inside a ScrollArea. Chinese, Japanese and Korean are read as they are written,
+// with no space beside a mark or after an address. Model output is untrusted, so the rendering
+// carries a URL policy: links open in a new tab without the opener or the referrer, and an image
+// loads only where the host allows it (a remote image in model prose is a zero-click exfiltration
 // channel); the rest render as links the user may choose to open.
 //
 // Streaming is handled in two layers (streamdown's architecture, on react-markdown): the text
@@ -19,6 +20,7 @@ import type { FenceProps, FenceRenderer, MarkdownMath, PluggableList } from "../
 import type { HastNode } from "../hast";
 
 import { Anchor, ScrollArea, Typography } from "@mantine/core";
+import { cjk } from "@streamdown/cjk";
 import {
   createContext,
   isValidElement,
@@ -270,7 +272,11 @@ const TRAILING_OPEN_MARKER: RemendHandler = {
   }
 };
 
-const REMEND_OPTIONS: RemendOptions = { linkMode: "text-only", handlers: [TRAILING_OPEN_MARKER] };
+const REMEND_OPTIONS: RemendOptions = {
+  linkMode: "text-only",
+  cjkAutolinkBoundary: true,
+  handlers: [TRAILING_OPEN_MARKER]
+};
 
 /**
  * One top-level block through its own react-markdown instance. Memoized with the default
@@ -322,7 +328,9 @@ export const Markdown = memo(({
   // Referentially stable pipeline props — MarkdownBlock's memo depends on it.
   const remark = useMemo(
     () => [
+      ...cjk.remarkPluginsBefore,
       remarkGfm,
+      ...cjk.remarkPluginsAfter,
       ...markdown.math?.remarkPlugins ?? NO_PLUGINS,
       ...markdown.remarkPlugins ?? NO_PLUGINS,
       ...remarkPlugins

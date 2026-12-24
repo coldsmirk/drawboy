@@ -71,13 +71,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@streamdown/cjk": "^1.0.8",
     "@tanstack/react-virtual": "^3.14.18",
     "clsx": "^2.1.1",
     "marked": "^18.1.1",
     "nanoid": "^6.0.2",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "remend": "^1.4.0"
+    "remend": "^1.5.3"
   },
   "devDependencies": {
     "@coldsmirk/drawboy-core": "workspace:^",
