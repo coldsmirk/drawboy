@@ -1,6 +1,6 @@
 {
   "name": "@coldsmirk/drawboy-react",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "React bindings for the drawboy assistant protocol over @coldsmirk/drawboy-core: the provider and its hooks, and under /mantine a Mantine 9 chat UI with compound components and a formed panel/drawer.",
   "keywords": [
     "drawboy",

@@ -23,7 +23,7 @@ crosses this crate's public API, and none is persisted.
 
 ```toml
 [dependencies]
-drawboy = "0.7.0"
+drawboy = "0.8.0"
 ```
 
 ## Features

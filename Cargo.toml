@@ -4,7 +4,7 @@ members = ["crates/*", "evals", "examples/minimal-host", "playground/host"]
 
 [workspace.package]
 edition = "2024"
-version = "0.7.0"
+version = "0.8.0"
 rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/coldsmirk/drawboy"
@@ -16,10 +16,10 @@ exclude = ["/tests"]
 # --- internal crates ---
 # Default features off: a member that wants the reqwest client asks for it, so a host that brings
 # its own HTTP client links no second one through the adapters.
-drawboy = { version = "0.7.0", path = "crates/drawboy", default-features = false }
-drawboy-host = { version = "0.7.0", path = "crates/drawboy-host", default-features = false }
-drawboy-axum = { version = "0.7.0", path = "crates/drawboy-axum" }
-drawboy-postgres = { version = "0.7.0", path = "crates/drawboy-postgres" }
+drawboy = { version = "0.8.0", path = "crates/drawboy", default-features = false }
+drawboy-host = { version = "0.8.0", path = "crates/drawboy-host", default-features = false }
+drawboy-axum = { version = "0.8.0", path = "crates/drawboy-axum" }
+drawboy-postgres = { version = "0.8.0", path = "crates/drawboy-postgres" }
 
 # --- the LLM transport: rig-core's provider wires and one streaming completion per round. drawboy
 #     owns the tool loop and the transcript model on top of it, so hosts never import rig and no

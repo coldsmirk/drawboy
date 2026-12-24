@@ -28,8 +28,8 @@ refusal of a turn goes out in its own code and words.
 
 ```toml
 [dependencies]
-drawboy-axum = "0.7.0"
-drawboy-host = "0.7.0"
+drawboy-axum = "0.8.0"
+drawboy-host = "0.8.0"
 ```
 
 ## Documentation
