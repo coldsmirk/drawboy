@@ -770,7 +770,8 @@ fn truncated() -> Vec<Value> {
 }
 
 /// Rich prose for the renderer: every markdown feature the kit handles, including the ones its
-/// URL policy constrains (a link opens in a new tab; a remote image renders as a link).
+/// URL policy constrains (a link opens in a new tab; a remote image renders as a link) and a fence
+/// the host hides, whose lines stand under the reply as buttons.
 const MARKDOWN: &str = r#"## Rich text
 
 Text with **bold**, *italics*, `inline code` and [a link](https://example.com/docs); a link by reference goes to
@@ -811,6 +812,11 @@ fn main() {
 ```
 
 [protocol]: https://example.com/protocol
+
+```next_questions
+What does a sandboxed preview allow?
+Why is the remote image a link?
+```
 "#;
 
 fn markdown() -> Vec<Value> {

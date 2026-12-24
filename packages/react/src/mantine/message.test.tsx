@@ -11,6 +11,21 @@ import { Composer } from "./composer";
 import { Message } from "./message";
 import { assistantMessage, fakeClient, FLASH, PRO, renderWithAssistant, STATUS, waitingApproval } from "./testing";
 
+describe("prose the host hides whole", () => {
+  const AROUND = [
+    toolCall("c1", "find_notes", DONE),
+    { type: "text" as const, text: "```next_questions\nWhy?\n```" },
+    toolCall("c2", "find_notes", DONE)
+  ];
+
+  it("takes no place among what is drawn, and parts no run of calls", () => {
+    const { container } = renderWithAssistant(<Message live={false} message={assistantMessage(AROUND)} />, fakeClient(), { fenceRenderers: { next_questions: "hidden" } });
+
+    expect(container.querySelector(".drawboy-markdown")).toBeNull();
+    expect(container.querySelectorAll(":scope .drawboy-assistant > *")).toHaveLength(1);
+  });
+});
+
 describe("Message part routing", () => {
   it("routes tool parts through a registered render when present", () => {
     const client = fakeClient();

@@ -11,12 +11,13 @@ import type { DataRenderer } from "../context";
 import type { TranscriptBlock } from "../transcript-blocks";
 
 import { Group, Stack, Text } from "@mantine/core";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 
 import { denialReason } from "../answers";
 import { RenderBoundary } from "../boundary";
 import { useAssistantLocale, useAssistantSelector, useAssistantUi } from "../context";
 import { faceMember } from "../faces";
+import { shownMessage } from "../shown-message";
 import { transcriptBlocks } from "../transcript-blocks";
 import { ViewStateScope } from "../view-state";
 import { useWaitingCard } from "../waiting-card";
@@ -152,8 +153,9 @@ export interface MessageProps {
   live: boolean;
 }
 
-function MessageView({ message, live }: MessageProps) {
+function MessageView({ message: written, live }: MessageProps) {
   const ui = useAssistantUi();
+  const message = useMemo(() => shownMessage(written, ui), [written, ui]);
   // A turn parked on the user is not being written: its card is theirs to read now.
   const parked = useAssistantSelector(state => state.pendingInteraction !== null);
 

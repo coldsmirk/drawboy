@@ -11,6 +11,7 @@ export type {
   DataRenderer,
   FenceProps,
   FenceRenderer,
+  FenceRenderers,
   MarkdownMath,
   MarkdownOptions,
   PluggableList

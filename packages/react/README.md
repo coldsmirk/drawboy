@@ -1,12 +1,17 @@
 # @coldsmirk/drawboy-react
 
-A [drawboy](https://github.com/coldsmirk/drawboy) assistant in React, in two entries of one package:
+A [drawboy](https://github.com/coldsmirk/drawboy) assistant in React, in entries of one package, so that a
+host takes on what it uses:
 
 - **`@coldsmirk/drawboy-react`** needs no component library. It is the provider and its hooks, what a
   host says of its tools, how a message stands in the transcript, the card that waits, and the words
   for every code, in English and Chinese. A host that draws with something else takes this one alone.
 - **`@coldsmirk/drawboy-react/mantine`** is the kit, drawn with Mantine 9: the formed
   `<AssistantPanel>` and `<AssistantDrawer>`, and every part they are made of.
+- **`@coldsmirk/drawboy-react/fences`** reads what the model wrote in a reply for the host, and leaves it
+  out of what the reader is shown.
+
+Diagrams, sandboxed previews and math are [entries of their own](#the-kit) too.
 
 ```bash
 pnpm add @coldsmirk/drawboy-core @coldsmirk/drawboy-react
@@ -117,6 +122,35 @@ with those words for its reason, and the same turn goes on with them.
 - **`fenceRenderers`**, by language, and **`markdown`** (plugins, components, `allowImage`, `math`) draw
   the prose.
 
+**A fence may be the host's, and not the reader's.** One that is `"hidden"` is neither drawn nor copied
+by the kit, at no moment of the reply being written, and `messageFences(message)` reads it: what may be
+asked next, a chart's data, a patch to apply. A reply can be cut short in the middle of one, which is then
+not `closed`.
+
+```tsx
+import { messageFences } from "@coldsmirk/drawboy-react/fences";
+
+// The prompt asks the model to end a reply with a `next_questions` fence, a question to a line.
+function NextQuestions({ message }: { message: UiMessage }) {
+  const send = useSend();
+  const lines = messageFences(message)
+    .filter(({ language, closed }) => closed && language === "next_questions")
+    .flatMap(({ code }) => code.split("\n"));
+
+  return [...new Set(lines)].filter(line => line.trim() !== "").map(question => (
+    <button key={question} onClick={() => void send(question)}>{question}</button>
+  ));
+}
+
+<AssistantProvider client={client} fenceRenderers={{ next_questions: "hidden" }}>
+  <AssistantPanel messageActions={message => <><Actions message={message} /><NextQuestions message={message} /></>} />
+</AssistantProvider>
+```
+
+Beside it stands `shownMessage(message, ui)`, the message as its reader is shown it, which the kit goes by.
+Whatever of yours copies a reply, or draws one, takes that: `messageText(shownMessage(message, ui))`. The
+two read Markdown, so they are an entry of their own, and a host that needs neither bundles no parser.
+
 Words can be put in the composer unsent, `client.setDraft(draft => ({ ...draft, text }))`, which leaves
 the images it holds, and `useFocusComposer()` puts the cursor there.
 
@@ -197,10 +231,10 @@ container: `--drawboy-surface`, `--drawboy-surface-raised`, `--drawboy-surface-h
 
 ## Without Mantine
 
-The main entry has all but the drawing: `transcriptBlocks` says how a message's parts stand,
-`useWaitingCard(call)` is the card a call waits behind, `ToolSaid`, `ToolOutcome`, `ToolSubject` and
-`ToolIcon` are the host's words and the kit's without a style, and `turnEndWords`, `errorWords` and
-`obstacleWords` say a code in the locale's words.
+The main entry has all but the drawing: `transcriptBlocks` says how a message's parts stand (a message
+that may hold a fence you hide, as `shownMessage` gives it), `useWaitingCard(call)` is the card a call
+waits behind, `ToolSaid`, `ToolOutcome`, `ToolSubject` and `ToolIcon` are the host's words and the kit's
+without a style, and `turnEndWords`, `errorWords` and `obstacleWords` say a code in the locale's words.
 
 ```tsx
 function Call({ call }: { call: ToolPart }) {
@@ -236,6 +270,6 @@ function Box() {
 }
 ```
 
-`packages/react/src/mantine/hosts.test.tsx` has it whole, with four other hosts beside it.
-`useAssistantSelector` subscribes a component to the slice of the state it reads. Neither entry holds
-state of its own that matters: a view without React is `@coldsmirk/drawboy-core` alone.
+`packages/react/src/mantine/hosts.test.tsx` has it whole, with five other hosts beside it.
+`useAssistantSelector` subscribes a component to the slice of the state it reads. No entry holds state of
+its own that matters: a view without React is `@coldsmirk/drawboy-core` alone.

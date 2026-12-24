@@ -11,6 +11,7 @@ export default defineConfig({
     alias: {
       "@coldsmirk/drawboy-core": fromHere("./packages/core/src/index.ts"),
       // A key matches its subpaths too, so a longer one stands before the shorter it extends.
+      "@coldsmirk/drawboy-react/fences": fromHere("./packages/react/src/fences.ts"),
       "@coldsmirk/drawboy-react/mantine/html": fromHere("./packages/react/src/mantine/html.tsx"),
       "@coldsmirk/drawboy-react/mantine/mermaid": fromHere("./packages/react/src/mantine/mermaid.tsx"),
       "@coldsmirk/drawboy-react/mantine": fromHere("./packages/react/src/mantine/index.ts"),

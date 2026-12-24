@@ -1,5 +1,7 @@
 import type { Components } from "react-markdown";
 
+import type { FenceRenderers } from "../context";
+
 import { screen } from "@testing-library/react";
 
 import "@testing-library/jest-dom/vitest";
@@ -19,8 +21,8 @@ function wordsIn(container: HTMLElement): string {
 }
 
 // The words drawn of `text` at every moment of its being written, and of the whole once it is.
-function moments(text: string): string[] {
-  const { container, rerender } = renderWithAssistant(<Markdown live text="" />, fakeClient());
+function moments(text: string, fenceRenderers: FenceRenderers = {}): string[] {
+  const { container, rerender } = renderWithAssistant(<Markdown live text="" />, fakeClient(), { fenceRenderers });
 
   const seen = Array.from({ length: text.length }, (_, index) => {
     rerender(<Markdown live text={text.slice(0, index + 1)} />);
@@ -193,9 +195,17 @@ describe("prose in Chinese, Japanese and Korean", () => {
 });
 
 describe("a fence as it is written", () => {
+  const QUESTIONS = "Three are waiting.\n\n```next_questions\nApprove the first.\nWhy **three**?\n```\n\nThat is all.";
   const CODE = "Like so:\n\n```sql\nselect 1\n```\n\nThat is all.";
 
-  it("shows from the end of its opening line, once its language is known", () => {
+  it("shows nothing at any moment of one the host hides", () => {
+    const seen = moments(QUESTIONS, { next_questions: "hidden" });
+
+    expect(seen.filter(drawn => !"Three are waiting.That is all.".startsWith(drawn))).toEqual([]);
+    expect(seen.at(-1)).toBe("Three are waiting.That is all.");
+  });
+
+  it("shows any other from the end of its opening line, once its language is known", () => {
     const seen = moments(CODE);
     const first = seen.findIndex(drawn => !"Like so:".startsWith(drawn));
 

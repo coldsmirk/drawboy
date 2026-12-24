@@ -5,11 +5,12 @@ import { baseBuildConfig } from "../../tsdown.base.ts";
 export default defineConfig({
   ...baseBuildConfig,
   // The main entry needs no component library; the kit drawn with Mantine stands under /mantine.
-  // What executes or fetches as it renders — diagrams, previews, math — is an entry of its own, so
-  // a host bundles only the renderers it opts into. A module two entries reach is emitted once, so
-  // every entry reads the one provider's contexts.
+  // What executes or fetches as it renders — diagrams, previews, math — is an entry of its own, and
+  // so is what reads Markdown, so a host bundles only what it opts into. A module two entries reach is
+  // emitted once, so every entry reads the one provider's contexts.
   entry: {
     index: "src/index.ts",
+    fences: "src/fences.ts",
     math: "src/math.ts",
     "mantine/index": "src/mantine/index.ts",
     "mantine/html": "src/mantine/html.tsx",

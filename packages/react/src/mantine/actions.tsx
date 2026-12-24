@@ -1,19 +1,21 @@
-// What can be done with a settled assistant reply: copy its prose. A quiet icon button; copying
-// needs the clipboard API, which browsers expose only in secure contexts, so it is absent elsewhere.
+// What can be done with a settled assistant reply: copy its prose, as it was shown. A quiet icon
+// button; copying needs the clipboard API, which browsers expose only in secure contexts, so it is
+// absent elsewhere.
 
 import type { UiMessage } from "@coldsmirk/drawboy-core";
 
 import { ActionIcon, Group, Tooltip } from "@mantine/core";
 import { useEffect, useState } from "react";
 
-import { useAssistantLocale } from "../context";
+import { useAssistantLocale, useAssistantUi } from "../context";
 import { IconCheck, IconCopy } from "../icons";
 import { messageText } from "../message-text";
+import { shownMessage } from "../shown-message";
 
 export function Actions({ message }: { message: UiMessage }) {
   const locale = useAssistantLocale();
   const [copied, setCopied] = useState(false);
-  const text = messageText(message);
+  const text = messageText(shownMessage(message, useAssistantUi()));
 
   useEffect(() => {
     if (!copied) {

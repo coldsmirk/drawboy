@@ -52,6 +52,15 @@ export interface FenceProps {
 export type FenceRenderer = (fence: FenceProps) => ReactNode;
 
 /**
+ * What a host makes of fenced code, by language: a renderer, over the default (a formula's source,
+ * with math on), which `null` turns off; or `"hidden"`, for a fence the model writes for the host
+ * and not for the reader. The kit neither draws that one nor copies it, at no moment of a reply being
+ * written; `@coldsmirk/drawboy-react/fences` has what reads it (`messageFences`), and what leaves it
+ * out of a message for a host that draws its own (`shownMessage`).
+ */
+export type FenceRenderers = Record<string, FenceRenderer | "hidden" | null>;
+
+/**
  * react-markdown's own plugin-list type, re-derived so this package adds no unified dep.
  */
 export type PluggableList = NonNullable<Options["remarkPlugins"]>;
@@ -104,11 +113,7 @@ export interface AssistantUiConfig extends ToolFaces {
   locale: AssistantLocale;
   showReasoning: boolean;
   dataRenderers: Record<string, DataRenderer>;
-  /**
-   * Fence renderers by language, over the default (a formula's source, with math on); `null`
-   * turns a default off.
-   */
-  fenceRenderers: Record<string, FenceRenderer | null>;
+  fenceRenderers: FenceRenderers;
   markdown: MarkdownOptions;
 }
 
@@ -148,7 +153,7 @@ export interface AssistantProviderProps {
    */
   getContext?: () => unknown;
   dataRenderers?: Record<string, DataRenderer>;
-  fenceRenderers?: Record<string, FenceRenderer | null>;
+  fenceRenderers?: FenceRenderers;
   markdown?: MarkdownOptions;
   children: ReactNode;
 }
@@ -156,7 +161,7 @@ export interface AssistantProviderProps {
 const NO_TOOLS: Record<string, ToolFace> = {};
 const NO_FACE: ToolFace = {};
 const NO_DATA_RENDERERS: Record<string, DataRenderer> = {};
-const NO_FENCE_RENDERERS: Record<string, FenceRenderer | null> = {};
+const NO_FENCE_RENDERERS: FenceRenderers = {};
 const NO_MARKDOWN_OPTIONS: MarkdownOptions = {};
 
 export function AssistantProvider({

@@ -119,6 +119,14 @@ describe("Conversation", () => {
     expect(container.querySelector("[aria-busy=\"true\"]")).toBeNull();
   });
 
+  it("says that a reply is at work while what is written is the host's alone", () => {
+    const client = fakeClient({ status: "streaming", messages: [user, textReply("```next_questions\nWhy?")] });
+
+    renderWithAssistant(<Conversation />, client, { fenceRenderers: { next_questions: "hidden" } });
+
+    expect(screen.getByText("Thinking…")).toBeInTheDocument();
+  });
+
   it("says a reply runs elsewhere while the view watches it", () => {
     const client = fakeClient({ status: "observing", messages: [user] });
 

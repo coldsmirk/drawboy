@@ -2,7 +2,7 @@
 // it up, and the devtools beside it (always recording; the switch only shows them).
 
 import type { Transport } from "@coldsmirk/drawboy-core";
-import type { FenceRenderer, MarkdownOptions, ToolDisplay } from "@coldsmirk/drawboy-react";
+import type { FenceRenderers, MarkdownOptions, ToolDisplay } from "@coldsmirk/drawboy-react";
 
 import { createAdminClient, createAssistantClient } from "@coldsmirk/drawboy-core";
 import { AssistantProvider } from "@coldsmirk/drawboy-react";
@@ -24,11 +24,17 @@ import {
 import { useEffect, useState } from "react";
 
 import { metricsRenderer } from "./metrics";
+import { NEXT_QUESTIONS, ReplyFoot } from "./reply-foot";
 import { HostToolbar } from "./toolbar";
 import { CALLS, LANGUAGES } from "./tools";
 
-// The playground shows every renderer the kit offers: diagrams, sandboxed previews and math.
-const FENCE_RENDERERS: Record<string, FenceRenderer> = { mermaid, html };
+// The playground shows every renderer the kit offers: diagrams, sandboxed previews and math. What may be
+// asked next is the host's to draw, under the reply.
+const FENCE_RENDERERS: FenceRenderers = {
+  mermaid,
+  html,
+  [NEXT_QUESTIONS]: "hidden"
+};
 const MARKDOWN: MarkdownOptions = { math };
 const DATA_RENDERERS = { metrics: metricsRenderer };
 
@@ -218,6 +224,7 @@ export function App() {
         <main className="playground-main">
           <div className="playground-panel" data-width={bench.width}>
             <AssistantPanel
+              messageActions={message => <ReplyFoot message={message} />}
               suggestions={suggestions}
               toolbar={bench.hostToolbar ? <HostToolbar admin={admin} withNote={withNote} onWithNote={setWithNote} /> : undefined}
             />

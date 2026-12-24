@@ -1,6 +1,6 @@
-// Five hosts, each written as one would write it: over the real client and the frames of the wire,
-// by the few lines it needs. They are the measure of what the two entries offer — where one comes
-// out ugly, it is the entry that is wrong.
+// Six hosts, each written as one would write it: over the real client and the frames of the wire,
+// by the few lines it needs. They are the measure of what the entries offer — where one comes out ugly,
+// it is the entry that is wrong.
 
 import type { Frame, ToolPart, UiMessage } from "@coldsmirk/drawboy-core";
 import type { ReactNode } from "react";
@@ -15,6 +15,7 @@ import "@testing-library/jest-dom/vitest";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { messageFences, shownMessage } from "../fences";
 import {
   AssistantProvider,
   messageText,
@@ -25,11 +26,12 @@ import {
   useAssistant,
   useAssistantSelector,
   useAssistantUi,
+  useSend,
   useSubmitDraft,
   useToolLabel,
   useWaitingCard
 } from "../index";
-import { AssistantPanel, ToolJson } from "./index";
+import { Actions, AssistantPanel, ToolJson } from "./index";
 
 const HEADERS = { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) };
 
@@ -267,7 +269,7 @@ function PlainCall({ call: made }: { call: ToolPart }) {
 function PlainMessage({ message }: { message: Extract<UiMessage, { role: "assistant" }> }): ReactNode {
   const ui = useAssistantUi();
 
-  return transcriptBlocks(message.parts, ui).map(block => {
+  return transcriptBlocks(shownMessage(message, ui).parts, ui).map(block => {
     if (block.kind === "activity") {
       return block.steps.map(step => step.part.type === "tool" ? <PlainCall key={step.key} call={step.part} /> : null);
     }
@@ -321,7 +323,7 @@ describe("a panel without Mantine", () => {
     const host = server();
 
     render(
-      <AssistantProvider client={host.client} tools={{ save_note: { label: "Save the note" } }}>
+      <AssistantProvider client={host.client} fenceRenderers={{ sources: "hidden" }} tools={{ save_note: { label: "Save the note" } }}>
         <PlainPanel />
       </AssistantProvider>
     );
@@ -333,7 +335,7 @@ describe("a panel without Mantine", () => {
       tool_call_id: "c1",
       name: "find_notes",
       output: []
-    }, ...prose("One moment."), ...call("c2", "save_note", {}), {
+    }, ...prose("One moment.\n\n```sources\nnote 7\n```"), ...call("c2", "save_note", {}), {
       type: "interaction_request",
       tool_call_id: "c2",
       name: "save_note",
@@ -422,5 +424,54 @@ describe("a face for a tool made at run time", () => {
     await host.say(...prose("No."), FINISH);
     expect(screen.getByRole("button", { name: "Look up the weather" })).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/Count|plugin_/);
+  });
+});
+
+function NextQuestions({ message }: { message: UiMessage }) {
+  const send = useSend();
+  const lines = messageFences(message)
+    .filter(({ language, closed }) => closed && language === "next_questions")
+    .flatMap(({ code }) => code.split("\n"));
+
+  return [...new Set(lines)]
+    .filter(line => line.trim() !== "")
+    .map(question => <button key={question} type="button" onClick={() => void send(question)}>{question}</button>);
+}
+
+describe("a host whose model says what may be asked next", () => {
+  it("draws that under the reply, which holds nothing of it, drawn or copied", async () => {
+    const host = server();
+    const writeText = vi.fn(() => Promise.resolve());
+
+    vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+
+    render(
+      <MantineProvider env="test">
+        <AssistantProvider client={host.client} fenceRenderers={{ next_questions: "hidden" }}>
+          <AssistantPanel
+            messageActions={message => (
+              <>
+                <Actions message={message} />
+                <NextQuestions message={message} />
+              </>
+            )}
+          />
+        </AssistantProvider>
+      </MantineProvider>
+    );
+    await ask(host, "What waits for me?");
+    await host.say(...prose("Three requests.\n\n```next_questions\nWhich is the oldest?\n\nApprove them all.\nApprove them all.\n```"));
+
+    expect(screen.getByText("Three requests.")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/next_questions|oldest/);
+
+    await host.say(FINISH);
+    fireEvent.click(await screen.findByRole("button", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("Three requests.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve them all." }));
+    await waitFor(() => expect(host.client.getState().messages.at(-2)).toMatchObject({ role: "user", parts: [{ type: "text", text: "Approve them all." }] }));
+
+    vi.unstubAllGlobals();
   });
 });

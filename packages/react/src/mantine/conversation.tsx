@@ -24,6 +24,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import { useAssistantLocale, useAssistantSelector, useAssistantUi } from "../context";
 import { IconArrowDown } from "../icons";
+import { shownMessage } from "../shown-message";
 import { worksUnseen } from "../transcript-blocks";
 import { ViewStateRoot, ViewStateScope } from "../view-state";
 import { useWaitingCardView, waitingAt, WaitingCardFrameContext } from "../waiting-card-view";
@@ -152,7 +153,7 @@ function TurnActivity() {
   const unseen = useAssistantSelector(({ messages }) => {
     const tail = messages.at(-1);
 
-    return tail?.role !== "assistant" || worksUnseen(tail.parts, ui);
+    return tail?.role !== "assistant" || worksUnseen(shownMessage(tail, ui).parts, ui);
   });
 
   if (status === "observing") {

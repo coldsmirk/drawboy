@@ -1,11 +1,11 @@
 // Assistant prose as rendered markdown: react-markdown + GFM, fenced code through the fence
-// registry (the renderers a host opts into — diagrams, previews — anything else through
-// CodeBlock), math where the host opts into it — its renderer loaded on the first formula — and
-// wide tables panned inside a ScrollArea. Chinese, Japanese and Korean are read as they are written,
-// with no space beside a mark or after an address. Model output is untrusted, so the rendering
-// carries a URL policy: links open in a new tab without the opener or the referrer, and an image
-// loads only where the host allows it (a remote image in model prose is a zero-click exfiltration
-// channel); the rest render as links the user may choose to open.
+// registry (the renderers a host opts into — diagrams, previews — nothing for a fence it hides,
+// anything else through CodeBlock), math where the host opts into it — its renderer loaded on the
+// first formula — and wide tables panned inside a ScrollArea. Chinese, Japanese and Korean are read
+// as they are written, with no space beside a mark or after an address. Model output is untrusted,
+// so the rendering carries a URL policy: links open in a new tab without the opener or the referrer,
+// and an image loads only where the host allows it (a remote image in model prose is a zero-click
+// exfiltration channel); the rest render as links the user may choose to open.
 //
 // Streaming is handled in two layers (streamdown's architecture, on react-markdown): the text
 // is self-healed with remend while live (no naked `**` mid-bold, no half-typed links or fences), then
@@ -39,10 +39,10 @@ import { RenderBoundary } from "../boundary";
 import { useAssistantLocale, useAssistantUi } from "../context";
 import { FENCE_LINE } from "../fence-line";
 import { IconPhotoOff } from "../icons";
+import { splitMarkdownBlocks } from "../markdown-blocks";
 import { DISPLAY_MATH } from "../math-display";
 import { ViewStateScope } from "../view-state";
 import { CodeBlock } from "./code-block";
-import { splitMarkdownBlocks } from "./markdown-blocks";
 
 /**
  * Marks fences inside a still-streaming message — module-level so the component overrides map
@@ -80,6 +80,10 @@ function FenceContent({ children }: { children?: ReactNode }) {
   }
 
   const render = Object.hasOwn(fenceRenderers, language) ? fenceRenderers[language] : DEFAULT_FENCES[language];
+
+  if (render === "hidden") {
+    return null;
+  }
 
   if (!render) {
     return block;
