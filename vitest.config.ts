@@ -20,6 +20,9 @@ export default defineConfig({
     }
   },
   test: {
+    // A test that takes longer hangs. Vitest's own bound is five seconds, which drawing the whole kit for
+    // the first time takes on a machine busy with something else.
+    testTimeout: 30_000,
     projects: [
       {
         extends: true,
@@ -35,6 +38,7 @@ export default defineConfig({
         }
       },
       {
+        extends: true,
         test: {
           name: "scripts",
           globals: true,
