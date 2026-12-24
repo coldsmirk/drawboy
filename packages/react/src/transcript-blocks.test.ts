@@ -172,6 +172,21 @@ describe("worksUnseen", () => {
       unseen: false
     },
     {
+      at: "the line a fence opens on",
+      parts: [round, text("\n```sql")],
+      unseen: true
+    },
+    {
+      at: "a fence",
+      parts: [round, text("```sql\n")],
+      unseen: false
+    },
+    {
+      at: "a fence that opens after its words",
+      parts: [round, text("So:\n\n```sq")],
+      unseen: false
+    },
+    {
       at: "a round after its words",
       parts: [round, text("So"), round],
       unseen: true

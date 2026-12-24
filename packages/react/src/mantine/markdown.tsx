@@ -8,7 +8,7 @@
 // channel); the rest render as links the user may choose to open.
 //
 // Streaming is handled in two layers (streamdown's architecture, on react-markdown): the text
-// is self-healed with remend while live (no naked `**` mid-bold, no half-typed links), then
+// is self-healed with remend while live (no naked `**` mid-bold, no half-typed links or fences), then
 // split into top-level blocks so only the growing tail block re-enters the remark pipeline
 // per token tick — settled blocks are memoized subtrees.
 
@@ -37,6 +37,7 @@ import remend, { isWithinCodeBlock } from "remend";
 
 import { RenderBoundary } from "../boundary";
 import { useAssistantLocale, useAssistantUi } from "../context";
+import { FENCE_LINE } from "../fence-line";
 import { IconPhotoOff } from "../icons";
 import { DISPLAY_MATH } from "../math-display";
 import { ViewStateScope } from "../view-state";
@@ -272,10 +273,26 @@ const TRAILING_OPEN_MARKER: RemendHandler = {
   }
 };
 
+/**
+ * Nothing of a fence is drawn before its opening line is whole. A line within a fence stays, the one that
+ * closes it among them.
+ */
+const OPENING_FENCE: RemendHandler = {
+  name: "opening-fence",
+  // Before the built-ins, which would complete what it takes out.
+  priority: -1,
+  handle: text => {
+    const line = text.lastIndexOf("\n") + 1;
+    const fence = FENCE_LINE.exec(text.slice(line))?.groups?.fence;
+
+    return fence === undefined || (line > 0 && isWithinCodeBlock(text, line - 1)) ? text : text.slice(0, -fence.length);
+  }
+};
+
 const REMEND_OPTIONS: RemendOptions = {
   linkMode: "text-only",
   cjkAutolinkBoundary: true,
-  handlers: [TRAILING_OPEN_MARKER]
+  handlers: [OPENING_FENCE, TRAILING_OPEN_MARKER]
 };
 
 /**
@@ -318,7 +335,7 @@ export const Markdown = memo(({
   const mathRendering = useMath(markdown.math, markdown.math !== undefined && MATH.test(deferredText));
 
   // Self-heal the streaming tail: complete unterminated bold/italic/strikethrough/inline
-  // code, hide half-typed links. Settled text is complete — remend would be a no-op tax.
+  // code, hide half-typed links and fences. Settled text is complete — remend would be a no-op tax.
   const repaired = useMemo(
     () => live ? remend(deferredText, REMEND_OPTIONS) : deferredText,
     [deferredText, live]

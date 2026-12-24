@@ -10,6 +10,7 @@ import type { AssistantPart, ToolPart, ToolState } from "@coldsmirk/drawboy-core
 import type { AssistantUiConfig } from "./context";
 
 import { displayOf } from "./faces";
+import { FENCE_LINE } from "./fence-line";
 
 export type ReasoningPart = Extract<AssistantPart, { type: "reasoning" }>;
 
@@ -149,9 +150,9 @@ export function transcriptBlocks(parts: AssistantPart[], faces: TranscriptFaces)
 
 /**
  * Whether a reply being written is at something none of its blocks shows: nothing drawn yet, a
- * round just opened, or a call or a reasoning the host hides. The view then says that it works, and
- * not at what. The activity it ends on, and a call under way in a line of its own, say so
- * themselves.
+ * round just opened, the line that opens a fence, or a call or a reasoning the host hides. The view
+ * then says that it works, and not at what. The activity it ends on, and a call under way in a line
+ * of its own, say so themselves.
  */
 export function worksUnseen(parts: AssistantPart[], faces: TranscriptFaces): boolean {
   const last = transcriptBlocks(parts, faces).at(-1);
@@ -171,6 +172,10 @@ export function worksUnseen(parts: AssistantPart[], faces: TranscriptFaces): boo
 
     case "data": {
       return true;
+    }
+
+    case "text": {
+      return last.part !== parts.at(-1) || FENCE_LINE.test(last.part.text.trimStart());
     }
 
     default: {

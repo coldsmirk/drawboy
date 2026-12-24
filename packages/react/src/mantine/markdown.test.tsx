@@ -13,6 +13,26 @@ import { fakeClient, renderWithAssistant } from "./testing";
 // The host opts into math, as a host of this kit does.
 const WITH_MATH = { markdown: { math } };
 
+// The words drawn, the line ends between blocks left out.
+function wordsIn(container: HTMLElement): string {
+  return container.querySelector(".drawboy-markdown")?.textContent.replaceAll("\n", "") ?? "";
+}
+
+// The words drawn of `text` at every moment of its being written, and of the whole once it is.
+function moments(text: string): string[] {
+  const { container, rerender } = renderWithAssistant(<Markdown live text="" />, fakeClient());
+
+  const seen = Array.from({ length: text.length }, (_, index) => {
+    rerender(<Markdown live text={text.slice(0, index + 1)} />);
+
+    return wordsIn(container);
+  });
+
+  rerender(<Markdown text={text} />);
+
+  return [...seen, wordsIn(container)];
+}
+
 describe("streaming markdown", () => {
   it("renders block-split prose completely", () => {
     const { container } = renderWithAssistant(
@@ -169,6 +189,25 @@ describe("prose in Chinese, Japanese and Korean", () => {
 
     expect(screen.getByRole("link", { name: "https://example.com/a" })).toHaveAttribute("href", "https://example.com/a");
     expect(screen.getByText(/，然后继续。$/)).toBeInTheDocument();
+  });
+});
+
+describe("a fence as it is written", () => {
+  const CODE = "Like so:\n\n```sql\nselect 1\n```\n\nThat is all.";
+
+  it("shows from the end of its opening line, once its language is known", () => {
+    const seen = moments(CODE);
+    const first = seen.findIndex(drawn => !"Like so:".startsWith(drawn));
+
+    expect(CODE.slice(0, first + 1)).toBe("Like so:\n\n```sql\n");
+    expect(seen.at(-1)).toContain("select 1");
+  });
+
+  it.each(["- One:\n  ```sq", "> Quoted\n> ```", "~~~", "1. ```sql"])("waits for the end of the opening line in %j", text => {
+    const { container } = renderWithAssistant(<Markdown live text={text} />, fakeClient());
+
+    expect(container.querySelector("pre, code")).toBeNull();
+    expect(wordsIn(container)).not.toMatch(/[`~]|sq/);
   });
 });
 
