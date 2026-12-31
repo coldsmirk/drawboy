@@ -81,6 +81,7 @@ export type {
   SessionDetail,
   SessionList,
   SessionSummary,
+  ShownImage,
   ToolPart,
   ToolState,
   TurnErrorCode,

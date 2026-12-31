@@ -16,7 +16,7 @@ use crate::interact::{CallParks, Interaction, InteractionError, ParkSite, Verdic
 use crate::tool::{CallTurn, ToolContext, ToolEffect, ToolError, ToolOutput};
 use crate::tool_set::{Approval, LOAD_TOOL_GROUP, RegisteredTool};
 use crate::transcript::{
-    DataPart, Entry, InterruptReason, ToolCallBlock, ToolOutcome, ToolResultEntry,
+    DataPart, Entry, InterruptReason, ToolCallBlock, ToolImage, ToolOutcome, ToolResultEntry,
 };
 use crate::ui_message::ToolState;
 
@@ -66,6 +66,8 @@ struct Settlement {
     output: Value,
     /// What its view is given instead, where its tool says.
     display: Option<Value>,
+    /// The images its tool gave beside the output.
+    images: Vec<ToolImage>,
     /// Why the turn stops after it, where it does.
     stop: Option<InterruptReason>,
 }
@@ -76,6 +78,7 @@ impl Settlement {
             outcome,
             output,
             display: None,
+            images: Vec::new(),
             stop: None,
         }
     }
@@ -117,9 +120,10 @@ impl Execution {
     fn settled(self, mutating: bool) -> Settlement {
         match self {
             Self::Done(Ok(output)) => {
-                let (value, display) = output.into_parts();
+                let (value, display, images) = output.into_parts();
                 Settlement {
                     display,
+                    images,
                     ..Settlement::new(ToolOutcome::Succeeded, value)
                 }
             }
@@ -297,6 +301,7 @@ impl Turn {
         self.record(ToolResultEntry {
             interactions,
             display: settled.display,
+            images: settled.images,
             data,
             ..ToolResultEntry::new(call, mutating, settled.outcome, settled.output)
         })

@@ -21,7 +21,7 @@ use crate::sink::CancelReason;
 use crate::tool::{Tool, ToolContext, ToolEffect, ToolError, ToolOutput};
 use crate::tool_set::{Approval, ToolGroup};
 use crate::transcript::{
-    AssistantContent, ProviderCall, ToolOutcome, ToolResultEntry, UserContent,
+    AssistantContent, ProviderCall, ToolImage, ToolOutcome, ToolResultEntry, UserContent,
 };
 use crate::transport::scripted::{Script, Step};
 use crate::transport::{Completion, RoundEvent, classify_response};
@@ -826,11 +826,13 @@ impl ClientView {
                 tool_call_id,
                 output,
                 clipped,
+                images,
                 ..
             } => {
                 self.call(tool_call_id).state = ToolState::OutputAvailable {
                     output: output.clone(),
                     clipped: *clipped,
+                    images: images.clone(),
                 };
             }
             Frame::ToolOutputError {
@@ -1769,6 +1771,7 @@ async fn a_view_is_given_the_display_and_the_model_never_reads_it() {
     let whole = |output| ToolState::OutputAvailable {
         output,
         clipped: false,
+        images: vec![],
     };
     for display in [json!({ "count": 3 }), Value::Null] {
         let output = ToolOutput::new(json!({ "rows": [1, 2, 3] })).with_display(display.clone());
@@ -1793,6 +1796,39 @@ async fn a_view_is_given_the_display_and_the_model_never_reads_it() {
         ToolState::OutputAvailable { clipped: true, .. }
     ));
     assert_eq!(read, long.to_string(), "the record keeps the whole");
+}
+
+/// The record keeps what a tool drew and the view shows it, though a display stands in the place of
+/// the value; a model without image input reads that it cannot see it.
+#[tokio::test]
+async fn an_image_of_a_tool_is_recorded_shown_and_told() {
+    let image = ToolImage::new(b"\x89PNG\r\n\x1a\n").unwrap();
+    let output = ToolOutput::new(json!({ "pages": 2 }))
+        .with_image(image.clone())
+        .with_display(Value::Null);
+    let model = Scripted::rounds(vec![
+        vec![call("k1", "ends", json!({})), done(100, 5)],
+        vec![text("ok"), done(120, 5)],
+    ]);
+    let requests = model.script.clone();
+    let tool = Ends {
+        effect: ToolEffect::ReadOnly,
+        end: Ok(output),
+    };
+    let run = Harness::new(model).tools(unasked().tool(tool)).run().await;
+
+    assert_eq!(run.result("ends").images, [image]);
+    let state = run.parts().into_iter().find_map(|part| match part {
+        AssistantPart::Tool(call) => Some(call.state),
+        _ => None,
+    });
+    let Some(ToolState::OutputAvailable { output, images, .. }) = state else {
+        panic!("the call succeeded: {state:?}")
+    };
+    assert_eq!(output, Value::Null);
+    assert_eq!(images[0].src, "data:image/png;base64,iVBORw0KGgo=");
+    let next = serde_json::to_string(&requests.round_requests()[1].messages).unwrap();
+    assert!(next.contains("cannot view images"), "{next}");
 }
 
 /// A write that refuses titles naming a credential, as a host refuses content its schema allows.
@@ -2555,6 +2591,7 @@ async fn a_failed_summary_folds_by_truncation_keeping_the_ledger() {
                 outcome: ToolOutcome::Succeeded,
                 output: json!({ "saved": true }),
                 display: None,
+                images: vec![],
                 data: Vec::new(),
             }),
         ],

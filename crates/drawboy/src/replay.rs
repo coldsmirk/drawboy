@@ -23,9 +23,12 @@
 //!   reaches every request of the turn, and is never persisted.
 //! - **Interruptions** render as an English note the model reads; the transcript stores only
 //!   their structured cause.
-//! - **Images** of earlier messages beyond the newest few — or all of them, for a model without
-//!   vision — render as a placeholder; the current message's own always go. **Tool outputs** are
-//!   clipped structurally to a per-output byte budget.
+//! - **Images**, a user's and a tool's, beyond the newest few — or all of them, for a model without
+//!   vision — render as a placeholder; the current message's own always go, and those the model has
+//!   not seen yet ([`KeptImages`]). **Tool outputs** are clipped structurally to a per-output byte
+//!   budget.
+
+use std::ops::Range;
 
 use rig::completion::ToolDefinition;
 use rig::message::{
@@ -39,13 +42,19 @@ use crate::clip::clip_for_model;
 use crate::compaction::{ESTIMATE_BYTES_PER_TOKEN, FoldRecord, IMAGE_TOKEN_ESTIMATE};
 use crate::transcript::{
     AssistantContent, AssistantEntry, Entry, ImageType, InterruptReason, Origin, RoundEnd,
-    ToolCallBlock, ToolOutcome, UserContent,
+    ToolCallBlock, ToolOutcome, ToolResultEntry, UserContent,
 };
 
-/// How many inline images a request keeps in all (newest first) — beyond the current message's
-/// own, which always go; older ones render as a placeholder. Image bytes dwarf everything else in
-/// a request, and an old screenshot has almost always served its purpose.
+/// How many inline images a turn's requests keep in all as it begins (newest first) — beyond the
+/// current message's own, which always go; older ones render as a placeholder. Image bytes dwarf
+/// everything else in a request, and an old screenshot has almost always served its purpose.
 pub const MAX_REPLAYED_IMAGES: usize = 4;
+
+/// How many images of the running turn's own tools its requests keep.
+const MAX_TOOL_IMAGES: usize = 8;
+
+/// How many of them go at a time, once there are more.
+const TOOL_IMAGES_LET_GO: usize = 4;
 
 /// The acknowledgement that follows the memo when the tail opens with a user message.
 const MEMO_ACK: &str = "Understood — I have the earlier context above; let's continue.";
@@ -111,8 +120,7 @@ pub(crate) fn replay(input: &ReplayInput<'_>) -> Vec<Message> {
         }
     }
 
-    let kept_images = kept_images(input.tail, input.turn_start, input.target.vision);
-    let mut image_index = 0usize;
+    let mut images = KeptImages::of(input.tail, input.turn_start, input.target.vision);
     // The calls of the round whose results are being collected, as replayed: a result must
     // correlate with its call exactly.
     let mut round_calls: Vec<ReplayedCall> = Vec::new();
@@ -146,18 +154,9 @@ pub(crate) fn replay(input: &ReplayInput<'_>) -> Vec<Message> {
                     match part {
                         UserContent::Text { text } => content.push(RigUser::text(text.clone())),
                         UserContent::Image { media_type, data } => {
-                            let keep = kept_images.contains(&image_index);
-                            image_index += 1;
-                            content.push(if keep {
-                                RigUser::Image(Image {
-                                    data: DocumentSourceKind::Base64(data.clone()),
-                                    media_type: Some(rig_image_type(*media_type)),
-                                    ..Image::default()
-                                })
-                            } else if input.target.vision {
-                                RigUser::text(IMAGE_PLACEHOLDER)
-                            } else {
-                                RigUser::text(NO_VISION_PLACEHOLDER)
+                            content.push(match images.next(*media_type, data) {
+                                Ok(image) => RigUser::Image(image),
+                                Err(placeholder) => RigUser::text(placeholder),
                             });
                         }
                     }
@@ -205,15 +204,7 @@ pub(crate) fn replay(input: &ReplayInput<'_>) -> Vec<Message> {
                 results.push(RigUser::ToolResult(ToolResult {
                     call,
                     name,
-                    content: vec![ToolResultContent::Text(Text::new(render_output(
-                        &result.output,
-                        // A denial's output is drawboy's own, bounded by the answer it carries:
-                        // what the user said in it always goes whole.
-                        match result.outcome {
-                            ToolOutcome::Denied => usize::MAX,
-                            _ => input.max_tool_output_bytes,
-                        },
-                    )))],
+                    content: result_content(result, &mut images, input.max_tool_output_bytes),
                     is_error: result.outcome != ToolOutcome::Succeeded,
                 }));
             }
@@ -221,6 +212,29 @@ pub(crate) fn replay(input: &ReplayInput<'_>) -> Vec<Message> {
     }
     flush_results(&mut messages, &mut results, &mut pending_note);
     messages
+}
+
+/// What a call's result says: its output within `max_output_bytes`, then its images.
+fn result_content(
+    result: &ToolResultEntry,
+    images: &mut KeptImages,
+    max_output_bytes: usize,
+) -> Vec<ToolResultContent> {
+    let budget = match result.outcome {
+        // A denial's output is drawboy's own, bounded by the answer it carries: what the user said
+        // in it always goes whole.
+        ToolOutcome::Denied => usize::MAX,
+        _ => max_output_bytes,
+    };
+    let output = ToolResultContent::text(render_output(&result.output, budget));
+    std::iter::once(output)
+        .chain(result.images.iter().map(
+            |image| match images.next(image.media_type(), image.data()) {
+                Ok(image) => ToolResultContent::Image(image),
+                Err(placeholder) => ToolResultContent::text(placeholder),
+            },
+        ))
+        .collect()
 }
 
 /// One call as a round replayed it: drawboy's id, and the id and name its result must answer
@@ -353,30 +367,93 @@ fn end_note(end: &RoundEnd) -> Option<String> {
     Some(note.to_owned())
 }
 
-/// Which of the tail's images (counted in order across user entries) a request keeps: every one
-/// of the current turn's (from `turn_start` on), then the newest earlier ones up to
-/// [`MAX_REPLAYED_IMAGES`] in all — or none for a model without vision.
-fn kept_images(tail: &[Entry], turn_start: usize, vision: bool) -> Vec<usize> {
-    if !vision {
-        return Vec::new();
-    }
-    let images = |entries: &[Entry]| -> usize {
-        entries
+/// Which of the tail's images a request carries, met one after another in the order they stand in
+/// it:
+///
+/// - of those from before the turn, the newest, up to [`MAX_REPLAYED_IMAGES`] with the current
+///   message's own — settled as the turn begins, so nothing the turn does changes what stands
+///   before it;
+/// - every one of the current message's own;
+/// - of those the turn's tools gave, the newest: past [`MAX_TOOL_IMAGES`] the oldest go
+///   [`TOOL_IMAGES_LET_GO`] at a time, so the prefix a prompt cache holds changes once in a few
+///   images and not at each. Those of the latest round always go: the model has not seen them.
+///
+/// None for a model without vision.
+struct KeptImages {
+    kept: [Range<usize>; 2],
+    met: usize,
+    placeholder: &'static str,
+}
+
+impl KeptImages {
+    fn of(tail: &[Entry], turn_start: usize, vision: bool) -> Self {
+        if !vision {
+            return Self {
+                kept: [0..0, 0..0],
+                met: 0,
+                placeholder: NO_VISION_PLACEHOLDER,
+            };
+        }
+        let (before, turn) = tail.split_at(turn_start.min(tail.len()));
+        let latest_round = turn
             .iter()
-            .map(|entry| match entry {
-                Entry::User(user) => user
-                    .content
-                    .iter()
-                    .filter(|part| matches!(part, UserContent::Image { .. }))
-                    .count(),
-                _ => 0,
+            .rposition(|entry| matches!(entry, Entry::Assistant(_)))
+            .unwrap_or(turn.len());
+        let (seen, unseen) = turn.split_at(latest_round);
+        let (earlier, message) = (images_of(before), images_of_messages(turn));
+        let (seen, unseen) = (images_of(seen) - message, images_of(unseen));
+        let let_go = (seen + unseen)
+            .saturating_sub(MAX_TOOL_IMAGES)
+            .next_multiple_of(TOOL_IMAGES_LET_GO)
+            .min(seen);
+        let kept_earlier = MAX_REPLAYED_IMAGES.saturating_sub(message).min(earlier);
+        let tools = earlier + message;
+        Self {
+            kept: [
+                earlier - kept_earlier..tools,
+                tools + let_go..tools + seen + unseen,
+            ],
+            met: 0,
+            placeholder: IMAGE_PLACEHOLDER,
+        }
+    }
+
+    /// The next image as the request carries it, or what stands in its place.
+    fn next(&mut self, media_type: ImageType, data: &str) -> Result<Image, &'static str> {
+        let index = self.met;
+        self.met += 1;
+        if self.kept.iter().any(|kept| kept.contains(&index)) {
+            Ok(Image {
+                data: DocumentSourceKind::Base64(data.to_owned()),
+                media_type: Some(rig_image_type(media_type)),
+                ..Image::default()
             })
-            .sum()
-    };
-    let split = turn_start.min(tail.len());
-    let (earlier, current) = (images(&tail[..split]), images(&tail[split..]));
-    let kept_earlier = MAX_REPLAYED_IMAGES.saturating_sub(current).min(earlier);
-    (earlier - kept_earlier..earlier + current).collect()
+        } else {
+            Err(self.placeholder)
+        }
+    }
+}
+
+/// How many images `entries` hold.
+fn images_of(entries: &[Entry]) -> usize {
+    let of_results = entries.iter().map(|entry| match entry {
+        Entry::ToolResult(result) => result.images.len(),
+        _ => 0,
+    });
+    images_of_messages(entries) + of_results.sum::<usize>()
+}
+
+/// How many images the user's messages among `entries` hold.
+fn images_of_messages(entries: &[Entry]) -> usize {
+    entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::User(user) => Some(&user.content),
+            _ => None,
+        })
+        .flatten()
+        .filter(|part| matches!(part, UserContent::Image { .. }))
+        .count()
 }
 
 fn rig_image_type(kind: ImageType) -> ImageMediaType {
@@ -412,6 +489,29 @@ pub(crate) fn request_bytes(messages: &[Message], tools: &[ToolDefinition]) -> u
     measure(messages, tools, true)
 }
 
+/// The base64 of each inline image a part of a user message holds, a tool result's among them.
+fn inline_images(part: &RigUser) -> Vec<&str> {
+    let images: Vec<&Image> = match part {
+        RigUser::Image(image) => vec![image],
+        RigUser::ToolResult(result) => result
+            .content
+            .iter()
+            .filter_map(|content| match content {
+                ToolResultContent::Image(image) => Some(image),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    images
+        .into_iter()
+        .filter_map(|image| match &image.data {
+            DocumentSourceKind::Base64(data) => Some(data.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn measure(messages: &[Message], tools: &[ToolDefinition], with_items: bool) -> usize {
     let mut bytes = 0usize;
     for message in messages {
@@ -424,20 +524,16 @@ fn measure(messages: &[Message], tools: &[ToolDefinition], with_items: bool) -> 
                     .len()
             }
             Message::User { content } => {
-                let mut len = serde_json::to_string(message)
+                let len = serde_json::to_string(message)
                     .expect("messages always serialize")
                     .len();
-                for part in content {
-                    if let RigUser::Image(Image {
-                        data: DocumentSourceKind::Base64(data),
-                        ..
-                    }) = part
-                    {
-                        len = len.saturating_sub(data.len())
-                            + (IMAGE_TOKEN_ESTIMATE * ESTIMATE_BYTES_PER_TOKEN) as usize;
-                    }
-                }
-                len
+                content
+                    .iter()
+                    .flat_map(inline_images)
+                    .fold(len, |len, data| {
+                        len.saturating_sub(data.len())
+                            + (IMAGE_TOKEN_ESTIMATE * ESTIMATE_BYTES_PER_TOKEN) as usize
+                    })
             }
             _ => serde_json::to_string(message)
                 .expect("messages always serialize")
@@ -462,9 +558,7 @@ mod tests {
     use super::*;
     use crate::frame::CompactionMode;
     use crate::provider::ProviderKind;
-    use crate::transcript::{
-        ProviderCall, ReasoningBlock, ToolOutcome, ToolResultEntry, UserEntry, WireOrigin,
-    };
+    use crate::transcript::{ProviderCall, ReasoningBlock, ToolImage, UserEntry, WireOrigin};
 
     fn user(text: &str) -> Entry {
         Entry::User(UserEntry {
@@ -527,6 +621,7 @@ mod tests {
             outcome: ToolOutcome::Succeeded,
             output: json!({"notes": []}),
             display: None,
+            images: vec![],
             data: vec![],
         })
     }
@@ -930,6 +1025,112 @@ mod tests {
         assert!(content.iter().all(|part| matches!(part, RigUser::Image(_))));
     }
 
+    /// A round of one call, and its result with `images`.
+    fn drawing_round(images: usize) -> [Entry; 2] {
+        let Entry::ToolResult(result) = result() else {
+            unreachable!("a result")
+        };
+        [
+            call_round(origin("openai", "gpt-5.6"), false),
+            Entry::ToolResult(ToolResultEntry {
+                images: vec![ToolImage::new(b"GIF89a").unwrap(); images],
+                ..result
+            }),
+        ]
+    }
+
+    /// What stands for each image of the results, in order: `true` for one that is carried.
+    fn carried(messages: &[Message]) -> Vec<bool> {
+        messages
+            .iter()
+            .filter_map(|message| match message {
+                Message::User { content } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|part| match part {
+                RigUser::ToolResult(result) => Some(&result.content[1..]),
+                _ => None,
+            })
+            .flatten()
+            .map(|part| match part {
+                ToolResultContent::Image(_) => true,
+                other => {
+                    assert_eq!(other.as_text(), Some(IMAGE_PLACEHOLDER));
+                    false
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tools_images_stand_beside_its_output() {
+        let mut tail = vec![user("draw it")];
+        tail.extend(drawing_round(1));
+        let messages = replay(&input(&tail, 0, 1, ProviderKind::Openai, "gpt-5.6"));
+        let Some(Message::User { content }) = messages.last() else {
+            panic!("the result comes last")
+        };
+        let [RigUser::ToolResult(result)] = &content[..] else {
+            panic!("one result: {content:?}")
+        };
+        assert_eq!(result.content[0].as_text(), Some(r#"{"notes":[]}"#));
+        assert!(matches!(
+            &result.content[1..],
+            [ToolResultContent::Image(Image {
+                media_type: Some(ImageMediaType::GIF),
+                ..
+            })]
+        ));
+
+        let mut blind = input(&tail, 0, 1, ProviderKind::Openai, "gpt-5.6");
+        blind.target.vision = false;
+        let messages = replay(&blind);
+        let Some(Message::User { content }) = messages.last() else {
+            panic!("the result comes last")
+        };
+        let [RigUser::ToolResult(result)] = &content[..] else {
+            panic!("one result: {content:?}")
+        };
+        assert_eq!(result.content[1].as_text(), Some(NO_VISION_PLACEHOLDER));
+    }
+
+    #[test]
+    fn a_turn_lets_its_tools_older_images_go_a_few_at_a_time() {
+        let mut tail = vec![user("draw it")];
+        let mut left_out = Vec::new();
+        for _ in 0..MAX_TOOL_IMAGES + 2 * TOOL_IMAGES_LET_GO {
+            tail.extend(drawing_round(1));
+            let carried = carried(&replay(&input(&tail, 0, 1, ProviderKind::Openai, "m")));
+            let omitted = carried.iter().filter(|carried| !**carried).count();
+            assert!(carried[omitted..].iter().all(|carried| *carried));
+            left_out.push(omitted);
+        }
+        assert_eq!(left_out, [0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8]);
+
+        // Those of the latest round all go: the model has not seen them.
+        let mut tail = vec![user("draw it")];
+        tail.extend(drawing_round(3));
+        tail.extend(drawing_round(MAX_TOOL_IMAGES + 1));
+        let carried = carried(&replay(&input(&tail, 0, 1, ProviderKind::Openai, "m")));
+        assert_eq!(carried.iter().filter(|carried| !**carried).count(), 3);
+    }
+
+    #[test]
+    fn a_new_turn_keeps_the_newest_images_of_the_ones_before() {
+        let mut tail = vec![user("draw it")];
+        tail.extend(drawing_round(MAX_REPLAYED_IMAGES + 2));
+        tail.push(user("again"));
+        let before = carried(&replay(&input(&tail, 3, 3, ProviderKind::Openai, "m")));
+        assert_eq!(before, [false, false, true, true, true, true]);
+
+        // What the turn draws leaves them as they stand.
+        tail.extend(drawing_round(1));
+        let during = carried(&replay(&input(&tail, 3, 4, ProviderKind::Openai, "m")));
+        assert_eq!(during[..before.len()], before);
+        assert_eq!(during[before.len()..], [true]);
+    }
+
     #[test]
     fn outputs_render_as_text_or_compact_json_within_budget() {
         assert_eq!(render_output(&json!("plain text"), 1024), "plain text");
@@ -942,15 +1143,27 @@ mod tests {
 
     #[test]
     fn estimates_count_images_flat() {
-        let with_image = vec![Message::User {
-            content: vec![RigUser::Image(Image {
-                data: DocumentSourceKind::Base64("A".repeat(400_000)),
-                media_type: Some(ImageMediaType::PNG),
-                ..Image::default()
-            })],
-        }];
-        let tokens = estimate_request_tokens(&with_image, &[]);
-        assert!(tokens < IMAGE_TOKEN_ESTIMATE + 100, "{tokens}");
+        let image = Image {
+            data: DocumentSourceKind::Base64("A".repeat(400_000)),
+            media_type: Some(ImageMediaType::PNG),
+            ..Image::default()
+        };
+        let of_a_tool = RigUser::ToolResult(ToolResult {
+            call: CallId::from_wire("call_1"),
+            name: tool_name("draw"),
+            content: vec![ToolResultContent::Image(image.clone())],
+            is_error: false,
+        });
+        for part in [RigUser::Image(image), of_a_tool] {
+            let tokens = estimate_request_tokens(
+                &[Message::User {
+                    content: vec![part],
+                }],
+                &[],
+            );
+            assert!(tokens >= IMAGE_TOKEN_ESTIMATE, "{tokens}");
+            assert!(tokens < IMAGE_TOKEN_ESTIMATE + 100, "{tokens}");
+        }
     }
 
     #[test]

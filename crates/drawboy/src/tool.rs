@@ -11,7 +11,7 @@
 //!   validates against [`Tool::input_schema`], then asks [`Tool::check_input`] — all before an
 //!   approval card is shown; what is refused is answered with an error, and the tool is not called.
 //! - **The model reads the whole of a call's end; a view is given what its reader needs** — its
-//!   `display`, where the tool gives one.
+//!   `display`, where the tool gives one. Images go to both.
 //! - **Every tool declares its effect** ([`Tool::effect`]) — there is no default, because the
 //!   declaration decides whether an intent is durably recorded before the call runs.
 //! - **What drawboy itself writes for the model is English.**
@@ -30,7 +30,7 @@ use crate::interact::{
     Answer, CallParks, InteractionBroker, InteractionError, ParkSite, Question, ask,
 };
 use crate::sink::{FrameSink, TurnCancel};
-use crate::transcript::DataPart;
+use crate::transcript::{DataPart, ToolImage};
 
 /// What calling a tool does to the world outside the conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,12 +76,13 @@ pub trait Tool: Send + Sync {
     async fn call(&self, input: Value, context: &ToolContext) -> Result<ToolOutput, ToolError>;
 }
 
-/// What a call gave: the value the model reads and, where it is not what a reader needs, what its
-/// view is given instead.
+/// What a call gave: the value the model reads, the images it sees beside it and, where the value is
+/// not what a reader needs, what the call's view is given instead.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolOutput {
     value: Value,
     display: Option<Value>,
+    images: Vec<ToolImage>,
 }
 
 impl ToolOutput {
@@ -89,15 +90,26 @@ impl ToolOutput {
         Self {
             value: value.into(),
             display: None,
+            images: Vec::new(),
         }
     }
 
     /// Give the call's view `display` in the place of the value: a count, an address, a shorter
-    /// list — or [`Value::Null`], which shows the reader nothing. The model never reads it. It is
-    /// recorded with the call, so a restored conversation shows the same. One longer than
+    /// list — or [`Value::Null`], which shows the reader nothing of it. The model never reads it. It
+    /// is recorded with the call, so a restored conversation shows the same. One longer than
     /// [`MAX_DISPLAY_BYTES`] is cut to it.
     pub fn with_display(mut self, display: impl Into<Value>) -> Self {
         self.display = Some(display.into());
+        self
+    }
+
+    /// Give `image` beside the value, after any given before: a page drawn, a chart, a screenshot.
+    /// The model sees it and the call's view shows it, whatever the `display` says. A model without
+    /// image input reads in its place that it cannot see it, so what such a model must know stands
+    /// in the value. A long conversation lets go of its older images: later requests say that one
+    /// stood there.
+    pub fn with_image(mut self, image: ToolImage) -> Self {
+        self.images.push(image);
         self
     }
 
@@ -112,8 +124,13 @@ impl ToolOutput {
         self.display.as_ref()
     }
 
-    pub(crate) fn into_parts(self) -> (Value, Option<Value>) {
-        (self.value, self.display)
+    /// The images beside the value, in the order they were given.
+    pub fn images(&self) -> &[ToolImage] {
+        &self.images
+    }
+
+    pub(crate) fn into_parts(self) -> (Value, Option<Value>, Vec<ToolImage>) {
+        (self.value, self.display, self.images)
     }
 }
 

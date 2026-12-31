@@ -16,8 +16,8 @@ use crate::compaction::FoldRecord;
 use crate::frame::{CompactionMode, Frame, TurnErrorCode};
 use crate::interact::Interaction;
 use crate::transcript::{
-    AssistantContent, Entry, InterruptReason, RoundEnd, ToolCallBlock, ToolOutcome,
-    ToolResultEntry, UserContent,
+    AssistantContent, Entry, ImageType, InterruptReason, RoundEnd, ToolCallBlock, ToolImage,
+    ToolOutcome, ToolResultEntry, UserContent,
 };
 
 /// One display message (PROTOCOL.md §6).
@@ -51,6 +51,27 @@ pub enum UserPart {
     Image {
         src: String,
     },
+}
+
+/// An image as a view draws it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ShownImage {
+    /// A `data:` URL.
+    pub src: String,
+}
+
+impl From<&ToolImage> for ShownImage {
+    fn from(image: &ToolImage) -> Self {
+        Self {
+            src: data_url(image.media_type(), image.data()),
+        }
+    }
+}
+
+/// The `data:` URL that draws an image of the record.
+fn data_url(media_type: ImageType, data: &str) -> String {
+    format!("data:{};base64,{data}", media_type.mime())
 }
 
 /// One part of an assistant message, in stream order.
@@ -146,6 +167,9 @@ pub enum ToolState {
         /// Whether `output` was cut to what a view is given.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         clipped: bool,
+        /// The images the tool gave beside its output, whole.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ShownImage>,
     },
     /// The tool failed, or its input was refused before it ran.
     OutputError {
@@ -194,6 +218,7 @@ impl ToolState {
             ToolOutcome::Succeeded => ToolState::OutputAvailable {
                 output: value.unwrap_or_default(),
                 clipped,
+                images: result.images.iter().map(ShownImage::from).collect(),
             },
             ToolOutcome::Failed => ToolState::OutputError {
                 error: value.unwrap_or_default(),
@@ -216,11 +241,16 @@ impl ToolState {
             | ToolState::InputAvailable
             | ToolState::ApprovalRequested
             | ToolState::ApprovalResponded => return None,
-            ToolState::OutputAvailable { output, clipped } => Frame::ToolOutputAvailable {
+            ToolState::OutputAvailable {
+                output,
+                clipped,
+                images,
+            } => Frame::ToolOutputAvailable {
                 tool_call_id,
                 name,
                 output,
                 clipped,
+                images,
             },
             ToolState::OutputError { error, clipped } => Frame::ToolOutputError {
                 tool_call_id,
@@ -320,7 +350,7 @@ pub fn derive_ui_messages(
                     .map(|content| match content {
                         UserContent::Text { text } => UserPart::Text { text: text.clone() },
                         UserContent::Image { media_type, data } => UserPart::Image {
-                            src: format!("data:{};base64,{data}", media_type.mime()),
+                            src: data_url(*media_type, data),
                         },
                     })
                     .collect();
@@ -435,6 +465,7 @@ mod tests {
             outcome,
             output,
             display: None,
+            images: vec![],
             data: vec![],
         })
     }
@@ -449,6 +480,7 @@ mod tests {
             state: ToolState::OutputAvailable {
                 output,
                 clipped: false,
+                images: vec![],
             },
         })
     }
@@ -480,6 +512,7 @@ mod tests {
             outcome,
             output,
             display: None,
+            images: vec![],
             data: vec![],
         }
     }
@@ -520,6 +553,7 @@ mod tests {
                 outcome: ToolOutcome::Succeeded,
                 output: json!({"count": 0}),
                 display: None,
+                images: vec![],
                 data: vec![DataPart {
                     data_type: "metrics".into(),
                     payload: json!({"n": 0}),
@@ -716,7 +750,10 @@ mod tests {
                 display,
                 ..ended(ToolOutcome::Succeeded, output)
             });
-            let ToolState::OutputAvailable { output, clipped } = &part.state else {
+            let ToolState::OutputAvailable {
+                output, clipped, ..
+            } = &part.state
+            else {
                 panic!("expected an output");
             };
             assert!(clipped);

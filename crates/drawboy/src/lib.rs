@@ -93,12 +93,13 @@ pub use tool_set::{
 };
 pub use transcript::{
     AssistantContent, AssistantEntry, DataPart, ENTRY_FORMAT, Entry, ImageType, InterruptReason,
-    Origin, ProviderCall, ReasoningBlock, RoundEnd, StoredEntry, ToolCallBlock, ToolOutcome,
-    ToolResultEntry, TranscriptError, UserContent, UserEntry, decode_entries, derive_title,
-    encode_entries, mint_call_id,
+    MAX_TOOL_IMAGE_BYTES, Origin, ProviderCall, ReasoningBlock, RoundEnd, StoredEntry,
+    ToolCallBlock, ToolImage, ToolImageError, ToolOutcome, ToolResultEntry, TranscriptError,
+    UserContent, UserEntry, decode_entries, derive_title, encode_entries, mint_call_id,
 };
 pub use transport::Transport;
 pub use ui_message::{
-    AssistantPart, NoticeCode, ToolPart, ToolState, UiMessage, UserPart, derive_ui_messages,
+    AssistantPart, NoticeCode, ShownImage, ToolPart, ToolState, UiMessage, UserPart,
+    derive_ui_messages,
 };
 pub use usage::{PriceTier, Pricing, Rates, TokenUsage};

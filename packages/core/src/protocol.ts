@@ -33,7 +33,7 @@ export type Frame
     | { type: "tool_input_start"; tool_call_id: string; name: string }
     | { type: "tool_input_delta"; tool_call_id: string; delta: string }
     | { type: "tool_input_available"; tool_call_id: string; name: string; input: unknown }
-    | { type: "tool_output_available"; tool_call_id: string; name: string; output: unknown; clipped?: true }
+    | { type: "tool_output_available"; tool_call_id: string; name: string; output: unknown; clipped?: true; images?: ShownImage[] }
     | { type: "tool_output_error"; tool_call_id: string; name: string; error: unknown; clipped?: true }
     | { type: "tool_output_unknown"; tool_call_id: string; name: string; error?: unknown; clipped?: true }
     | { type: "tool_output_denied"; tool_call_id: string; name: string }
@@ -165,7 +165,8 @@ export interface PendingInteraction {
 
 /**
  * One tool call (PROTOCOL.md §4, §6). `output` and `error` are what the call's view is given,
- * `clipped` where that was cut to fit. `interactions` are the cards the call showed, in the order
+ * `clipped` where that was cut to fit, and `images` those its tool gave beside its output,
+ * whichever that is. `interactions` are the cards the call showed, in the order
  * it showed them; absent for a call that asked nothing. Once it has shown an approval, `input` is
  * that approval's: what was approved, and what runs.
  */
@@ -177,13 +178,23 @@ export type ToolPart = {
   interactions?: Interaction[];
 } & (
   | { state: "input_streaming" | "input_available" | "approval_requested" | "approval_responded" }
-  | { state: "output_available"; output: unknown; clipped?: true }
+  | { state: "output_available"; output: unknown; clipped?: true; images?: ShownImage[] }
   | { state: "output_error"; error: unknown; clipped?: true }
   | { state: "output_unknown"; error?: unknown; clipped?: true }
   | { state: "output_denied" | "not_executed" }
 );
 
 export type ToolState = ToolPart["state"];
+
+/**
+ * An image as a view draws it.
+ */
+export interface ShownImage {
+  /**
+   * A `data:` URL.
+   */
+  src: string;
+}
 
 /**
  * What a running tool gave the view beside its result.

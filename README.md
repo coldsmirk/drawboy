@@ -137,11 +137,11 @@ deployment's.
 ## What is not here
 
 So that nobody has to find out. The providers are a chosen set: no Gemini, Azure or Bedrock, and no
-transport of a host's own. Images are the only files a message carries. No MCP server is a tool by
-itself: a host makes tools of one. The calls of a round run one at a time. An input is approved as it
-was shown, never edited: a changed call is a new call. A card asks for an approval or asks questions,
-never a form of the host's. And a card does not outlive its page: a turn waits on it, and ends when the
-client leaves.
+transport of a host's own. Images are the only files a message carries, and all a tool gives beside its
+value. No MCP server is a tool by itself: a host makes tools of one. The calls of a round run one at a
+time. An input is approved as it was shown, never edited: a changed call is a new call. A card asks for
+an approval or asks questions, never a form of the host's. And a card does not outlive its page: a turn
+waits on it, and ends when the client leaves.
 
 ## Commands
 

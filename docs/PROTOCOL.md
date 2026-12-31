@@ -148,7 +148,7 @@ are kept aside for replaying the call to it) — so every tool frame addresses i
 | `tool_input_start` | `tool_call_id`, `name` | The model began a call; its arguments stream next. |
 | `tool_input_delta` | `tool_call_id`, `delta: string` | A fragment of the arguments' raw text (display only). |
 | `tool_input_available` | `tool_call_id`, `name`, `input: json` | The call is complete. Calls run in order once the round's stream ends. |
-| `tool_output_available` | `tool_call_id`, `name`, `output: json`, `clipped?: true` | The tool succeeded. |
+| `tool_output_available` | `tool_call_id`, `name`, `output: json`, `clipped?: true`, `images?: ShownImage[]` | The tool succeeded. `images` are those it gave beside its output. |
 | `tool_output_error` | `tool_call_id`, `name`, `error: json`, `clipped?: true` | The tool failed, or its input was refused before it ran (errors never break the turn). |
 | `tool_output_unknown` | `tool_call_id`, `name`, `error?: json`, `clipped?: true` | The call may have taken effect: its tool says so, with an `error`, or its end was never observed, with none. |
 | `tool_output_denied` | `tool_call_id`, `name` | The user denied the approval card; the tool never ran. The denial is final and wire-distinct; what they said in it is the card's answer (§3.5). |
@@ -160,7 +160,10 @@ nothing), else the output or the error itself. An `error` is a text, or an objec
 whose `message`, where it has one, is its text. The value is at most 16 KiB of JSON: a longer one is
 cut — lists and texts shortened from their end, then members left out — and `clipped: true` stands
 beside it; nothing is ever written into it. The model reads the whole, whatever the view is given.
-What drawboy tells the model of a call that was denied, never ran, or ended unseen is not sent.
+`images` are the tool's, in the order it gave them, each whole and at most 4 MiB, whatever stands in
+the place of the output; absent where it gave none. The model sees the same ones, where it reads
+images. What drawboy tells the model of a call that was denied, never ran, or ended unseen is not
+sent.
 
 ### 3.5 Interactions
 
@@ -301,6 +304,8 @@ type UserPart =
   | { type: "text"; text: string }
   | { type: "image"; src: string };              // a data: URL
 
+interface ShownImage { src: string }             // a data: URL
+
 type AssistantPart =
   | { type: "step_start" }                        // a round that produced output
   | { type: "text"; text: string }
@@ -312,7 +317,7 @@ type AssistantPart =
 
 type ToolPart = { type: "tool"; tool_call_id: string; name: string; input: unknown; interactions?: Interaction[] } & (
   | { state: "input_streaming" | "input_available" | "approval_requested" | "approval_responded" }
-  | { state: "output_available"; output: unknown; clipped?: true }
+  | { state: "output_available"; output: unknown; clipped?: true; images?: ShownImage[] }
   | { state: "output_error"; error: unknown; clipped?: true }
   | { state: "output_unknown"; error?: unknown; clipped?: true }
   | { state: "output_denied" | "not_executed" });
@@ -395,8 +400,8 @@ way (§7.6).
   was, or was withdrawn after the client read the status — is `409 model_unavailable`, and the
   client reads the status again. Absent, the turn runs on the default.
 - Attachments must be PNG, JPEG, WebP, or GIF whose bytes match the declared type, and the model
-  the turn runs on must accept images. Every image of the message reaches the model; only earlier
-  messages' images beyond the newest few are left out of later requests.
+  the turn runs on must accept images. Every image of the message reaches the model; only older
+  images beyond the newest few, a user's and a tool's, are left out of later requests.
 - <a id="send-identity"></a>**Send identity.** The message id is recorded with the turn and echoed
   by the session detail: `turn_message_id` while the turn runs, `last_message_id` once the message
   is durably recorded. A client whose send got no answer reads the session and compares ids —

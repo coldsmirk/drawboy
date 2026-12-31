@@ -236,15 +236,15 @@ person; only the prompt's stability within a session is asked for, since provide
 client context (whatever the client sent), the message that began the turn, and the memory tools bound
 to it where the assistant keeps memory.
 
-Tools implement `drawboy::Tool` — `name`, `description`, `input_schema`, `effect` (required:
-`ReadOnly` or `Mutating`), an optional `prepare_input`, an optional `check_input` (a refusal over the
-input's content, decided before any approval card is shown), and
-`call(input, &ToolContext) -> Result<ToolOutput, ToolError>`: the value or the error the model reads,
-each with an optional `display` its view is given instead, and an error that says whether the call may
-have taken effect. They gather into a `ToolSet` (`tool`, deferred `group`s behind the stable
-`load_tool_group` meta tool, `approval`, `max_tool_runtime`). A set never panics over a tool that
-cannot serve: `check` names the first one, and a turn is refused a set that has one. `ToolContext`
-gives a call its id, its data sink, its questions, and word that the turn must stop.
+Tools implement `drawboy::Tool` — `name`, `description`, `input_schema`, `effect` (required: `ReadOnly`
+or `Mutating`), an optional `prepare_input`, an optional `check_input` (a refusal over the input's
+content, decided before any approval card is shown), and `call(input, &ToolContext) ->
+Result<ToolOutput, ToolError>`: the value or the error the model reads, each with an optional `display`
+its view is given instead, the images that stand beside a value, and an error that says whether the call
+may have taken effect. They gather into a `ToolSet` (`tool`, deferred `group`s behind the stable
+`load_tool_group` meta tool, `approval`, `max_tool_runtime`). A set never panics over a tool that cannot
+serve: `check` names the first one, and a turn is refused a set that has one. `ToolContext` gives a call
+its id, its data sink, its questions, and word that the turn must stop.
 
 **Whether a call asks is one policy of the turn's set**, judged with the input the call would run
 with; the default is by effect, so a host that lets a change run unasked says so.
@@ -396,6 +396,8 @@ setter takes the name its reading needs, and one half of a pair then has to be c
 | `ToolContext::detached` | `for_test`, `mock`; `Default`; a trait a test implements | It is detached from a turn, whoever calls: a test, or the rest of the host. `InteractionError::NobodyToAsk` is what asking then finds. |
 | `ToolSet::approval_for(name, input)` | `asks -> bool`; `needs_approval`; the policy handed back | It answers in the policy's own word, and `None` for a tool the set does not have, which a `bool` would call "does not ask". |
 | `MAX_DISPLAY_BYTES` | `VIEW_BUDGET`; `SUMMARY_BUDGET` (0.6); no public name | Named by what it bounds: a display, or what stands in its place. Without it a host whose display must arrive whole had to guess. |
+| `ToolOutput::with_image` / `ToolImage` | an output that is a list of parts, text and images alike (MCP's `content`, the AI SDK's); an image as base64 within the value; one image alone | A tool's answer is a value its host reads by its members, and pictures of it: parts would have every tool wrap its value, and every face unwrap it. Within the value, an image was text to the model, cut to fit the view and weighed by its base64. `ToolImage::new` reads the format off the bytes, so none is declared, and holds one to what a provider takes. |
+| `images` / `ShownImage` | data parts the host emits and draws; `attachments`; a bare list of addresses | What the model saw is part of what the call came to, so the frame and the part carry it and a reload shows it. An attachment is what a user sends. An object, since an image may come to say more of itself. |
 | `display` | `summary` (0.6), `ui`, `details` | What a view is given in the place of the output. A summary is one use of it; a count, an address or nothing are others. |
 | `prepare_input` / `check_input` | `prepare_arguments`, `check_arguments` (0.6) | `input` is the word everywhere else: the schema's, the frame's, the card's. |
 | `ToolSet::approval(policy)` / `Approval` | `tool_requiring_approval` (0.6), per tool; `needs_approval` on `Tool`; a list of names | Whether a call asks depends on the call — its input, the person, the turn — and is the host's word on its turn, never the tool's on itself. `Approval::{Required, NotRequired}` reads at the call; a `bool` would not say which way it goes. |
@@ -697,6 +699,14 @@ lists and texts, then by leaving members out, and `clipped` stands beside it: a 
 and public (`MAX_DISPLAY_BYTES`) for a display that must arrive whole; what the model reads is capped
 apart, with its own markers. A tool that would rather choose what its
 reader sees gives a `display`, which is recorded, so a reload shows the same — nothing included.
+
+**A tool may answer in pictures as well.** An image stands beside the value, never in it: the model sees
+it as an image wherever its provider takes one in a tool's result, and from the next message where none
+does (rig's history adaptation); a model that reads none is told that one was there, so what such a model
+must know stands in the value. The record keeps the images and the view shows them, whatever the
+`display` says. They weigh in a request as a user's do, and leave it by the same rule, the oldest first
+— but never one the model has not seen yet, and those of the running turn a few at a time, since each
+that goes changes what a prompt cache holds from there on.
 
 **The transcript tells what was done, not how it was called.** A run of calls is one line in words —
 what it is doing, then what it did and what came of it — with the reasoning between them inside it; a

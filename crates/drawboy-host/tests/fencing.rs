@@ -127,6 +127,7 @@ async fn a_crashed_turns_checkpoint_stands_for_the_next_turn() {
             outcome: ToolOutcome::Unknown,
             output: json!({ "outcome": "unknown: it may have taken effect" }),
             display: None,
+            images: vec![],
             data: Vec::new(),
         }),
     ];

@@ -17,6 +17,10 @@
 //! cut off mid-execution [`ToolOutcome::Unknown`] — so every transcript prefix that ends on a
 //! round boundary is a valid provider request.
 
+use std::fmt;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -114,6 +118,62 @@ impl ImageType {
             None
         }
     }
+}
+
+/// The most bytes one [`ToolImage`] holds: every request that carries it carries it whole, and a
+/// provider refuses a request with an image larger than it takes.
+pub const MAX_TOOL_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// An image a tool gives beside its value ([`crate::ToolOutput::with_image`]): what the model sees
+/// where it reads images, and what the call's view shows.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolImage {
+    media_type: ImageType,
+    /// The bytes, base64-encoded (no `data:` prefix).
+    data: String,
+}
+
+impl ToolImage {
+    /// The image `bytes` are, its format read off them.
+    pub fn new(bytes: impl AsRef<[u8]>) -> Result<Self, ToolImageError> {
+        let bytes = bytes.as_ref();
+        if bytes.len() > MAX_TOOL_IMAGE_BYTES {
+            return Err(ToolImageError::TooLarge { bytes: bytes.len() });
+        }
+        let media_type = ImageType::sniff(bytes).ok_or(ToolImageError::UnknownFormat)?;
+        Ok(Self {
+            media_type,
+            data: BASE64.encode(bytes),
+        })
+    }
+
+    pub fn media_type(&self) -> ImageType {
+        self.media_type
+    }
+
+    /// The bytes, base64-encoded (no `data:` prefix).
+    pub fn data(&self) -> &str {
+        &self.data
+    }
+}
+
+/// Its format and its length: the bytes themselves are no use in a log.
+impl fmt::Debug for ToolImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolImage")
+            .field("media_type", &self.media_type)
+            .field("data", &format_args!("{} base64 bytes", self.data.len()))
+            .finish()
+    }
+}
+
+/// Bytes that make no [`ToolImage`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ToolImageError {
+    #[error("the image is not a PNG, JPEG, WebP, or GIF")]
+    UnknownFormat,
+    #[error("the image is {bytes} bytes, more than the {MAX_TOOL_IMAGE_BYTES} one may be")]
+    TooLarge { bytes: usize },
 }
 
 /// One provider round: the output of one request, in stream order.
@@ -339,6 +399,9 @@ pub struct ToolResultEntry {
         deserialize_with = "crate::json::present"
     )]
     pub display: Option<Value>,
+    /// The images the tool gave beside its output: the model's and the view's alike.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ToolImage>,
     /// Host data parts the tool emitted while it ran, in emission order — display only, never
     /// sent to the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -356,6 +419,7 @@ impl ToolResultEntry {
             outcome,
             output,
             display: None,
+            images: Vec::new(),
             data: Vec::new(),
         }
     }
@@ -557,6 +621,24 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_tools_image_is_what_its_bytes_are() {
+        let gif = ToolImage::new(b"GIF89a").unwrap();
+        assert_eq!((gif.media_type(), gif.data()), (ImageType::Gif, "R0lGODlh"));
+        assert_eq!(
+            ToolImage::new(b"<svg/>"),
+            Err(ToolImageError::UnknownFormat)
+        );
+        let mut huge = b"GIF89a".to_vec();
+        huge.resize(MAX_TOOL_IMAGE_BYTES + 1, 0);
+        assert_eq!(
+            ToolImage::new(&huge),
+            Err(ToolImageError::TooLarge { bytes: huge.len() })
+        );
+        huge.pop();
+        assert!(ToolImage::new(&huge).is_ok());
+    }
+
     fn sample_round() -> Vec<Entry> {
         vec![
             Entry::User(UserEntry {
@@ -616,6 +698,7 @@ mod tests {
                 outcome: ToolOutcome::Succeeded,
                 output: json!({"notes": []}),
                 display: None,
+                images: vec![],
                 data: vec![DataPart {
                     data_type: "sources".into(),
                     payload: json!([]),
@@ -737,6 +820,7 @@ mod tests {
             outcome: ToolOutcome::Denied,
             output: json!({"error": "declined", "reason": "三天"}),
             display: None,
+            images: vec![],
             data: vec![],
         };
         assert_eq!(result.denial_reason(), Some("三天"));

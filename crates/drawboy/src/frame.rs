@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::failure::FailureClass;
 use crate::interact::{Interaction, InteractionAnswer};
+use crate::ui_message::ShownImage;
 
 /// One streamed protocol frame (PROTOCOL.md §3).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -75,6 +76,9 @@ pub enum Frame {
         /// Whether `output` was cut to what a view is given.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         clipped: bool,
+        /// The images the tool gave beside it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ShownImage>,
     },
     /// The tool failed, or its input was refused before it ran.
     ToolOutputError {

@@ -50,43 +50,53 @@
       "type": "tool_input_delta"
     },
     {
-      "name": "find_note",
+      "name": "draw_note",
       "tool_call_id": "call_5",
       "type": "tool_input_start"
     },
     {
       "delta": "{}",
       "tool_call_id": "call_5",
+      "type": "tool_input_delta"
+    },
+    {
+      "name": "find_note",
+      "tool_call_id": "call_6",
+      "type": "tool_input_start"
+    },
+    {
+      "delta": "{}",
+      "tool_call_id": "call_6",
       "type": "tool_input_delta"
     },
     {
       "name": "open_note",
-      "tool_call_id": "call_6",
+      "tool_call_id": "call_7",
       "type": "tool_input_start"
     },
     {
       "delta": "{}",
-      "tool_call_id": "call_6",
+      "tool_call_id": "call_7",
       "type": "tool_input_delta"
     },
     {
       "name": "publish_note",
-      "tool_call_id": "call_7",
+      "tool_call_id": "call_8",
       "type": "tool_input_start"
     },
     {
       "delta": "{}",
-      "tool_call_id": "call_7",
+      "tool_call_id": "call_8",
       "type": "tool_input_delta"
     },
     {
       "name": "mail_note",
-      "tool_call_id": "call_8",
+      "tool_call_id": "call_9",
       "type": "tool_input_start"
     },
     {
       "delta": "{}",
-      "tool_call_id": "call_8",
+      "tool_call_id": "call_9",
       "type": "tool_input_delta"
     },
     {
@@ -115,26 +125,32 @@
     },
     {
       "input": {},
-      "name": "find_note",
+      "name": "draw_note",
       "tool_call_id": "call_5",
       "type": "tool_input_available"
     },
     {
       "input": {},
-      "name": "open_note",
+      "name": "find_note",
       "tool_call_id": "call_6",
       "type": "tool_input_available"
     },
     {
       "input": {},
-      "name": "publish_note",
+      "name": "open_note",
       "tool_call_id": "call_7",
       "type": "tool_input_available"
     },
     {
       "input": {},
-      "name": "mail_note",
+      "name": "publish_note",
       "tool_call_id": "call_8",
+      "type": "tool_input_available"
+    },
+    {
+      "input": {},
+      "name": "mail_note",
+      "tool_call_id": "call_9",
       "type": "tool_input_available"
     },
     {
@@ -1388,9 +1404,22 @@
       "type": "tool_output_available"
     },
     {
+      "images": [
+        {
+          "src": "data:image/png;base64,iVBORw0KGgo="
+        }
+      ],
+      "name": "draw_note",
+      "output": {
+        "pages": 1
+      },
+      "tool_call_id": "call_5",
+      "type": "tool_output_available"
+    },
+    {
       "error": "no such note",
       "name": "find_note",
-      "tool_call_id": "call_5",
+      "tool_call_id": "call_6",
       "type": "tool_output_error"
     },
     {
@@ -1398,19 +1427,19 @@
         "message": "locked"
       },
       "name": "open_note",
-      "tool_call_id": "call_6",
+      "tool_call_id": "call_7",
       "type": "tool_output_error"
     },
     {
       "error": "the site did not answer in time",
       "name": "publish_note",
-      "tool_call_id": "call_7",
+      "tool_call_id": "call_8",
       "type": "tool_output_unknown"
     },
     {
       "error": null,
       "name": "mail_note",
-      "tool_call_id": "call_8",
+      "tool_call_id": "call_9",
       "type": "tool_output_unknown"
     },
     {
@@ -2720,11 +2749,26 @@
           "type": "tool"
         },
         {
+          "images": [
+            {
+              "src": "data:image/png;base64,iVBORw0KGgo="
+            }
+          ],
+          "input": {},
+          "name": "draw_note",
+          "output": {
+            "pages": 1
+          },
+          "state": "output_available",
+          "tool_call_id": "call_5",
+          "type": "tool"
+        },
+        {
           "error": "no such note",
           "input": {},
           "name": "find_note",
           "state": "output_error",
-          "tool_call_id": "call_5",
+          "tool_call_id": "call_6",
           "type": "tool"
         },
         {
@@ -2734,7 +2778,7 @@
           "input": {},
           "name": "open_note",
           "state": "output_error",
-          "tool_call_id": "call_6",
+          "tool_call_id": "call_7",
           "type": "tool"
         },
         {
@@ -2742,7 +2786,7 @@
           "input": {},
           "name": "publish_note",
           "state": "output_unknown",
-          "tool_call_id": "call_7",
+          "tool_call_id": "call_8",
           "type": "tool"
         },
         {
@@ -2750,7 +2794,7 @@
           "input": {},
           "name": "mail_note",
           "state": "output_unknown",
-          "tool_call_id": "call_8",
+          "tool_call_id": "call_9",
           "type": "tool"
         },
         {

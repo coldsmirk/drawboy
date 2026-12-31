@@ -349,7 +349,9 @@ pub(crate) fn estimate_entry_tokens(entry: &Entry) -> u64 {
                 AssistantContent::Reasoning(_) => 0,
             })
             .sum(),
-        Entry::ToolResult(result) => bytes(&compact_json(&result.output)),
+        Entry::ToolResult(result) => {
+            bytes(&compact_json(&result.output)) + result.images.len() as u64 * IMAGE_TOKEN_ESTIMATE
+        }
     }
 }
 
@@ -475,10 +477,11 @@ fn transcript_lines(entries: &[Entry]) -> Vec<String> {
                     reason.trim()
                 ),
                 None => format!(
-                    "Tool result ({}, {}): {}",
+                    "Tool result ({}, {}): {}{}",
                     result.name,
                     outcome_label(result.outcome),
-                    clip_chars(&compact_json(&result.output), TRANSCRIPT_RESULT_CHARS)
+                    clip_chars(&compact_json(&result.output), TRANSCRIPT_RESULT_CHARS),
+                    " [image]".repeat(result.images.len())
                 ),
             }),
         }
@@ -591,6 +594,7 @@ mod tests {
             outcome,
             output: json!({"ok": true}),
             display: None,
+            images: vec![],
             data: vec![],
         })
     }
@@ -694,6 +698,7 @@ mod tests {
                 outcome: ToolOutcome::Succeeded,
                 output: json!(big),
                 display: None,
+                images: vec![],
                 data: vec![],
             }),
         ];
@@ -781,6 +786,7 @@ mod tests {
             outcome: ToolOutcome::Denied,
             output: json!({"error": "declined", "reason": reason}),
             display: None,
+            images: vec![],
             data: vec![],
         });
         let folded = [

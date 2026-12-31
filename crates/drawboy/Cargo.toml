@@ -26,6 +26,8 @@ reqwest = ["dep:reqwest"]
 
 [dependencies]
 async-trait = { workspace = true }
+# A tool's images, as the record, the wire and a provider take them.
+base64 = { workspace = true }
 bytes = { workspace = true }
 # Retry-After HTTP dates.
 chrono = { workspace = true }

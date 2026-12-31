@@ -64,6 +64,19 @@
     "type": "tool_output_available"
   },
   {
+    "images": [
+      {
+        "src": "data:image/png;base64,iVBORw0KGgo="
+      }
+    ],
+    "name": "get_note",
+    "output": {
+      "pages": 1
+    },
+    "tool_call_id": "call_1",
+    "type": "tool_output_available"
+  },
+  {
     "clipped": true,
     "name": "get_note",
     "output": {

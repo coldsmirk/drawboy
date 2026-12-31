@@ -26,8 +26,9 @@ use drawboy::{
     AbortReason, Answer, Approval, AskQuestion, AssistantContent, AssistantEntry, CommitFailure,
     CompactionMode, Entry, FailureClass, FinishReason, Frame, History, Interaction,
     InteractionAnswer, JournalOutcome, ModelSettings, Origin, Question, QuestionAnswer,
-    QuestionOption, RoundEnd, Tool, ToolContext, ToolEffect, ToolError, ToolOutput, ToolSet,
-    TurnErrorCode, TurnJournal, UiMessage, UsageSource, UserContent, UserEntry, Verdict,
+    QuestionOption, RoundEnd, ShownImage, Tool, ToolContext, ToolEffect, ToolError, ToolImage,
+    ToolOutput, ToolSet, TurnErrorCode, TurnJournal, UiMessage, UsageSource, UserContent,
+    UserEntry, Verdict,
 };
 use serde_json::{Value, json};
 
@@ -39,6 +40,11 @@ fn fixtures_dir() -> PathBuf {
 
 fn check_or_update(name: &str, value: &Value) {
     check_fixture(&fixtures_dir().join(name), value);
+}
+
+/// An image a tool drew.
+fn drawn() -> ToolImage {
+    ToolImage::new(b"\x89PNG\r\n\x1a\n").unwrap()
 }
 
 /// One exemplar of every frame kind, in PROTOCOL.md §3 order.
@@ -95,12 +101,21 @@ fn every_frame() -> Vec<Frame> {
             name: "get_note".into(),
             output: json!({ "id": 7 }),
             clipped: false,
+            images: vec![],
+        },
+        Frame::ToolOutputAvailable {
+            tool_call_id: call("call_1"),
+            name: "get_note".into(),
+            output: json!({ "pages": 1 }),
+            clipped: false,
+            images: vec![ShownImage::from(&drawn())],
         },
         Frame::ToolOutputAvailable {
             tool_call_id: call("call_1"),
             name: "get_note".into(),
             output: json!({ "text": "Once upon a" }),
             clipped: true,
+            images: vec![],
         },
         Frame::ToolOutputError {
             tool_call_id: call("call_1"),
@@ -426,18 +441,18 @@ impl Tool for Ends {
     }
 }
 
-/// Every end a tool gives, one call after another: what each view is given of it, and what its
-/// tool gives the view in its place.
 /// A tool set whose changes run unasked.
 fn unasked() -> ToolSet {
     ToolSet::new().approval(|_| Approval::NotRequired)
 }
 
+/// Every end a tool gives, one call after another: what each view is given of it, and what its
+/// tool gives the view in its place.
 #[tokio::test]
 async fn every_end_a_tool_gives() {
     use ToolEffect::{Mutating, ReadOnly};
     type End = fn() -> Result<ToolOutput, ToolError>;
-    let ends: [(&'static str, ToolEffect, End); 8] = [
+    let ends: [(&'static str, ToolEffect, End); 9] = [
         ("list_notes", ReadOnly, || {
             let notes: Vec<Value> = (1..=3).map(|id| json!({ "id": id })).collect();
             Ok(ToolOutput::new(json!({ "notes": notes })).with_display(json!({ "count": 3 })))
@@ -453,6 +468,9 @@ async fn every_end_a_tool_gives() {
                 .map(|line| json!({ "line": line, "text": "One more line of the old notes." }))
                 .collect();
             Ok(json!({ "total": 400, "lines": lines }).into())
+        }),
+        ("draw_note", ReadOnly, || {
+            Ok(ToolOutput::new(json!({ "pages": 1 })).with_image(drawn()))
         }),
         ("find_note", ReadOnly, || Err("no such note".into())),
         ("open_note", ReadOnly, || {

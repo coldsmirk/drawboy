@@ -248,6 +248,7 @@ fn trip_history() -> Vec<Entry> {
             outcome: ToolOutcome::Succeeded,
             output: json!({ "saved": { "id": 4, "title": "Kyoto trip" } }),
             display: None,
+            images: Vec::new(),
             data: Vec::new(),
         }),
         said("Saved a note titled \"Kyoto trip\" with the dates, the budget, and Aiko's plans."),
