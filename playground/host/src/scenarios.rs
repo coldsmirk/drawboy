@@ -163,6 +163,12 @@ const CATALOG: &[ScenarioMeta] = &[
         hint: "Send anything; watch for the sources list and the custom metrics card.",
     },
     ScenarioMeta {
+        id: "draw",
+        label: "A tool that answers with an image",
+        description: "A tool gives a picture beside its value (draw_notes): the model sees it, and the call's line opens onto it.",
+        hint: "Send anything; open the call's line, then the picture.",
+    },
+    ScenarioMeta {
         id: "memory",
         label: "Durable memory (remember / forget)",
         description: "The built-in memory tools: one send stores a preference, the next retires it by the injected id.",
@@ -403,6 +409,7 @@ fn respond(scenario: &str, phase: usize, messages: &[Value], call_id: &str) -> V
         "abort" => abort(call_id),
         "ask" => ask(phase, call_id),
         "data" => data(phase, call_id),
+        "draw" => draw(phase, call_id),
         "memory" => memory(phase, messages, call_id),
         "compaction" => compaction(),
         "usage" => usage(messages),
@@ -665,6 +672,18 @@ fn data(phase: usize, call_id: &str) -> Vec<Value> {
         "Search done: the sources are drawn by the built-in renderer, the metrics by the application's own.",
     );
     chunks.push(finish_chunk_with_usage("stop", 4_000, 75));
+    chunks
+}
+
+fn draw(phase: usize, call_id: &str) -> Vec<Value> {
+    if phase == 0 {
+        return vec![
+            tool_call_chunk("draw_notes", call_id, "{}"),
+            finish_chunk("tool_calls"),
+        ];
+    }
+    let mut chunks = streamed_text("The chart is drawn; the line above opens onto it.");
+    chunks.push(finish_chunk_with_usage("stop", 3_600, 40));
     chunks
 }
 

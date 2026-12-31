@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 
 use crate::scenarios::SCENARIO_MARKER;
 use crate::tools::{
-    FindNotes, ListNotes, NoteStats, Notes, SaveNote, Stall, SyncRemote, WebSearch,
+    DrawNotes, FindNotes, ListNotes, NoteStats, Notes, SaveNote, Stall, SyncRemote, WebSearch,
 };
 
 /// The tool-runtime budget: short so the `abort` scenario's hanging tool times out within a few
@@ -102,6 +102,7 @@ impl PlaygroundHost {
             .tool(SyncRemote)
             .tool(Stall)
             .tool(WebSearch)
+            .tool(DrawNotes)
             .tool(AskQuestion)
             .max_tool_runtime(TOOL_BUDGET)
             .approval(|call| match call.name() {

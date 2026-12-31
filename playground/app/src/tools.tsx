@@ -78,6 +78,11 @@ const ENGLISH: Record<string, ToolFace> = {
     doing: "Searching the web",
     done: "Searched the web"
   },
+  draw_notes: {
+    label: "Draw notes",
+    doing: "Drawing the notes by month",
+    done: "Drew the notes by month"
+  },
   stall: { label: "Stall (demo)" }
 };
 
@@ -106,6 +111,11 @@ const CHINESE: Record<string, ToolFace> = {
     label: "网页搜索",
     doing: "正在搜索网页",
     done: "搜索了网页"
+  },
+  draw_notes: {
+    label: "绘制图表",
+    doing: "正在绘制每月笔记数",
+    done: "绘制了每月笔记数"
   },
   stall: { label: "挂起演示" }
 };

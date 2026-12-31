@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use drawboy::{Tool, ToolContext, ToolEffect, ToolError, ToolOutput, async_trait};
+use drawboy::{Tool, ToolContext, ToolEffect, ToolError, ToolImage, ToolOutput, async_trait};
 use serde_json::{Value, json};
 
 /// A tiny shared notes store so the read/write tools have something real to move.
@@ -222,6 +222,35 @@ impl Tool for Stall {
     async fn call(&self, _input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
         std::future::pending::<()>().await;
         unreachable!("the stall tool never returns")
+    }
+}
+
+/// A read tool that answers with an image beside its value: the model sees it, and the call's line
+/// opens onto it.
+pub struct DrawNotes;
+
+#[async_trait]
+impl Tool for DrawNotes {
+    fn name(&self) -> &str {
+        "draw_notes"
+    }
+
+    fn description(&self) -> &str {
+        "Draw how many notes were written each month (demo tool — answers with an image)."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object", "properties": {}, "additionalProperties": false })
+    }
+
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::ReadOnly
+    }
+
+    async fn call(&self, _input: Value, _context: &ToolContext) -> Result<ToolOutput, ToolError> {
+        let chart = ToolImage::new(include_bytes!("notes-by-month.png"))
+            .map_err(|error| error.to_string())?;
+        Ok(ToolOutput::new(json!({ "months": 6 })).with_image(chart))
     }
 }
 
