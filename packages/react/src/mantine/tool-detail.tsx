@@ -1,6 +1,6 @@
 // What a call asks and what it left, in full: what an approval card shows of it, and what its line
-// opens onto. By default an approval's arguments by name and a question's answers — words, never
-// the wire's JSON, which a host asks for with ToolJson.
+// opens onto. By default an approval's arguments by name, a question's answers and the images its tool
+// gave — words and pictures, never the wire's JSON, which a host asks for with ToolJson.
 
 import type { ToolPart } from "@coldsmirk/drawboy-core";
 import type { ReactNode } from "react";
@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import type { AnsweredQuestion } from "../answers";
 import type { ToolCallProps } from "../faces";
 
-import { Stack, Text } from "@mantine/core";
+import { Group, Stack, Text } from "@mantine/core";
 
 import { answeredQuestions } from "../answers";
 import { RenderBoundary } from "../boundary";
@@ -17,6 +17,7 @@ import { faceMember } from "../faces";
 import { ViewStateScope } from "../view-state";
 import { useWaitingCard } from "../waiting-card";
 import { JsonBlock } from "./code-block";
+import { ImageThumb } from "./image-thumb";
 
 function JsonSection({
   id,
@@ -48,7 +49,23 @@ function JsonSection({
 }
 
 /**
- * A call's arguments and what came of it, as the view was given them: JSON, for a developer to read.
+ * The images a call's tool gave beside its output, each of which opens at its full size; nothing for a
+ * call that has none.
+ */
+export function ToolImages({ call }: Pick<ToolCallProps, "call">) {
+  const locale = useAssistantLocale();
+
+  return "images" in call && call.images !== undefined && call.images.length > 0
+    ? (
+        <Group align="flex-start" gap="xs">
+          {call.images.map((image, index) => <ImageThumb key={index} alt={locale.toolImageAlt(index + 1)} src={image.src} />)}
+        </Group>
+      )
+    : null;
+}
+
+/**
+ * A call's arguments and what came of it, as the view was given them: JSON and images, for a developer to read.
  * Nothing in the kit draws it unasked: a host gives it as the `detail` of a tool, or of every tool.
  */
 export function ToolJson({ call }: ToolCallProps) {
@@ -69,6 +86,7 @@ export function ToolJson({ call }: ToolCallProps) {
       />
 
       {"output" in call ? <JsonSection clipped={call.clipped} id="output" label={locale.toolOutput} value={call.output} /> : null}
+      <ToolImages call={call} />
       {"error" in call ? <JsonSection clipped={call.clipped} id="error" label={locale.toolError} value={call.error} /> : null}
     </Stack>
   );
@@ -128,13 +146,15 @@ function Answers({ answered }: { answered: AnsweredQuestion[] }) {
   );
 }
 
-// What the kit shows of a call the host says nothing of: what it asked, and what it was told.
+// What the kit shows of a call the host says nothing of: what it asked, what it was told, and what its
+// tool drew.
 function defaultDetail(call: ToolPart): ReactNode {
   const approved = call.interactions?.some(interaction => interaction.kind === "approval") ?? false;
   const answered = answeredQuestions(call);
   const showsArguments = approved && hasArguments(call.input);
+  const drew = "images" in call;
 
-  if (!showsArguments && answered.length === 0) {
+  if (!showsArguments && answered.length === 0 && !drew) {
     return null;
   }
 
@@ -142,6 +162,7 @@ function defaultDetail(call: ToolPart): ReactNode {
     <>
       {showsArguments ? <ToolArguments input={call.input} /> : null}
       {answered.length > 0 ? <Answers answered={answered} /> : null}
+      <ToolImages call={call} />
     </>
   );
 }

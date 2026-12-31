@@ -121,6 +121,10 @@ export interface AssistantLocale {
   resultSeparator: string;
   toolInput: string;
   toolOutput: string;
+  /**
+   * What an image a tool gave is called, for a reader who does not see it.
+   */
+  toolImageAlt: (ordinal: number) => string;
   toolError: string;
   /**
    * Beneath a value that was cut to fit.
@@ -336,6 +340,7 @@ export const en: AssistantLocale = {
   resultSeparator: " · ",
   toolInput: "Input",
   toolOutput: "Result",
+  toolImageAlt: ordinal => `Image ${ordinal} of the result`,
   toolError: "Error",
   toolClipped: "Cut to fit; the whole of it is longer.",
   interactionWaiting: {
@@ -556,6 +561,7 @@ export const zhCN: AssistantLocale = {
   resultSeparator: " · ",
   toolInput: "参数",
   toolOutput: "结果",
+  toolImageAlt: ordinal => `结果图片 ${ordinal}`,
   toolError: "错误",
   toolClipped: "内容过长，此处仅为部分。",
   interactionWaiting: {

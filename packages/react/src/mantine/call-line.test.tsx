@@ -119,6 +119,20 @@ describe("CallLine", () => {
     expect(screen.getByText("内容过长，此处仅为部分。")).toBeInTheDocument();
   });
 
+  it("opens onto the images its tool gave, each named, and none where it gave none", async () => {
+    const images = [{ src: "data:image/gif;base64,R0lGODlh" }, { src: "data:image/png;base64,iVBORw0KGgo=" }];
+
+    show(toolCall("c1", "draw_page", {
+      state: "output_available",
+      output: null,
+      images
+    }));
+    fireEvent.click(screen.getByRole("button"));
+
+    expect(await screen.findByRole("img", { name: "结果图片 1" })).toHaveAttribute("src", images[0]?.src);
+    expect(screen.getByRole("img", { name: "结果图片 2" })).toHaveAttribute("src", images[1]?.src);
+  });
+
   it("is a line and no button where there is nothing to open", () => {
     show(act(DONE, {}));
 

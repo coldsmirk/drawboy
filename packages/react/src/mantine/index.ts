@@ -33,6 +33,6 @@ export { Reasoning } from "./reasoning";
 export { SessionMenu } from "./session-menu";
 export { Sources } from "./sources";
 export { Suggestions } from "./suggestions";
-export { ToolArguments, ToolJson } from "./tool-detail";
+export { ToolArguments, ToolImages, ToolJson } from "./tool-detail";
 export { TurnLine } from "./turn-line";
 export { UserWords } from "./user-words";

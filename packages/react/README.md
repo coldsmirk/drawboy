@@ -171,8 +171,8 @@ beside a page that stays in use. What the panel draws can be replaced:
 
 It is composed of what is exported beside it, and a surface of your own may be too: `Conversation`,
 `Message`, `MessagePart`, `Activity`, `CallLine`, `CallCard`, `ApprovalCard`, `QuestionCard`, `TurnLine`,
-`UserWords`, `Reasoning`, `Markdown`, `CodeBlock`, `JsonBlock`, `ToolJson`, `ToolArguments`, `Sources`,
-`ImageThumb`, `CompactionMarker`, `Composer`, `ModelPicker`, `ContextGauge`, `ErrorBanner`,
+`UserWords`, `Reasoning`, `Markdown`, `CodeBlock`, `JsonBlock`, `ToolJson`, `ToolArguments`, `ToolImages`,
+`Sources`, `ImageThumb`, `CompactionMarker`, `Composer`, `ModelPicker`, `ContextGauge`, `ErrorBanner`,
 `SessionMenu`, `Suggestions`, `Actions`, `ModelSwitcher`, `AssistantDevtools`.
 
 **Models**: the picker names the model the next message goes to, and is a menu where the operator offers
