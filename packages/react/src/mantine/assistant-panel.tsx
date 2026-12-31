@@ -25,7 +25,7 @@ import { Suggestions } from "./suggestions";
 
 export type AssistantPanelPart = "empty" | "foot" | "header" | "root" | "title";
 
-export interface AssistantPanelProps extends Pick<ComposerProps, "placeholder" | "textareaProps"> {
+export interface AssistantPanelProps extends Pick<ComposerProps, "confirmImages" | "placeholder" | "textareaProps"> {
   /**
    * Starter prompts for the empty state.
    */
@@ -93,6 +93,7 @@ export function AssistantPanel({
   suggestions = NO_SUGGESTIONS,
   placeholder,
   textareaProps,
+  confirmImages,
   emptyState,
   headerActions,
   toolbar = TOOLBAR,
@@ -133,7 +134,7 @@ export function AssistantPanel({
 
       <Stack className={clsx("drawboy-panel-foot", classNames?.foot)} gap="xs">
         {showErrors ? <ErrorBanner /> : null}
-        <Composer placeholder={placeholder} textareaProps={textareaProps} toolbar={toolbar} />
+        <Composer confirmImages={confirmImages} placeholder={placeholder} textareaProps={textareaProps} toolbar={toolbar} />
       </Stack>
     </div>
   );

@@ -19,6 +19,7 @@ export type { ConversationPart, ConversationProps } from "./conversation";
 export { Conversation } from "./conversation";
 export { AssistantDevtools } from "./devtools";
 export { ErrorBanner } from "./error-banner";
+export type { ConfirmImages } from "./image-intake";
 export { ImageThumb } from "./image-thumb";
 export type { MarkdownProps } from "./markdown";
 export { Markdown } from "./markdown";

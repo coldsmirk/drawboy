@@ -23,7 +23,12 @@ export interface ImageIntake {
   dismissRefusal: () => void;
 }
 
-export function useImageIntake(): ImageIntake {
+/**
+ * Whether the images a user chose may come into the draft.
+ */
+export type ConfirmImages = (files: File[]) => boolean | Promise<boolean>;
+
+export function useImageIntake(confirm: ConfirmImages | undefined): ImageIntake {
   const client = useAssistant();
   const locale = useAssistantLocale();
   const vision = useAssistantSelector(state => currentModel(state)?.vision ?? false);
@@ -58,6 +63,10 @@ export function useImageIntake(): ImageIntake {
     if (currentModel(client.getState())?.vision === false) {
       setRefusal(locale.composerHints.imagesUnsupported);
 
+      return;
+    }
+
+    if (confirm !== undefined && !await confirm(files)) {
       return;
     }
 

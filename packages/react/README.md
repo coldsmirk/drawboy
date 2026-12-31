@@ -166,6 +166,7 @@ beside a page that stays in use. What the panel draws can be replaced:
 | `suggestions`, `emptyState` | for a conversation not begun |
 | `messageActions` | under each settled reply, in place of its copy button |
 | `placeholder`, `textareaProps` | the composer's box; a key your `onKeyDown` takes is not the composer's |
+| `confirmImages` | asked with the files before images come into the draft, picked, pasted or dropped: they come in where it answers `true`, or a promise of it; for a host that says first where they go |
 | `showErrors` | `false` for a host that tells of every error itself (the client's `onError`); one that takes over some clears those there, `client.clearError()` |
 | `classNames` | the panel's own parts; `Composer` and `Conversation` take theirs |
 

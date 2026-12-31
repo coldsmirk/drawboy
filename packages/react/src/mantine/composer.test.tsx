@@ -151,6 +151,53 @@ describe("Composer", () => {
     expect(screen.getAllByRole("button", { name: "Remove image" })).toHaveLength(2);
   });
 
+  it("asks the host before images come in, whichever way they come", async () => {
+    const client = fakeClient({}, { ...STATUS, models: [{ ...PRO, vision: true }] });
+    const answers = Promise.withResolvers<boolean>();
+    const confirmImages = vi.fn((_files: File[]) => answers.promise);
+
+    renderWithAssistant(<Composer confirmImages={confirmImages} />, client);
+    await screen.findByRole("button", { name: "Attach image" });
+
+    const [dropped, pasted, picked] = [gif("dropped.gif"), gif("pasted.gif"), gif("picked.gif")];
+    const zone = document.querySelector(".drawboy-composer-zone") as HTMLElement;
+
+    fireEvent.drop(zone, { dataTransfer: { files: [dropped], types: ["Files"] } });
+    fireEvent.paste(input(), { clipboardData: { files: [pasted], getData: () => "" } });
+    fireEvent.change(zone.querySelector("input[type=file]") as HTMLElement, { target: { files: [picked] } });
+
+    expect(confirmImages.mock.calls).toEqual([[[dropped]], [[pasted]], [[picked]]]);
+    expect(client.getState().draft.attachments).toEqual([]);
+
+    answers.resolve(true);
+    await waitFor(() => expect(client.getState().draft.attachments).toHaveLength(3));
+  });
+
+  it("leaves out the images its host does not confirm", async () => {
+    const client = fakeClient({}, { ...STATUS, models: [{ ...PRO, vision: true }] });
+    const asked = vi.fn();
+
+    renderWithAssistant(
+      <Composer
+        confirmImages={files => {
+          asked(files.length);
+
+          return files.length === 1;
+        }}
+      />,
+      client
+    );
+    await screen.findByRole("button", { name: "Attach image" });
+
+    const zone = document.querySelector(".drawboy-composer-zone") as HTMLElement;
+
+    fireEvent.drop(zone, { dataTransfer: { files: [gif("a.gif"), gif("b.gif")], types: ["Files"] } });
+    fireEvent.drop(zone, { dataTransfer: { files: [gif("c.gif")], types: ["Files"] } });
+
+    await waitFor(() => expect(client.getState().draft.attachments).toHaveLength(1));
+    expect(asked.mock.calls).toEqual([[2], [1]]);
+  });
+
   it("says so when the model does not accept a pasted image", async () => {
     const client = fakeClient();
 

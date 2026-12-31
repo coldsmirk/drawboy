@@ -7,7 +7,7 @@
 import type { DataAttributes, TextareaProps } from "@mantine/core";
 import type { ClipboardEvent, CompositionEvent, KeyboardEvent, ReactNode } from "react";
 
-import type { ImageIntake } from "./image-intake";
+import type { ConfirmImages, ImageIntake } from "./image-intake";
 
 import { attachmentDataUrl, canSend, draftObstacle, waitingApproval } from "@coldsmirk/drawboy-core";
 import { ActionIcon, CloseButton, Group, Stack, Text, Textarea, Tooltip } from "@mantine/core";
@@ -45,6 +45,12 @@ export interface ComposerProps {
    * default keeps the composer's from running (a menu that takes Enter).
    */
   textareaProps?: Omit<TextareaProps, "classNames" | "defaultValue" | "disabled" | "onChange" | "placeholder" | "ref" | "value"> & DataAttributes;
+  /**
+   * Asked as images are about to come into the draft, whichever way they come — picked, pasted or
+   * dropped — and before any is read: they come in where it answers `true`. For a host that tells its
+   * user, or asks them, where an image goes.
+   */
+  confirmImages?: ConfirmImages;
   classNames?: Partial<Record<ComposerPart, string>>;
 }
 
@@ -360,10 +366,11 @@ export function Composer({
   placeholder,
   toolbar,
   textareaProps,
+  confirmImages,
   classNames
 }: ComposerProps) {
   const submitDraft = useSubmitDraft();
-  const intake = useImageIntake();
+  const intake = useImageIntake(confirmImages);
   const submission = useSubmission();
   const hint = submission.obstacle ?? intake.refusal;
 
