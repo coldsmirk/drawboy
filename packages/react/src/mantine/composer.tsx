@@ -159,7 +159,7 @@ function AttachButton({ intake }: { intake: ImageIntake }) {
         }}
       />
 
-      {intake.vision
+      {intake.offered
         ? (
             <Tooltip label={locale.attachImage}>
               <ActionIcon aria-label={locale.attachImage} size="sm" variant="subtle" onClick={() => picker.current?.click()}>
@@ -350,7 +350,7 @@ function DropZone({
                 <IconPhoto size={20} />
 
                 <Text fw={500} size="sm">
-                  {intake.vision ? locale.attachImage : locale.composerHints.imagesUnsupported}
+                  {intake.closed ?? locale.attachImage}
                 </Text>
               </Group>
             </div>

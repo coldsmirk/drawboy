@@ -64,6 +64,9 @@ export interface AssistantLocale {
   removeImage: string;
   composerHints: {
     imagesUnsupported: string;
+    /**
+     * `max` is 0 where the assistant takes no images at all.
+     */
     tooManyImages: (max: number) => string;
     imageTooLarge: (maxMegabytes: string) => string;
     imageUnreadable: string;
@@ -291,7 +294,7 @@ export const en: AssistantLocale = {
   removeImage: "Remove image",
   composerHints: {
     imagesUnsupported: "The current model does not accept images.",
-    tooManyImages: max => `At most ${max} images per message.`,
+    tooManyImages: max => max === 0 ? "Images are not accepted here." : `At most ${max} images per message.`,
     imageTooLarge: maxMegabytes => `An image is larger than ${maxMegabytes} MB even after downscaling.`,
     imageUnreadable: "An image could not be read.",
     messageTooLong: (length, max) => `The message is ${length} characters long; the limit is ${max}.`
@@ -512,7 +515,7 @@ export const zhCN: AssistantLocale = {
   removeImage: "移除图片",
   composerHints: {
     imagesUnsupported: "当前模型不支持图片。",
-    tooManyImages: max => `每条消息最多 ${max} 张图片。`,
+    tooManyImages: max => max === 0 ? "此处不支持图片。" : `每条消息最多 ${max} 张图片。`,
     imageTooLarge: maxMegabytes => `部分图片压缩后仍超过 ${maxMegabytes} MB。`,
     imageUnreadable: "部分图片无法读取。",
     messageTooLong: (length, max) => `消息长度为 ${length} 字，超过 ${max} 字的上限。`

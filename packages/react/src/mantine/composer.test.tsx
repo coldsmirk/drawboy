@@ -216,6 +216,26 @@ describe("Composer", () => {
     expect(await screen.findByText("The current model does not accept images.")).toBeInTheDocument();
   });
 
+  it("offers no images where the assistant takes none, and says so of one that is dropped", async () => {
+    const client = fakeClient({}, {
+      ...STATUS,
+      models: [{ ...PRO, vision: true }],
+      limits: { ...STATUS.limits, max_attachments: 0 }
+    });
+
+    renderWithAssistant(<Composer />, client);
+    await vi.waitFor(() => expect(client.getState().assistant).not.toBeNull());
+
+    expect(screen.queryByRole("button", { name: "Attach image" })).not.toBeInTheDocument();
+
+    const zone = document.querySelector(".drawboy-composer-zone") as HTMLElement;
+
+    fireEvent.drop(zone, { dataTransfer: { files: [gif("a.gif")], types: ["Files"] } });
+
+    expect(await screen.findByText("Images are not accepted here.")).toBeInTheDocument();
+    expect(client.getState().draft.attachments).toEqual([]);
+  });
+
   it("holds images the model picked after them cannot read", async () => {
     const client = fakeClient({}, { ...STATUS, models: [PRO, FLASH] });
 
