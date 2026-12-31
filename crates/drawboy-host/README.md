@@ -23,7 +23,7 @@ multi-replica turn lifecycle (`Assistant::start_turn`), session reads and cancel
 
 ```toml
 [dependencies]
-drawboy-host = "0.8.0"
+drawboy-host = "0.9.0"
 ```
 
 ## Features
